@@ -1142,6 +1142,7 @@ _CONFIG_FIELDS_NOT_IN_UI: frozenset[str] = frozenset({
     "book_path",             # the uploaded file, passed in by the handler
     "output_dir",            # derived from the book title
     "redo_chapters",         # set by "Redo selected chapters"
+    "redo_flagged",          # set by "Redo flagged chunks"
     "device",                # the GPU pool picks devices
     "preview_mode",          # "Preview Chapters" has its own handler
     "retry_failed_at_end",   # always on
@@ -1162,6 +1163,7 @@ def _build_config(
     book_path: str = "",
     output_dir: str | None = None,
     redo_chapters: list[int] | None = None,
+    redo_flagged: bool = False,
 ) -> AudiobookConfig:
     """Builds the ``AudiobookConfig`` for the current UI values.
 
@@ -1179,6 +1181,8 @@ def _build_config(
         Output folder; defaults to ``audiobook_output/<book title>``.
     redo_chapters : list[int] | None
         Chapter numbers to regenerate even if completed.
+    redo_flagged : bool
+        Re-synthesize only the chunks that failed verification.
     """
     base = AudiobookConfig()
 
@@ -1255,6 +1259,7 @@ def _build_config(
         quantization=_one_of(ui.get("quantization"), _QUANTIZATIONS, base.quantization),
         selected_chapters=list(ui.get("selected_chapters") or []),
         redo_chapters=[int(n) for n in (redo_chapters or [])],
+        redo_flagged=bool(redo_flagged),
         batch_size=max(0, _num(ui.get("batch_size"), base.batch_size, int)),
         pack_sentences=bool(get("pack_sentences")),
         normalize_speech_text=bool(get("normalize_speech_text")),
@@ -2193,6 +2198,7 @@ def _flagged_markdown(entries: list[dict[str, Any]]) -> str:
     return (
         f"**{len(lines)} chunk(s) kept after failing verification — worth a listen:**\n\n"
         + "\n".join(lines)
+        + "\n\n**🩹 Redo flagged chunks** re-synthesizes only these and rebuilds their chapters."
     )
 
 
@@ -3210,7 +3216,7 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
 
 # ── Export Config JSON ────────────────────────────────────────────────────────
 
-_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "preview_mode")
+_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged", "preview_mode")
 _RESUME_FIELDS: tuple[str, ...] = (
     "status", "completed_chunks", "retry_count", "last_error", "duration", "flagged_chunks",
 )
@@ -3497,6 +3503,8 @@ def _generate(
     file_obj: Any, scan_res: Any, page_ranges_str: Any, epub_ocr: Any,
     progress_file_obj: Any, chapters_cache: Any, all_choices: Any, client_token: Any,
     cfg_vals: tuple[Any, ...],
+    *,
+    redo_flagged: bool = False,
 ) -> Iterator[tuple[Any, ...]]:
     """Validates the request, starts (or re-joins) the run and streams it."""
     ui = _ui_values(cfg_vals)
@@ -3531,7 +3539,10 @@ def _generate(
         yield _gen_out(run_status=problem)
         return
 
-    cfg = _build_config(ui, book_path=book_path, output_dir=book_out, redo_chapters=redo_nums if is_redo else None)
+    cfg = _build_config(
+        ui, book_path=book_path, output_dir=book_out,
+        redo_chapters=redo_nums if is_redo else None, redo_flagged=redo_flagged,
+    )
     problem = _voice_problem(cfg)
     if problem:
         yield _gen_out(run_status=problem)
@@ -3621,7 +3632,8 @@ def _generate(
     run = _start_run(cfg, session_id, load_chapters)
     first["run_status"] = (
         f"🔁 Redoing chapter(s) {', '.join(str(n) for n in redo_nums or [])} of **{cfg.book_title}**…"
-        if is_redo else f"🎧 Generating **{cfg.book_title}**…"
+        if is_redo else f"🩹 Redoing the flagged chunks of **{cfg.book_title}**…"
+        if redo_flagged else f"🎧 Generating **{cfg.book_title}**…"
     )
     first["result_md"] = ""
     first["result_table"] = gr.update(visible=False)
@@ -3652,6 +3664,19 @@ def on_redo(
     yield from _generate(
         request, list(redo_nums or []), file_obj, scan_res, page_ranges_str, epub_ocr,
         progress_file_obj, chapters_cache, all_choices, client_token, cfg_vals,
+    )
+
+
+def on_redo_flagged(
+    request: gr.Request,
+    file_obj: Any, scan_res: Any, page_ranges_str: Any, epub_ocr: Any,
+    progress_file_obj: Any, chapters_cache: Any, all_choices: Any, client_token: Any,
+    *cfg_vals: Any,
+) -> Iterator[tuple[Any, ...]]:
+    """Re-synthesizes only the chunks that failed verification, then rebuilds their chapters."""
+    yield from _generate(
+        request, None, file_obj, scan_res, page_ranges_str, epub_ocr,
+        progress_file_obj, chapters_cache, all_choices, client_token, cfg_vals, redo_flagged=True,
     )
 
 
@@ -4283,6 +4308,7 @@ def build_app() -> gr.Blocks:
                         info="Only the chapters picked here are generated again.", scale=3,
                     )
                     redo_btn = gr.Button("🔁 Redo selected chapters", variant="secondary", scale=1)
+                    redo_flagged_btn = gr.Button("🩹 Redo flagged chunks", variant="secondary", scale=1)
 
                 with gr.Accordion("📋 Export Config JSON", open=False) as export_cfg_accordion:
                     gr.HTML(
@@ -4442,6 +4468,10 @@ def build_app() -> gr.Blocks:
         redo_btn.click(
             on_redo, inputs=[C["redo_select"], *gen_inputs], outputs=gen_outputs,
             api_name="redo", show_progress="hidden", concurrency_limit=None,
+        )
+        redo_flagged_btn.click(
+            on_redo_flagged, inputs=gen_inputs, outputs=gen_outputs,
+            api_name="redo_flagged", show_progress="hidden", concurrency_limit=None,
         )
         cancel_btn.click(
             on_cancel, inputs=[C["run_key"], C["book_title"], client_token], outputs=[C["run_status"]],

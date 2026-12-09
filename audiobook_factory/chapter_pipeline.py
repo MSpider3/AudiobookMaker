@@ -685,6 +685,10 @@ def run_chapter_pipeline(
         master_info: Optional dict; ``master_info["normalized"]`` is set to
             whether the written WAV is loudness-normalised.
 
+    A chapter that finishes with flagged chunks keeps its chunk WAVs in
+    ``out_dir``, so those chunks can later be redone on their own; otherwise
+    the chunk files are removed once the chapter is mastered.
+
     Returns:
         List of float durations in seconds, one per chunk.
 
@@ -771,6 +775,12 @@ def run_chapter_pipeline(
     durations_res: list[float] = [0.0] * total_chunks
     stage_c_exception: BaseException | None = None
     _chapter_succeeded: bool = False
+    flagged_indices: set[int] = set()
+
+    def _note_flagged(chunk_index: int, reason: str) -> None:
+        flagged_indices.add(chunk_index)
+        if chunk_flagged_cb is not None:
+            chunk_flagged_cb(chunk_index, reason)
 
     try:
         log_callback(
@@ -802,7 +812,7 @@ def run_chapter_pipeline(
                     verifier,
                     chunk_completed_cb,
                     chunks_completed_cb,
-                    chunk_flagged_cb,
+                    _note_flagged,
                     device_stats,
                     work_share,
                 ),
@@ -942,7 +952,8 @@ def run_chapter_pipeline(
             gc.collect()
             torch.cuda.empty_cache()
 
-        if _chapter_succeeded:
+        # Flagged chunks can be redone alone later, which needs the rest of the cache.
+        if _chapter_succeeded and not flagged_indices:
             chunk_files_to_clean = [
                 os.path.join(out_dir, f"chunk_ch_{chapter_index}_{i}.wav")
                 for i in range(total_chunks)

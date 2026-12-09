@@ -194,6 +194,7 @@ class AudiobookConfig:
     quantization:             str   = "none"   # "none" | "int8"
     selected_chapters:        list  = field(default_factory=list) # Selected chapter titles/labels
     redo_chapters:            list  = field(default_factory=list) # Chapter numbers to regenerate even if completed
+    redo_flagged:             bool  = False    # Re-synthesize only the chunks flagged by verification, from the kept chunk cache
     batch_size:               int   = 0        # TTS chunks per forward pass; 0 = size from free VRAM
 
     # ── Narration quality ─────────────────────────────────────────────────────
