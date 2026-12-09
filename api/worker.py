@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from audiobook_factory.config import validate
+from audiobook_factory.config import QUALITY_PRESETS, apply_preset, validate
 from audiobook_factory.pipeline import AudiobookConfig, CancelToken, run_pipeline
 from audiobook_factory.utils import is_inside as _is_inside
 from audiobook_factory.text_extractor import ExtractedChapter
@@ -110,6 +110,8 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
     * ``voice_file``, ``cover_image``, ``voice_preset`` and every provider
       option of kind ``"file"`` must be empty or an existing regular file.
     * ``tts_options`` must be a flat ``{str: scalar}`` mapping.
+    * ``preset`` (optional) names a ``QUALITY_PRESETS`` entry; it fills only
+      the keys the request did not send.
     * Everything else passes ``audiobook_factory.config.validate`` (choice
       fields and numeric ranges), the same check the UI and the CLI apply.
 
@@ -149,6 +151,15 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
                 f"tts_options[{key!r}] must be a string, number, boolean or null.",
                 "tts_options",
             )
+
+    preset = config_dict.get("preset")
+    if preset is not None:
+        # Like the CLI: fills what the request did not set itself.
+        if not isinstance(preset, str) or preset not in QUALITY_PRESETS:
+            raise ConfigError(
+                "invalid_preset", f"Unknown preset {preset!r}. Supported options: {sorted(QUALITY_PRESETS)}", "preset",
+            )
+        config_dict = apply_preset(preset, dict(config_dict), explicit=set(config_dict))
 
     try:
         cfg = AudiobookConfig.from_dict(config_dict)

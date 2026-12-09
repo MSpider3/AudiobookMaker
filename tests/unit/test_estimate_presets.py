@@ -56,6 +56,9 @@ class TestEstimate:
         assert format_estimate(100.0, "mock", 2) == NO_ESTIMATE
         assert format_estimate(100.0, "not-an-engine", 2) == NO_ESTIMATE
 
+    def test_no_audio_left_is_not_a_minute(self):
+        assert format_estimate(0.0, "qwen", 2) == "nothing left to generate"
+
     def test_engine_without_a_gain_only_has_the_two_gpu_figure(self):
         assert speed_factor("f5tts", 2) == pytest.approx(1.9)
         assert speed_factor("f5tts", 1) is None

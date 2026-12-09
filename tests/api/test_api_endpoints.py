@@ -362,6 +362,20 @@ class TestRequestValidation:
         with pytest.raises(worker_mod.ConfigError):
             worker_mod.prepare_config(["not", "a", "dict"])
 
+    def test_prepare_config_applies_preset_but_request_keys_win(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("ABM_OUTPUT_BASE", str(tmp_path))
+        cfg = worker_mod.prepare_config({"tts_provider_name": "mock", "preset": "best", "verify_chunks": "off"})
+        assert cfg.verify_chunks == "off"          # the request's own value
+        assert cfg.max_chapter_retries == 3        # filled by the preset
+        assert worker_mod.prepare_config({"tts_provider_name": "mock", "preset": "fast"}).verify_chunks == "off"
+
+    @pytest.mark.parametrize("bad", ["turbo", 3, ["fast"]])
+    def test_prepare_config_rejects_an_unknown_preset(self, bad, tmp_path, monkeypatch):
+        monkeypatch.setenv("ABM_OUTPUT_BASE", str(tmp_path))
+        with pytest.raises(worker_mod.ConfigError) as excinfo:
+            worker_mod.prepare_config({"tts_provider_name": "mock", "preset": bad})
+        assert excinfo.value.code == "invalid_preset" and excinfo.value.field == "preset"
+
     @pytest.mark.parametrize("bad", [{"max_len": 0}, {"sample_rate": "x"}, {"speed": 9}, {"channels": 5}])
     def test_prepare_config_rejects_what_the_cli_and_ui_reject(self, bad, tmp_path, monkeypatch):
         monkeypatch.setenv("ABM_OUTPUT_BASE", str(tmp_path))
