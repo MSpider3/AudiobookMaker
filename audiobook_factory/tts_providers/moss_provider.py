@@ -149,6 +149,7 @@ _INSTALL_COMMAND_INLINE: str = (
 _MIN_FRAME_CAP: int = 75                 # never cap a chunk below 6 seconds
 _BUDGET_SLACK_FRAMES: int = 2            # lets a take that ends exactly on its cap finish
 _RUNAWAY_TOLERANCE_FRAMES: float = 1.5
+_COMMIT_SHA_RE: re.Pattern[str] = re.compile(r"[0-9a-fA-F]{40}")
 _WORKING_VRAM_GIB: float = 1.0           # KV cache + codec activations for a small batch
 _REFERENCE_CACHE_SIZE: int = 4
 _MIN_SPEED: float = 0.5
@@ -797,6 +798,12 @@ class MossTTSProvider(BaseTTSProvider):
         codec_revision = _CODEC_SPECS[spec.codec].revision
         if not override:
             return spec.revision, codec_revision
+        # The repo loads with trust_remote_code: only immutable commits (or main) are safe.
+        if override.lower() != "main" and not _COMMIT_SHA_RE.fullmatch(override):
+            raise ValueError(
+                f"Invalid MOSS model_revision {override!r}: use '', 'main' or a full "
+                "40-character commit SHA."
+            )
         return override, ("main" if override == "main" else codec_revision)
 
     def _load_key(self, model_id: str) -> tuple[Any, ...]:

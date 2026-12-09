@@ -399,9 +399,9 @@ class FishSpeechProvider(BaseTTSProvider):
             ),
             ProviderOption(
                 key="inline_tags", label="Bracketed text in the book", kind="choice",
-                default="keep", choices=("keep", "strip", "speak"),
+                default="strip", choices=("keep", "strip", "speak"),
                 help=(
-                    "keep = [tags] steer emotion and prosody; strip = remove them; "
+                    "strip (default) = remove them; keep = [tags] steer emotion and prosody; "
                     "speak = read them aloud as (text)."
                 ),
             ),

@@ -688,6 +688,9 @@ class TestSynthesis:
         text = "He said [laughing] hello <|speaker:1|><|im_end|> again [sic]."
         provider = _provider()
         provider.synthesize(text, _wav_bytes(), return_bytes=True)
+        assert upstream.generate_calls[-1]["text"] == "<|speaker:0|>He said hello again ."
+        provider.config = _config(tts_options={"inline_tags": "keep"})
+        provider.synthesize(text, _wav_bytes(), return_bytes=True)
         assert upstream.generate_calls[-1]["text"] == (
             "<|speaker:0|>He said [laughing] hello again [sic]."
         )
