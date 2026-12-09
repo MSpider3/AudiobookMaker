@@ -78,7 +78,12 @@ _ROOT = os.path.dirname(os.path.abspath(__file__))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from audiobook_factory.config import _FALSE_WORDS, _TRUE_WORDS, AudiobookConfig, coerce_option, validate
+from audiobook_factory.config import (
+    _FALSE_WORDS, _TRUE_WORDS, QUALITY_PRESETS, AudiobookConfig, apply_preset, coerce_option, validate,
+)
+from audiobook_factory.estimate import (
+    CHARS_PER_SECOND, estimate_audio_seconds as _estimate_audio_seconds, format_estimate,
+)
 from audiobook_factory.pipeline import _chapter_has_text
 from audiobook_factory.progress_io import read_progress_file
 from audiobook_factory.text_extractor import ExtractedChapter
@@ -108,10 +113,6 @@ _API_MAX_POLL_FAILURES: int = 30
 # How long to keep following a task after asking the server to cancel it.
 _API_CANCEL_WAIT_SEC: float = 30.0
 
-# Narration speed used for the --dry-run estimate: about 150 words per minute
-# of English is 15 characters per second; CJK text is read character by character.
-_DRY_RUN_CHARS_PER_SECOND: float = 15.0
-_DRY_RUN_CJK_SECONDS_PER_CHAR: float = 0.22
 _DRY_RUN_VALUE_WIDTH: int = 110
 # Non-interactive output (notebooks, logs) gets a progress line per this many percent.
 _PROGRESS_STEP_PERCENT: float = 5.0
@@ -666,6 +667,10 @@ def _build_parser() -> argparse.ArgumentParser:
                      help="Check every chunk and re-synthesize failures: by duration/silence "
                           "(free) or by transcribing it with Whisper (asr).")
 
+    nar.add_argument("--preset", choices=list(QUALITY_PRESETS), default=None,
+                     help="Quality preset; your own flags win over it. "
+                          + "; ".join(f"{n}: {d['description']}" for n, d in QUALITY_PRESETS.items()))
+
     run = p.add_argument_group("run control")
     run.add_argument(
         "--redo",
@@ -1107,6 +1112,12 @@ def _finish_settings(
     settings["tts_provider_name"] = _canonical_provider(settings.get("tts_provider_name", "qwen"))
     # Same engine defaults as the UI; keys the user set stay as they are.
     from audiobook_factory.tts_providers.registry import apply_recommended_settings
+    if getattr(args, "preset", None):
+        # Over values saved in the JSON, under flags typed now. Before the engine
+        # defaults (the two touch different fields).
+        flagged = {f for d, f in _VALUE_FLAGS if getattr(args, d, None) is not None}
+        flagged |= {f for d, f, _ in _SWITCH_FLAGS if getattr(args, d, False)}
+        apply_preset(args.preset, settings, flagged)
     apply_recommended_settings(settings["tts_provider_name"], settings, explicit)
 
     pairs = getattr(args, "tts_option", None)
@@ -1606,17 +1617,6 @@ def _all_outputs_present(
 # --dry-run
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _estimate_audio_seconds(text: str, speed: float = 1.0) -> float:
-    """Rough spoken length of *text* in seconds."""
-    cjk = sum(
-        1 for ch in text
-        if "぀" <= ch <= "ヿ" or "㐀" <= ch <= "鿿" or "가" <= ch <= "힣"
-    )
-    other = len(text) - cjk
-    seconds = cjk * _DRY_RUN_CJK_SECONDS_PER_CHAR + other / _DRY_RUN_CHARS_PER_SECOND
-    return seconds / speed if speed and speed > 0 else seconds
-
-
 def _config_summary(cfg: AudiobookConfig) -> str:
     """One ``name: value`` line per config field, like ``AudiobookConfig.field_summary()``
     but with this run's values."""
@@ -1699,8 +1699,12 @@ def _print_dry_run(
     print()
     print(f"  {_h('Estimated audio:')} {_format_hms(total_seconds)} for these chapters, "
           f"{_format_hms(todo_seconds)} still to generate")
-    print(f"  (about {_DRY_RUN_CHARS_PER_SECOND:g} characters per second of speech at speed "
+    print(f"  (about {CHARS_PER_SECOND:g} characters per second of speech at speed "
           f"{cfg.speed:g}; pauses not included — an estimate, not a measurement)")
+    gpus = [d for d in devices if d != "cpu"]
+    used = min(cfg.gpu_count, len(gpus)) if cfg.gpu_count else len(gpus)
+    print(f"  {_h('Estimated run time:')} {format_estimate(todo_seconds, cfg.tts_provider_name, used)}")
+    print("  (Kaggle T4 speeds on long chapters; model load time and short-chapter overhead not included)")
     print(_h(rule))
 
 

@@ -46,6 +46,25 @@ _ALIASES: dict[str, str] = {
     "dummy": "mock", "test": "mock",
 }
 
+# Measured speed on Kaggle T4 GPUs, for the run-time estimate (estimate.py):
+# engine -> (audio seconds per synthesis second on 2 T4s, gain from the 2nd GPU).
+# Source: README.md "Measured on Kaggle (2 x Tesla T4)" table (long chapters),
+# the Ming line under it (0.44x per T4, 0.61x on two) and the "Every engine"
+# table for Breeze (about 0.9x) and F5 (1.9x, a short chapter). Gain None =
+# not measured, so only the two-GPU figure can be used. Engines absent here
+# have no estimate.
+ENGINE_SPEED_T4: dict[str, tuple[float, float | None]] = {
+    "qwen":      (3.3, 1.6),
+    "higgs":     (3.1, 1.6),
+    "omnivoice": (0.6, 1.95),
+    "indextts":  (0.6, 1.85),
+    "moss":      (0.6, 1.85),
+    "fish":      (0.5, 1.45),
+    "ming":      (0.61, 0.61 / 0.44),
+    "breeze":    (0.9, None),
+    "f5tts":     (1.9, None),
+}
+
 # Not offered in the UI or CLI help.
 _HIDDEN: frozenset[str] = frozenset({"mock"})
 
