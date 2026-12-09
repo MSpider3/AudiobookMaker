@@ -87,7 +87,8 @@ from audiobook_factory.voice_preprocessor import (  # noqa: E402
 from audiobook_factory.pipeline import (  # noqa: E402
     AudiobookConfig, CancelToken, run_pipeline, preview_tts, preview_chapters,
 )
-from audiobook_factory.config import coerce_option, validate  # noqa: E402
+from audiobook_factory.config import QUALITY_PRESETS, coerce_option, validate  # noqa: E402
+from audiobook_factory.estimate import estimate_audio_seconds, format_estimate  # noqa: E402
 from audiobook_factory import SOURCE_URL  # noqa: E402
 from audiobook_factory.utils import (  # noqa: E402
     decode_done_message, format_hms as _format_hms, is_inside as _is_inside,
@@ -2580,6 +2581,24 @@ def on_provider_change(provider: Any, language: Any) -> tuple[Any, ...]:
     return _slots(_PROVIDER_SLOTS, _provider_updates(provider, language=language))
 
 
+_PRESET_CUSTOM: str = "custom"
+# Every control a preset may set, in the order on_preset_change returns them.
+_PRESET_SLOTS: tuple[str, ...] = ("verify_chunks", "verify_max_retries", "max_chapter_retries")
+
+
+def preset_updates(name: Any) -> dict[str, Any]:
+    """Control values a quality preset sets, keyed by control name; empty for
+    "custom" or an unknown name, so the controls stay as they are."""
+    preset = QUALITY_PRESETS.get(str(name))
+    return dict(preset["settings"]) if preset else {}
+
+
+def on_preset_change(name: Any) -> tuple[Any, ...]:
+    """The user picked a preset: move the controls it covers (still editable)."""
+    values = preset_updates(name)
+    return tuple(gr.update(value=values[k]) if k in values else gr.update() for k in _PRESET_SLOTS)
+
+
 def on_model_change(provider: Any, model: Any) -> tuple[Any, ...]:
     """Shows the voice controls the chosen checkpoint uses."""
     info = _provider_info(provider)
@@ -2804,11 +2823,29 @@ def _selection_inputs(
     return (_selection_from_labels(selected) if has_checklist else None), None, None
 
 
+def _estimate_note(chapters: list[ExtractedChapter], provider: Any, gpu_count: Any, speed: Any) -> str:
+    """`` Estimated run time: …`` for the preview line; empty without an engine."""
+    if not provider:
+        return ""
+    try:
+        from audiobook_factory.gpu_pool import GPUDetector
+        found = [d for d in GPUDetector.detect_devices() if d != "cpu"]
+        wanted = int(gpu_count or 0)
+        used = min(wanted, len(found)) if wanted else len(found)
+        audio = sum(estimate_audio_seconds(c.text or "", float(speed or 1.0)) for c in chapters)
+        return f" Estimated run time: {format_estimate(audio, str(provider), used)} (rough; Kaggle T4 speeds)."
+    except Exception as exc:
+        logger.debug("No run-time estimate: %s", exc)
+        return ""
+
+
 def on_preview(
     file_obj: Any, scan_res: Any, page_ranges_str: Any, epub_ocr: Any,
     chapters_cache: Any, all_choices: Any, selected: Any, language: Any,
+    provider: Any = None, gpu_count: Any = 0, speed: Any = 1.0,
 ) -> tuple[Any, Any, Any]:
-    """Lists the selected chapters with their size, without generating audio."""
+    """Lists the selected chapters with their size, without generating audio,
+    and a rough run-time estimate for the chosen engine and GPU count."""
     path = _file_path(file_obj)
     if not path:
         return "⚠️ Please upload a book file first.", gr.update(visible=False), gr.update()
@@ -2828,7 +2865,7 @@ def on_preview(
     data = [[num, r["title"], r["chars"], r["words"], r["sentences"]] for num, r in zip(nums, rows)]
     total_words = sum(r["words"] for r in rows)
     return (
-        f"🔍 {len(rows)} chapter(s), {total_words:,} words.",
+        f"🔍 {len(rows)} chapter(s), {total_words:,} words.{_estimate_note(chapters, provider, gpu_count, speed)}",
         gr.update(value=data, visible=True),
         cache if cache is not None else gr.update(),
     )
@@ -4082,6 +4119,14 @@ def build_app() -> gr.Blocks:
             # TAB 4 — ADVANCED                                                #
             # ═══════════════════════════════════════════════════════════════ #
             with gr.Tab("⚙️ Advanced"):
+                gr.Markdown("### Quality preset")
+                C["quality_preset"] = gr.Dropdown(
+                    label="Preset",
+                    choices=[(f"{n}: {p['description']}", n) for n, p in QUALITY_PRESETS.items()] + [("Custom", _PRESET_CUSTOM)],
+                    value=_PRESET_CUSTOM,
+                    info="Fills the chunk check and retry controls below; you can still change them.",
+                )
+
                 gr.Markdown("### Narration")
                 with gr.Row():
                     C["pack_sentences"] = gr.Checkbox(
@@ -4375,9 +4420,16 @@ def build_app() -> gr.Blocks:
         )
 
         # ── Generate ──────────────────────────────────────────────────────────
+        C["quality_preset"].input(
+            on_preset_change, inputs=[C["quality_preset"]], outputs=[C[k] for k in _PRESET_SLOTS],
+            show_progress="hidden",
+        )
         preview_btn.click(
             on_preview,
-            inputs=[*book_inputs, C["chapters_cache"], C["all_choices"], C["selected_chapters"], C["language"]],
+            inputs=[
+                *book_inputs, C["chapters_cache"], C["all_choices"], C["selected_chapters"], C["language"],
+                C["tts_provider_name"], C["gpu_count"], C["speed"],
+            ],
             outputs=[C["run_status"], preview_table, C["chapters_cache"]],
             api_name="preview",
         )

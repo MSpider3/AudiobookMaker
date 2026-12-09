@@ -72,6 +72,47 @@ _NUMERIC_RANGES: dict[str, tuple[float | None, float | None]] = {
 }
 _VALID_CHANNELS: tuple[int, ...] = (1, 2)
 
+# Named bundles of existing config fields (no new fields). Only the fields a
+# preset lists are touched. "balanced" is the shipped default. None sets
+# sampling values (temperature ...): those belong to the engine's
+# recommended_settings, so presets and engine defaults never compete.
+# batch_size stays 0 (size from free VRAM) in every preset.
+QUALITY_PRESETS: dict[str, dict[str, Any]] = {
+    "fast": {
+        "description": "No chunk check and one chapter retry: quickest, for drafts.",
+        "settings": {"verify_chunks": "off", "max_chapter_retries": 1},
+    },
+    "balanced": {
+        "description": "Duration/silence check, two retries: the default.",
+        "settings": {"verify_chunks": "duration", "verify_max_retries": 2, "max_chapter_retries": 2},
+    },
+    "best": {
+        "description": "Whisper transcript check, more retries: slowest, fewest misreadings.",
+        "settings": {"verify_chunks": "asr", "verify_max_retries": 3, "max_chapter_retries": 3},
+    },
+}
+
+
+def apply_preset(name: str, settings: dict, explicit: set[str] | None = None) -> dict:
+    """Fills *settings* with the preset's values (mutated and returned).
+
+    Keys in *explicit* (what the user set on purpose) are never overwritten.
+    Call it before ``registry.apply_recommended_settings``; the two touch
+    disjoint fields, so the order only matters if a preset ever gains one.
+
+    Raises
+    ------
+    ValueError
+        If *name* is not in ``QUALITY_PRESETS``.
+    """
+    if name not in QUALITY_PRESETS:
+        raise ValueError(f"Unknown preset '{name}'. Supported options: {sorted(QUALITY_PRESETS)}")
+    for key, value in QUALITY_PRESETS[name]["settings"].items():
+        if key not in (explicit or ()):
+            settings[key] = value
+    return settings
+
+
 # Words accepted for a boolean engine option (and CLI setting).
 _TRUE_WORDS: frozenset[str] = frozenset({"1", "true", "yes", "on", "y"})
 _FALSE_WORDS: frozenset[str] = frozenset({"0", "false", "no", "off", "n", ""})
