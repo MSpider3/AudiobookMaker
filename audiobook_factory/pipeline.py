@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import concurrent.futures
+import dataclasses
 import hashlib
 import json
 import logging
@@ -669,16 +670,31 @@ def run_pipeline(
     # A finished single-file book has no per-chapter files left (they are
     # removed once combined); without this check a re-run would see every
     # chapter as "completed but missing" and synthesize the whole book again.
+    # Chapter files kept for a later flagged-chunk redo don't count while the
+    # book is newer than all of them; a newer chapter file means a stale book.
     if config.single_file_mode and not config.force_reprocess and not redo:
         combined_path = _combined_book_path(config)
+        newest_chapter = _newest_chapter_file_mtime(config, tasks)
         if os.path.exists(combined_path) and all(
             status_by_num.get(num) == "completed" for num, _ in tasks
-        ) and not _chapter_files_on_disk(config, tasks):
+        ) and (
+            newest_chapter is None
+            or (not redo_flagged and newest_chapter <= os.path.getmtime(combined_path))
+        ):
             if redo_flagged:
                 log(
                     "[Pipeline] ⚠ Can't redo flagged chunks: the chapter files of the combined book are "
                     "gone, so it can't be rebuilt from them. Redo the whole chapter(s) instead: "
                     + ", ".join(str(num) for num in sorted(redo_flagged))
+                )
+            elif newest_chapter is not None:
+                run_nums = {num for num, _ in tasks}
+                flagged_count = sum(
+                    len(_flagged_chunk_indices(e)) for e in progress_data["chapters"] if e.get("num") in run_nums
+                )
+                log(
+                    f"[Pipeline] Chapter files are kept because {flagged_count} chunk(s) are flagged; "
+                    "--redo-flagged (or 'Redo flagged chunks') retries them."
                 )
             log(f"[Pipeline] ⏩ Already complete: {os.path.basename(combined_path)}")
             progress(total, total)
@@ -943,11 +959,20 @@ def run_pipeline(
 
 def _chapter_files_on_disk(config: AudiobookConfig, tasks: list[tuple[int, ExtractedChapter]]) -> bool:
     """True when any per-chapter output file of *tasks* still exists (a partial single-file run left it)."""
+    return _newest_chapter_file_mtime(config, tasks) is not None
+
+
+def _newest_chapter_file_mtime(
+    config: AudiobookConfig, tasks: list[tuple[int, ExtractedChapter]],
+) -> float | None:
+    """Modification time of the newest per-chapter output file of *tasks*; None when there is none."""
+    newest: float | None = None
     for num, chapter in tasks:
         name = make_safe_filename(chapter.title, num, config.output_dir, f".{config.output_format}")
-        if os.path.exists(os.path.join(config.output_dir, name)):
-            return True
-    return False
+        path = os.path.join(config.output_dir, name)
+        if os.path.exists(path):
+            newest = max(newest or 0.0, os.path.getmtime(path))
+    return newest
 
 
 def _chapters_missing_output(
@@ -1579,7 +1604,7 @@ def _flagged_redo_problem(
     text, and the cache key proves the cached chunks were made from that same
     plan, voice and TTS settings. Every chunk that is not redone must be cached.
     """
-    from audiobook_factory.chapter_pipeline import _validate_chunk_file
+    from audiobook_factory.chapter_pipeline import _expand_chunks, _validate_chunk_file
 
     temp_dir = _chapter_temp_dir(config, idx)
     try:
@@ -1588,11 +1613,13 @@ def _flagged_redo_problem(
     except OSError:
         return "its chunk cache is gone"
     tts_jobs = [c.text for c in _plan_chapter_chunks(config, chapter)[2]]
-    if stored_key != _chunk_cache_fingerprint(config, tts_jobs) or max(redo_chunks) >= len(tts_jobs):
+    # Chunk files and flag indices are numbered after the chapter pipeline's own split.
+    chunk_count = len(_expand_chunks(tts_jobs, config.max_len, float(config.pause))[0])
+    if stored_key != _chunk_cache_fingerprint(config, tts_jobs) or max(redo_chunks) >= chunk_count:
         return "its text, voice or TTS settings changed since the chunks were cached"
     wanted = set(redo_chunks)
     missing = [
-        i for i in range(len(tts_jobs))
+        i for i in range(chunk_count)
         if i not in wanted and not _validate_chunk_file(os.path.join(temp_dir, f"chunk_ch_{idx}_{i}.wav"))
     ]
     if missing:
@@ -1855,7 +1882,7 @@ def _process_chapter(
         redo_chunks: Re-synthesize only these chunks and take the rest from
             the chunk cache (see ``_flagged_redo_problem``).
     """
-    from audiobook_factory.chapter_pipeline import run_chapter_pipeline
+    from audiobook_factory.chapter_pipeline import _expand_chunks, run_chapter_pipeline
 
     if pool is None:
         raise RuntimeError("A TTS provider pool is required to synthesize a chapter.")
@@ -1947,9 +1974,11 @@ def _process_chapter(
         def _chunks_done(indices: list[int]) -> None:
             update_chapter_chunks(prog_path_out, idx, indices)
 
+        chunk_texts = _expand_chunks(tts_jobs, config.max_len, float(config.pause))[0]
+
         def _chunk_flagged(chunk_index: int, reason: str) -> None:
             with flagged_lock:
-                flagged.append({"chunk": chunk_index, "reason": reason, "text": tts_jobs[chunk_index][:120]})
+                flagged.append({"chunk": chunk_index, "reason": reason, "text": chunk_texts[chunk_index][:120]})
             log(f"  [Ch{idx}] ⚠ Chunk {chunk_index} kept despite failing verification: {reason}")
 
         chapter_wav_path = os.path.join(temp_dir, "chapter_mastered.wav")
@@ -1960,7 +1989,8 @@ def _process_chapter(
             out_wav_path=chapter_wav_path,
             out_dir=temp_dir,
             chapter_index=idx,
-            config=config,
+            # A redo always resumes from the cache, whatever resume_incomplete_chunks says.
+            config=dataclasses.replace(config, resume_incomplete_chunks=True) if redo_chunks else config,
             pool=pool,
             cancel_token=cancel,
             log_callback=log,

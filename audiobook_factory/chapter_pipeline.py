@@ -58,6 +58,35 @@ _FATAL_VERDICT_SCORE: float = 10.0
 # so a chunk that only fails on length or transcript is kept and flagged.
 
 
+def _expand_chunks(
+    sentences: list[str],
+    max_len: int,
+    pause: float,
+    chunk_pauses: list[float] | None = None,
+) -> tuple[list[str], list[float]]:
+    """Splits each entry further where its script needs a lower limit.
+
+    The result is the chapter's chunk list as numbered in the chunk cache and
+    in ``flagged_chunks``; it can be longer than *sentences* (mixed-script text).
+
+    Returns:
+        ``(chunks, pauses)``: chunk texts in reading order and the seconds of
+        silence after each. An entry's own pause (``chunk_pauses``) follows its
+        last piece; the pieces before it get *pause*.
+    """
+    chunks: list[str] = []
+    pauses: list[float] = []
+    for position, sent in enumerate(sentences):
+        pieces = [piece for piece in _chunk(sent, max_len) if piece and piece.strip()]
+        trailing = float(pause)
+        if chunk_pauses is not None and position < len(chunk_pauses):
+            trailing = float(chunk_pauses[position])
+        for piece_index, piece in enumerate(pieces):
+            chunks.append(piece)
+            pauses.append(trailing if piece_index == len(pieces) - 1 else float(pause))
+    return chunks, pauses
+
+
 def _validate_chunk_file(path: str) -> bool:
     """Returns True if the chunk WAV file exists and is not corrupted.
 
@@ -702,16 +731,7 @@ def run_chapter_pipeline(
     os.makedirs(out_dir, exist_ok=True)
 
     # ── Stage A: plan chunks ──────────────────────────────────────────────────
-    all_chunks: list[str] = []
-    pauses: list[float] = []
-    for position, sent in enumerate(sentences):
-        pieces = [piece for piece in _chunk(sent, config.max_len) if piece and piece.strip()]
-        trailing = float(config.pause)
-        if chunk_pauses is not None and position < len(chunk_pauses):
-            trailing = float(chunk_pauses[position])
-        for piece_index, piece in enumerate(pieces):
-            all_chunks.append(piece)
-            pauses.append(trailing if piece_index == len(pieces) - 1 else float(config.pause))
+    all_chunks, pauses = _expand_chunks(sentences, config.max_len, float(config.pause), chunk_pauses)
 
     total_chunks = len(all_chunks)
     if total_chunks == 0:

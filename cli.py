@@ -1701,6 +1701,13 @@ def _print_dry_run(
             status = "empty"
         if status not in _COMPLETED_STATUSES and status != "empty":
             todo_seconds += seconds
+        elif cfg.redo_flagged and status != "empty" and (saved.get(num) or {}).get("flagged_chunks"):
+            # shortcut: flagged text is stored cut at 120 characters, so a long chunk is underestimated.
+            status = "redo chunks"
+            todo_seconds += sum(
+                _estimate_audio_seconds(str(item.get("text", "")), cfg.speed)
+                for item in saved[num]["flagged_chunks"] if isinstance(item, dict)
+            )
         total_chars += chars
         total_words += words
         total_seconds += seconds
