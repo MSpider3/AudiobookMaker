@@ -116,3 +116,59 @@ def test_engine_trial_applies_recommended_settings(monkeypatch, tmp_path):
 
     assert seen["config"].temperature == 0.31
     assert seen["config"].seed == 7
+
+
+def test_cli_engine_switch_drops_saved_sampling_values(monkeypatch, tmp_path):
+    from audiobook_factory.tts_providers import registry
+
+    real = registry.provider_info
+
+    def fake(name):
+        if registry.canonical_name(name) == "higgs":
+            return SimpleNamespace(recommended_settings={"temperature": 0.31})
+        return real(name)
+
+    monkeypatch.setattr(registry, "provider_info", fake)
+    path = _write(tmp_path, {"tts_provider_name": "qwen", "temperature": 0.9})
+
+    _, settings, _, _ = cli._load_config(_parse(path, "--provider", "higgs"))
+    assert settings["temperature"] == 0.31
+
+    _, settings, _, _ = cli._load_config(_parse(path, "--provider", "higgs", "--temperature", "0.5"))
+    assert settings["temperature"] == 0.5
+
+
+# ── Notebook structure (json + ast only) ─────────────────────────────────────
+
+_NOTEBOOKS = ("AudiobookMaker_Kaggle.ipynb", "AudiobookMaker_Colab.ipynb")
+
+
+def _code_cells(name):
+    with open(os.path.join(_ROOT, "notebooks", name), encoding="utf-8") as fh:
+        nb = json.load(fh)
+    return ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
+
+
+def test_notebook_code_cells_parse():
+    import ast
+
+    for name in _NOTEBOOKS:
+        for src in _code_cells(name):
+            clean = "\n".join(
+                "pass" if line.lstrip().startswith(("!", "%")) else line for line in src.splitlines()
+            )
+            ast.parse(clean)
+
+
+def test_notebooks_guard_ui_and_cli_and_secure_launch():
+    for name in _NOTEBOOKS:
+        cells = _code_cells(name)
+        text = "\n".join(cells)
+        assert "flash-attn" not in text and "flash_attn" not in text
+        ui = [c for c in cells if "build_app" in c]
+        cli_cells = [c for c in cells if "cli.py" in c and "subprocess.run" in c]
+        assert len(ui) == 1 and len(cli_cells) == 1
+        assert ui[0].startswith('if globals().get("USE_WEB_UI", True):')
+        assert cli_cells[0].startswith('if not globals().get("USE_WEB_UI", True):')
+        assert ui[0].count(".launch(") == 2 and ui[0].count("auth=") == 2
+        assert "returncode" in cli_cells[0] and "SystemExit" in cli_cells[0]
