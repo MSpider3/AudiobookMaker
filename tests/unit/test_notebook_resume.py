@@ -21,8 +21,6 @@ def _make_book(root: Path) -> None:
     (book / "01 One.mp3").write_bytes(b"audio")
     (book / ".temp_chunks" / "abm_ch002" / "chunk_0.wav").write_bytes(b"wav")
     (book / "weights.safetensors").write_bytes(b"x")
-    (root / "huggingface").mkdir()
-    (root / "huggingface" / "m.txt").write_text("m")
     (book / pa.PROGRESS_FILE_NAME).write_text(
         json.dumps({"chapters": [{"status": "completed"}, {"status": "pending"}]})
     )
@@ -36,7 +34,6 @@ def test_pack_keeps_resume_files_and_drops_weights(tmp_path):
     assert "Book/generation_progress.json" in names
     assert "Book/.temp_chunks/abm_ch002/chunk_0.wav" in names
     assert "Book/weights.safetensors" not in names
-    assert not any(n.startswith("huggingface") for n in names)
 
 
 def test_round_trip_and_summary(tmp_path):
@@ -87,3 +84,20 @@ def test_notebook_has_save_and_restore_cells(name):
     assert "progress_archive" in restore and "unpack" in restore
     for c in nb["cells"]:
         assert c.get("outputs", []) == []
+
+
+def test_book_folder_named_models_is_packed(tmp_path):
+    book = tmp_path / "out" / "models"
+    book.mkdir(parents=True)
+    (book / pa.PROGRESS_FILE_NAME).write_text("{}")
+    pa.pack(str(tmp_path / "out"), str(tmp_path / "x.zip"))
+    assert "models/generation_progress.json" in zipfile.ZipFile(tmp_path / "x.zip").namelist()
+
+
+def test_manifest_records_output_root_and_is_not_restored(tmp_path):
+    _make_book(tmp_path / "out")
+    pa.pack(str(tmp_path / "out"), str(tmp_path / "x.zip"))
+    assert pa.read_manifest(str(tmp_path / "x.zip")) == str(tmp_path / "out")
+    pa.validate_member_name(pa.MANIFEST_NAME)
+    pa.unpack(str(tmp_path / "x.zip"), str(tmp_path / "new"))
+    assert not (tmp_path / "new" / pa.MANIFEST_NAME).exists()
