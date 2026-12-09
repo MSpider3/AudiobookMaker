@@ -104,7 +104,7 @@ def try_engines(
         small disks of Kaggle and Colab).
     """
     from audiobook_factory.chunk_planner import plan_chunks
-    from audiobook_factory.pipeline import AudiobookConfig, _join_preview_audio
+    from audiobook_factory.pipeline import AudiobookConfig, _CONFIG_SCHEMA_VERSION, _join_preview_audio
     from audiobook_factory.tts_providers import apply_recommended_settings, get_tts_provider
 
     os.makedirs(out_dir, exist_ok=True)
@@ -120,7 +120,8 @@ def try_engines(
             settings = apply_recommended_settings(
                 engine,
                 {"tts_provider_name": engine, "voice_file": voice, "voice_transcript": transcript,
-                 "language": language, "seed": 7},
+                 "language": language, "seed": 7,
+                 "config_version": _CONFIG_SCHEMA_VERSION},
                 explicit={"seed", "language", "voice_file", "voice_transcript"},
             )
             config = AudiobookConfig.from_dict(settings)

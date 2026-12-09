@@ -1115,9 +1115,16 @@ def _finish_settings(
     fallback_output_dir: bool,
 ) -> None:
     """Applies the command line to loaded settings, then validates them."""
+    saved_keys = set(settings)
+    saved_provider = settings.get("tts_provider_name", "qwen")
     _apply_cli_overrides(meta, settings, args)
-    # Whatever the file or the command line carries is the user's choice.
+    # Whatever the file or the command line carries is the user's choice ...
     explicit = set(settings)
+    if _canonical_provider(settings.get("tts_provider_name", "qwen")) != _canonical_provider(saved_provider):
+        # ... except sampling values saved for the engine we switched away from.
+        explicit = (explicit - saved_keys) | {
+            field for dest, field in _VALUE_FLAGS if getattr(args, dest, None) is not None
+        }
 
     # Validate settings against allowlists to prevent settings poisoning
     try:
