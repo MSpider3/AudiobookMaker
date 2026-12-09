@@ -1802,7 +1802,9 @@ class HiggsAudioProvider(BaseTTSProvider):
             "clip, a smaller max_len, or free the GPU."
         )
 
-    def _generate_one(self, job: _Job, reference: _Reference | None, settings: _Settings) -> Any:
+    def _generate_one(
+        self, job: _Job, reference: _Reference | None, settings: _Settings, allow_truncated: bool = False,
+    ) -> Any:
         """Generates one chunk, re-sampling when it runs into its frame budget.
 
         Raises
@@ -1812,9 +1814,13 @@ class HiggsAudioProvider(BaseTTSProvider):
             truncated take was kept.
         """
         result = self._generate_resilient([job], reference, settings)[0]
-        return result if result is not None else self._retry_unfinished(job, reference, settings)
+        return result if result is not None else self._retry_unfinished(
+            job, reference, settings, allow_truncated
+        )
 
-    def _retry_unfinished(self, job: _Job, reference: _Reference | None, settings: _Settings) -> Any:
+    def _retry_unfinished(
+        self, job: _Job, reference: _Reference | None, settings: _Settings, allow_truncated: bool = False,
+    ) -> Any:
         """Re-samples a chunk that did not end within its frame budget."""
         for attempt in range(1, _TOKEN_LIMIT_RETRIES + 1):
             logger.warning(
@@ -1824,7 +1830,7 @@ class HiggsAudioProvider(BaseTTSProvider):
             result = self._generate_resilient([job], reference, settings, attempt)[0]
             if result is not None:
                 return result
-        truncated = self._unfinished_takes.get(id(job))
+        truncated = self._unfinished_takes.get(id(job)) if allow_truncated else None
         if truncated is not None:
             # Do not fail the whole batch; the chunk verifier rejects a bad take by duration.
             logger.warning(
@@ -1866,7 +1872,7 @@ class HiggsAudioProvider(BaseTTSProvider):
             outputs = self._generate_resilient([jobs[index] for index in group], reference, settings)
             for index, output in zip(group, outputs):
                 delayed[index] = output if output is not None else self._retry_unfinished(
-                    jobs[index], reference, settings
+                    jobs[index], reference, settings, allow_truncated=True
                 )
         return [self._decode(rows) for rows in delayed]
 

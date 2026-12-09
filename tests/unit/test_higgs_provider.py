@@ -1303,6 +1303,15 @@ class TestVoices:
         with pytest.raises(ValueError, match="not a Higgs Audio v3 voice preset"):
             provider.synthesize("Hello there.", env.voice, return_bytes=True)
 
+    def test_smart_voice_still_raises_on_a_runaway(self, env):
+        provider = env.make_provider(seed=42)
+        provider.ensure_ready()
+        FakeBackbone.instances[0].never_end = True
+        with pytest.raises(RuntimeError, match="max_new_tokens"):
+            provider.synthesize("The first chunk of the book.", b"", return_bytes=True)
+        cache_dir = env.tmp_path / hp._VOICE_CACHE_DIR_NAME
+        assert not cache_dir.exists() or not [n for n in os.listdir(cache_dir) if n.startswith("higgs_smart_")]
+
     def test_smart_voice_is_invented_once_and_shared(self, env):
         first = env.make_provider(seed=42)
         calls = spy_groups(first)
