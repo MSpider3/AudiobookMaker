@@ -34,7 +34,7 @@ _PNG_1X1 = base64.b64decode(
 # Fields the CLI resolves for the machine it runs on, or deliberately resets.
 _RESOLVED_FIELDS = {
     "config_version", "book_title", "book_path", "voice_file", "voice_preset", "output_dir",
-    "cover_image", "preview_mode", "force_reprocess", "redo_chapters",
+    "cover_image", "preview_mode", "force_reprocess", "redo_chapters", "redo_flagged",
 }
 # A valid non-default value for the fields the pipeline restricts.
 _ALTERNATIVES = {

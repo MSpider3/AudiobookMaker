@@ -34,6 +34,9 @@ Usage examples
     python cli.py generation_progress.json --chapters 1-12
     python cli.py generation_progress.json --redo 3,7-9
 
+# Re-synthesize only the chunks that failed verification (--dry-run lists them):
+    python cli.py generation_progress.json --redo-flagged
+
 # Regenerate everything, ignoring saved progress:
     python cli.py generation_progress.json --force-reprocess
 
@@ -116,12 +119,13 @@ _DRY_RUN_VALUE_WIDTH: int = 110
 # Non-interactive output (notebooks, logs) gets a progress line per this many percent.
 _PROGRESS_STEP_PERCENT: float = 5.0
 _SUMMARY_MAX_FLAGGED: int = 5
+_DRY_RUN_FLAGGED_TEXT_CHARS: int = 60
 
 # Settings that are a one-off instruction, not a property of the book. They
 # are honoured from the command line only: a JSON that carries them (the
 # pipeline writes the last run's settings back) would otherwise wipe or redo
 # finished chapters on every resume.
-_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters")
+_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged")
 
 # argparse destination → AudiobookConfig field, for flags that simply replace a value.
 _VALUE_FLAGS: tuple[tuple[str, str], ...] = (
@@ -153,6 +157,7 @@ _SWITCH_FLAGS: tuple[tuple[str, str, bool], ...] = (
     ("no_pack_sentences", "pack_sentences", False),
     ("no_normalize_text", "normalize_speech_text", False),
     ("single_file", "single_file_mode", True),
+    ("redo_flagged", "redo_flagged", True),
 )
 
 # ── Settings allowlists for progress JSON (BUG-R4-C1-A4-H1) ─────────────────
@@ -673,6 +678,13 @@ def _build_parser() -> argparse.ArgumentParser:
         type=_parse_number_list,
         default=None,
         help="Regenerate these chapter numbers even if they are complete, e.g. 3 or 3,7-9.",
+    )
+    run.add_argument(
+        "--redo-flagged",
+        action="store_true",
+        default=False,
+        help="Re-synthesize only the chunks that failed verification (see --dry-run) and rebuild "
+             "their chapters from the cached chunks.",
     )
     run.add_argument(
         "--force-reprocess",
@@ -1586,7 +1598,7 @@ def _all_outputs_present(
     that regenerate, or that produce one combined file, are left to the
     pipeline to decide.
     """
-    if cfg.force_reprocess or cfg.redo_chapters or cfg.single_file_mode or not numbered:
+    if cfg.force_reprocess or cfg.redo_chapters or cfg.redo_flagged or cfg.single_file_mode or not numbered:
         return False
     from audiobook_factory.filename_sanitizer import make_safe_filename
 
@@ -1701,7 +1713,33 @@ def _print_dry_run(
           f"{_format_hms(todo_seconds)} still to generate")
     print(f"  (about {_DRY_RUN_CHARS_PER_SECOND:g} characters per second of speech at speed "
           f"{cfg.speed:g}; pauses not included — an estimate, not a measurement)")
+    _print_flagged_chunks(numbered, saved, cfg.redo_flagged)
     print(_h(rule))
+
+
+def _print_flagged_chunks(
+    numbered: list[tuple[int, ExtractedChapter]],
+    saved: dict[int, dict],
+    redo_flagged: bool,
+) -> None:
+    """Lists the chunks kept after failing verification: chapter, chunk, reason, text start."""
+    flagged = [
+        (num, item)
+        for num, _ in numbered
+        for item in ((saved.get(num) or {}).get("flagged_chunks") or [])
+        if isinstance(item, dict)
+    ]
+    if not flagged:
+        return
+    print()
+    print(_h(f"  Flagged chunks ({len(flagged)}) — kept after failing verification"))
+    for num, item in flagged:
+        text = " ".join(str(item.get("text", "")).split())[:_DRY_RUN_FLAGGED_TEXT_CHARS]
+        print(f"  {num:>4}  chunk {item.get('chunk', '?')!s:>4}  {item.get('reason', '')}  “{text}”")
+    print(_info(
+        "  --redo-flagged re-synthesizes these chunks." if redo_flagged
+        else "  Add --redo-flagged to re-synthesize only these chunks."
+    ))
 
 
 # ══════════════════════════════════════════════════════════════════════════════
