@@ -17,18 +17,17 @@ from datetime import datetime
 
 PROGRESS_FILE_NAME: str = "generation_progress.json"
 ARCHIVE_NAME: str = "abm_progress.zip"
-_EXCLUDED_DIRS: frozenset[str] = frozenset(
-    {"huggingface", ".cache", "__pycache__", "models", "hf_cache"}
-)
+# Model weights and the HF cache live outside the output root, so no directory
+# is excluded by name (a book called "models" must be packed); only weight files.
+MANIFEST_NAME: str = ".abm_archive.json"
+_EXCLUDED_FILES: frozenset[str] = frozenset({MANIFEST_NAME, ".abm_ui_secret"})
 _EXCLUDED_PATTERNS: tuple[str, ...] = (
     "*.safetensors", "*.bin", "*.pt", "*.pth", "*.ckpt", "*.gguf", "*.onnx",
 )
 
 
-def _excluded(name: str, is_dir: bool) -> bool:
-    if is_dir:
-        return name in _EXCLUDED_DIRS
-    return any(fnmatch.fnmatch(name.lower(), p) for p in _EXCLUDED_PATTERNS)
+def _excluded(name: str) -> bool:
+    return name in _EXCLUDED_FILES or any(fnmatch.fnmatch(name.lower(), p) for p in _EXCLUDED_PATTERNS)
 
 
 def pack(output_root: str, archive_path: str) -> int:
@@ -40,17 +39,26 @@ def pack(output_root: str, archive_path: str) -> int:
     os.makedirs(os.path.dirname(archive_abs), exist_ok=True)
     tmp = archive_abs + ".part"
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(MANIFEST_NAME, json.dumps({"output_root": root}))
         for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if not _excluded(d, True)]
             for fname in filenames:
                 full = os.path.join(dirpath, fname)
-                if full == archive_abs or full == tmp or _excluded(fname, False):
+                if full == archive_abs or full == tmp or _excluded(fname):
                     continue
                 if os.path.islink(full):
                     continue
                 zf.write(full, os.path.relpath(full, root))
     os.replace(tmp, archive_abs)
     return os.path.getsize(archive_abs)
+
+
+def read_manifest(archive_path: str) -> str:
+    """Output root recorded by ``pack``, or "" for archives without a manifest."""
+    with zipfile.ZipFile(archive_path) as zf:
+        try:
+            return str(json.loads(zf.read(MANIFEST_NAME)).get("output_root", ""))
+        except (KeyError, ValueError, AttributeError):
+            return ""
 
 
 def validate_member_name(name: str) -> None:
@@ -87,7 +95,7 @@ def unpack(archive_path: str, output_root: str) -> dict[str, list[str]]:
             if os.path.commonpath([root, target]) != root:
                 raise ValueError(f"Unsafe path in archive: {info.filename!r}")
         for info in infos:
-            if info.is_dir():
+            if info.is_dir() or info.filename == MANIFEST_NAME:
                 continue
             target = os.path.join(root, info.filename)
             archived_time = datetime(*info.date_time).timestamp()
