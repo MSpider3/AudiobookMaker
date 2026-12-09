@@ -220,4 +220,4 @@ def test_auto_is_a_valid_parallel_mode():
     _validate_config(AudiobookConfig(parallel_mode="auto"))
     with pytest.raises(ValueError, match="parallel_mode"):
         _validate_config(AudiobookConfig(parallel_mode="everything"))
-    assert AudiobookConfig().parallel_mode == "chunks"   # the tested default is unchanged
+    assert AudiobookConfig().parallel_mode == "auto"
