@@ -51,6 +51,24 @@ def format_lrc_timestamp(seconds):
     return f"[{minutes:02d}:{sec:02d}.{hundredths:02d}]"
 
 
+def format_hms(seconds: float | None) -> str:
+    """Formats a duration as H:MM:SS (``—`` when unknown)."""
+    if seconds is None:
+        return "—"
+    try:
+        seconds = int(max(0.0, float(seconds)))
+    except (TypeError, ValueError):
+        return "—"
+    return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
+
+
+def is_inside(path: str, base: str) -> bool:
+    """True when the resolved *path* is *base* or lies beneath it."""
+    path = os.path.realpath(path)
+    base = os.path.realpath(base)
+    return path == base or path.startswith(base + os.sep)
+
+
 # The Rust extension is looked up at call time, not import time: on
 # Kaggle/Colab it may be compiled after this module was first imported, and
 # checking on each chapter finds the fresh .so without a kernel restart.

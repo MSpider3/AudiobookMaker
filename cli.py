@@ -79,9 +79,10 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from audiobook_factory.config import _FALSE_WORDS, _TRUE_WORDS, AudiobookConfig, coerce_option, validate
+from audiobook_factory.pipeline import _chapter_has_text
 from audiobook_factory.progress_io import read_progress_file
 from audiobook_factory.text_extractor import ExtractedChapter
-from audiobook_factory.utils import decode_done_message, encode_done_message
+from audiobook_factory.utils import decode_done_message, encode_done_message, format_hms as _format_hms
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -245,12 +246,6 @@ def _display_progress(
     else:
         if chunk_num == total_chunks:
             print(f"[DONE] {line}")
-
-
-def _format_hms(seconds: float) -> str:
-    """Formats a duration as H:MM:SS."""
-    seconds = int(max(0, seconds))
-    return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1537,13 +1532,6 @@ def _load_chapters(
                 f"({len(available)} chapter(s))."
             )
     return chapters
-
-
-def _chapter_has_text(chapter: ExtractedChapter) -> bool:
-    """True if the chapter contains anything to synthesize."""
-    if any((s or "").strip() for s in (chapter.sentences or [])):
-        return True
-    return bool((chapter.text or "").strip())
 
 
 def _chapter_chars(chapter: ExtractedChapter) -> int:

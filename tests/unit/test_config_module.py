@@ -181,6 +181,7 @@ def test_pipeline_re_exports_the_moved_helpers():
     assert pipeline._chunk is chunk_planner._chunk
     assert pipeline._check_rust is utils._check_rust
     assert pipeline._cleanup_chunk_files is utils._cleanup_chunk_files
+    assert pipeline._format_hms is utils.format_hms
 
 
 def test_chapter_pipeline_no_longer_imports_pipeline():

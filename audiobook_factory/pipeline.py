@@ -68,7 +68,7 @@ from audiobook_factory.config import (  # noqa: F401
     validate as _validate_config,
 )
 from audiobook_factory.chunk_planner import _chunk  # noqa: F401
-from audiobook_factory.utils import _check_rust, _cleanup_chunk_files  # noqa: F401
+from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hms as _format_hms  # noqa: F401
 from audiobook_factory.text_extractor import ExtractedChapter
 from audiobook_factory.text_processing import smart_sentence_splitter
 from audiobook_factory.filename_sanitizer import make_safe_filename
@@ -1046,12 +1046,6 @@ class _EtaTracker:
             f"[Pipeline] ⏱ {share * 100:.1f}% of remaining text done — "
             f"elapsed {_format_hms(elapsed)}, about {_format_hms(remaining)} left."
         )
-
-
-def _format_hms(seconds: float) -> str:
-    """Formats a duration as H:MM:SS."""
-    seconds = int(max(0, seconds))
-    return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
 
 
 def _log_run_summary(

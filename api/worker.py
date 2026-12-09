@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from audiobook_factory.config import validate
 from audiobook_factory.pipeline import AudiobookConfig, CancelToken, run_pipeline
+from audiobook_factory.utils import is_inside as _is_inside
 from audiobook_factory.text_extractor import ExtractedChapter
 
 logger = logging.getLogger(__name__)
@@ -77,11 +78,6 @@ def get_output_base() -> str:
     return os.path.realpath(
         os.environ.get("ABM_OUTPUT_BASE", os.path.join(root, "audiobook_output"))
     )
-
-
-def _is_inside(path: str, base: str) -> bool:
-    """True when the resolved *path* is *base* or lies beneath it."""
-    return path == base or path.startswith(base + os.sep)
 
 
 def _require_regular_file(value: Any, field_name: str) -> None:

@@ -89,7 +89,9 @@ from audiobook_factory.pipeline import (  # noqa: E402
 )
 from audiobook_factory.config import coerce_option, validate  # noqa: E402
 from audiobook_factory import SOURCE_URL  # noqa: E402
-from audiobook_factory.utils import decode_done_message  # noqa: E402
+from audiobook_factory.utils import (  # noqa: E402
+    decode_done_message, format_hms as _format_hms, is_inside as _is_inside,
+)
 from audiobook_factory.progress_io import (  # noqa: E402
     read_progress_file, write_progress_file,
 )
@@ -351,13 +353,6 @@ def _file_path(obj: Any) -> str:
     return str(getattr(obj, "name", "") or getattr(obj, "path", "") or "")
 
 
-def _is_inside(path: str, base: str) -> bool:
-    """True when the resolved *path* is *base* or lies beneath it."""
-    path = os.path.realpath(path)
-    base = os.path.realpath(base)
-    return path == base or path.startswith(base + os.sep)
-
-
 def _bytes_to_gradio_audio(wav_bytes: bytes) -> tuple[int, Any]:
     """Convert raw WAV bytes to (sample_rate, numpy_array) for gr.Audio."""
     audio, sr = sf.read(io.BytesIO(wav_bytes), dtype="float32")
@@ -384,17 +379,6 @@ def _make_zip(files: list[str]) -> str:
             used.add(name)
             zf.write(f, name)
     return zip_path
-
-
-def _format_hms(seconds: float | None) -> str:
-    """Formats a duration as H:MM:SS (``—`` when unknown)."""
-    if seconds is None:
-        return "—"
-    try:
-        seconds = int(max(0.0, float(seconds)))
-    except (TypeError, ValueError):
-        return "—"
-    return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
 
 
 def _num(value: Any, default: Any, cast: Callable[[Any], Any] = float) -> Any:
