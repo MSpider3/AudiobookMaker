@@ -1908,19 +1908,6 @@ def _process_chapter(
         _prune_chapter_temp_dir(temp_dir, idx, keep_chunks)
 
 
-def _get_wav_duration(path: str) -> float:
-    """Return the duration of a WAV file in seconds."""
-    if not os.path.exists(path):
-        return 0.0
-    with sf.SoundFile(path) as f:
-        return f.frames / f.samplerate
-
-
-class _ImmediateQueue(queue.Queue):
-    """Queue subclass kept for backward compat with old callers."""
-    pass
-
-
 # ── Voice Studio preview provider cache ─────────────────────────────────────
 # preview_tts() is called on every "Preview voice" click in the Voice Studio
 # tab and is separate from the GPUPoolManager pool used by run_pipeline().

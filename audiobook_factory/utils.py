@@ -40,17 +40,6 @@ def normalize_chapter_title_for_matching(title: str):
     return ch_num, core_text or cleaned
 
 
-def format_lrc_timestamp(seconds):
-    """
-    Converts a time in seconds to LRC timestamp format [mm:ss.xx].
-    Used for synchronizing lyrics with audio.
-    """
-    minutes = int(seconds // 60)
-    sec = int(seconds % 60)
-    hundredths = int((seconds - (minutes * 60) - sec) * 100)
-    return f"[{minutes:02d}:{sec:02d}.{hundredths:02d}]"
-
-
 def format_hms(seconds: float | None) -> str:
     """Formats a duration as H:MM:SS (``—`` when unknown)."""
     if seconds is None:
