@@ -26,7 +26,7 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     ProviderInfo,
     ProviderOption,
     add_clone_to_path,
-    is_out_of_memory,
+    is_cuda_oom,
 )
 
 if TYPE_CHECKING:
@@ -194,7 +194,7 @@ class BreezeTTSProvider(BaseTTSProvider):
         try:
             return self._generate(texts, voice_path)
         except Exception as exc:
-            if not is_out_of_memory(exc) or len(texts) == 1:
+            if not is_cuda_oom(exc) or len(texts) == 1:
                 raise
             failure = exc.with_traceback(None)
         import torch

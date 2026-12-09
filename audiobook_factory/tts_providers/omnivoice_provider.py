@@ -83,6 +83,8 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
+    is_cuda_oom,
+    sha256_of_file,
 )
 
 if TYPE_CHECKING:
@@ -594,12 +596,6 @@ class OmniVoiceProvider(BaseTTSProvider):
 
     # ── Settings read at call time ───────────────────────────────────────────
 
-    def _warn_once(self, key: str, message: str, *args: Any) -> None:
-        """Logs a warning the first time *key* is seen on this instance."""
-        if key not in self._warned:
-            self._warned.add(key)
-            logger.warning(message, *args)
-
     def _bounded(self, key: str) -> Any:
         """Reads a numeric option clamped to its declared range."""
         value = self.option(key)
@@ -776,15 +772,6 @@ class OmniVoiceProvider(BaseTTSProvider):
             )
         return audios, sample_rate
 
-    @staticmethod
-    def _is_oom(exc: BaseException) -> bool:
-        """True when *exc* is a CUDA out-of-memory error."""
-        try:
-            import torch
-        except ImportError:
-            return False
-        return isinstance(exc, torch.cuda.OutOfMemoryError)
-
     def _free_cuda_memory(self) -> None:
         """Collects garbage and returns cached CUDA blocks to the driver."""
         gc.collect()
@@ -812,7 +799,7 @@ class OmniVoiceProvider(BaseTTSProvider):
             try:
                 audios.extend(self._generate(model, group, prompt))
             except Exception as exc:
-                if len(group) == 1 or not self._is_oom(exc):
+                if len(group) == 1 or not is_cuda_oom(exc):
                     raise
                 out_of_memory = True
             if out_of_memory:
@@ -867,7 +854,7 @@ class OmniVoiceProvider(BaseTTSProvider):
             with self._decoding_guard():
                 audios = model.generate(**kwargs)
         except Exception as exc:
-            if self._is_oom(exc):
+            if is_cuda_oom(exc):
                 if expected == 1:
                     self._free_cuda_memory()
                     raise RuntimeError(
@@ -910,11 +897,7 @@ class OmniVoiceProvider(BaseTTSProvider):
         memo = self._digest_memo.get(path)
         if memo is not None and memo[0] == stat.st_size and memo[1] == stat.st_mtime_ns:
             return memo[2]
-        sha = hashlib.sha256()
-        with open(path, "rb") as fh:
-            for block in iter(lambda: fh.read(1 << 20), b""):
-                sha.update(block)
-        digest = sha.hexdigest()
+        digest = sha256_of_file(path)
         if len(self._digest_memo) > 32:
             self._digest_memo.clear()
         self._digest_memo[path] = (stat.st_size, stat.st_mtime_ns, digest)

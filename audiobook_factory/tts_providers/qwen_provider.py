@@ -56,6 +56,7 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
+    is_cuda_oom,
 )
 
 if TYPE_CHECKING:
@@ -601,16 +602,6 @@ def _token_budget(texts: list[str]) -> int:
     longest = max((_estimate_speech_seconds(text) for text in texts), default=0.0)
     frames = math.ceil(longest * _CODEC_FRAME_RATE_HZ * _TOKEN_BUDGET_SAFETY) + _TOKEN_BUDGET_PADDING
     return int(min(_MAX_NEW_TOKENS_CAP, max(_MIN_NEW_TOKENS, frames)))
-
-
-def _is_out_of_memory(exc: BaseException) -> bool:
-    try:
-        import torch
-        if isinstance(exc, torch.cuda.OutOfMemoryError):
-            return True
-    except Exception:
-        pass
-    return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
 
 
 class _NullSink:
@@ -2099,7 +2090,7 @@ class QwenTTSProvider(BaseTTSProvider):
             logger.debug("[QwenTTS] Generation failed on %s", self._device, exc_info=True)
             # Drop the traceback: its frames pin the tensors of the failed pass.
             failure = exc.with_traceback(None)
-        out_of_memory = _is_out_of_memory(failure)
+        out_of_memory = is_cuda_oom(failure)
         self._free_memory()
 
         if out_of_memory and len(texts) == 1:
@@ -2139,7 +2130,7 @@ class QwenTTSProvider(BaseTTSProvider):
         except _NON_RETRYABLE:
             raise
         except Exception as exc:
-            if _is_out_of_memory(exc):
+            if is_cuda_oom(exc):
                 self._free_memory()
             raise RuntimeError(f"Qwen3-TTS synthesis failed on {self._device}: {exc}") from exc
 

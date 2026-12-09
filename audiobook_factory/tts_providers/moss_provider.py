@@ -104,7 +104,6 @@ from __future__ import annotations
 
 import contextlib
 import gc
-import hashlib
 import importlib.util
 import logging
 import math
@@ -119,6 +118,8 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
+    is_cuda_oom,
+    sha256_of_file,
 )
 
 if TYPE_CHECKING:
@@ -657,11 +658,6 @@ class MossTTSProvider(BaseTTSProvider):
         """Constructs an instance pinned to *device*."""
         return cls(config, device=device, dtype_override=dtype_override)
 
-    def _warn_once(self, key: str, message: str, *args: Any) -> None:
-        if key not in self._warned:
-            self._warned.add(key)
-            logger.warning(message, *args)
-
     # ── Loading ──────────────────────────────────────────────────────────────
 
     def _import_dependencies(self) -> tuple[Any, Any, Any]:
@@ -907,7 +903,7 @@ class MossTTSProvider(BaseTTSProvider):
                 self._loaded_key = load_key
             except Exception as exc:
                 self._unload()
-                if isinstance(exc, getattr(torch.cuda, "OutOfMemoryError", ())):
+                if is_cuda_oom(exc):
                     raise RuntimeError(
                         f"MOSS-TTS model '{model_id}' ran out of memory while loading on "
                         f"{self._device}. Select '{_DEFAULT_MODEL}' or free the GPU."
@@ -1062,12 +1058,9 @@ class MossTTSProvider(BaseTTSProvider):
         memo = self._digest_memo.get(path)
         if memo is not None and memo[0] == stat.st_size and memo[1] == stat.st_mtime_ns:
             return memo[2]
-        digest = hashlib.sha256()
-        with open(path, "rb") as fh:
-            for block in iter(lambda: fh.read(1 << 20), b""):
-                digest.update(block)
-        self._digest_memo[path] = (stat.st_size, stat.st_mtime_ns, digest.hexdigest())
-        return digest.hexdigest()
+        digest = sha256_of_file(path)
+        self._digest_memo[path] = (stat.st_size, stat.st_mtime_ns, digest)
+        return digest
 
     def _read_clip(self, torch: Any, path: str, max_seconds: float) -> tuple[Any, int]:
         """Reads a reference clip as a ``(channels, samples)`` float32 tensor.
@@ -1122,7 +1115,9 @@ class MossTTSProvider(BaseTTSProvider):
         try:
             with self._codec_encoder_on(self._device):
                 return encode()
-        except getattr(torch.cuda, "OutOfMemoryError", ()):
+        except Exception as exc:
+            if not is_cuda_oom(exc):
+                raise
             logger.warning(
                 "[MOSS-TTS] No VRAM on %s for the codec encoder; tokenizing the reference "
                 "clip on the CPU (slow, but done once per clip).", self._device,
@@ -1643,13 +1638,14 @@ class MossTTSProvider(BaseTTSProvider):
             If a piece still has no usable audio after its retries, or the
             device runs out of memory on a single piece.
         """
-        out_of_memory = getattr(torch.cuda, "OutOfMemoryError", ())
         self.seed_everything()
         batched: list[Any] | None = None
         if len(group) > 1:
             try:
                 batched = self._generate(torch, spec, group, codes, transcript, settings)
-            except out_of_memory:
+            except Exception as exc:
+                if not is_cuda_oom(exc):
+                    raise
                 logger.warning(
                     "[MOSS-TTS] Out of memory on %s with a batch of %d; retrying one chunk at a time.",
                     self._device, len(group),
@@ -1680,7 +1676,9 @@ class MossTTSProvider(BaseTTSProvider):
                 retries += 1
                 try:
                     audio = self._generate(torch, spec, [piece], codes, transcript, settings)[0]
-                except out_of_memory as exc:
+                except Exception as exc:
+                    if not is_cuda_oom(exc):
+                        raise
                     self._empty_cache()
                     raise RuntimeError(
                         f"MOSS-TTS ran out of memory on {self._device} synthesizing a single "

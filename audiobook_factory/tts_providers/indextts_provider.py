@@ -57,6 +57,7 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
+    is_cuda_oom,
 )
 
 if TYPE_CHECKING:
@@ -102,7 +103,6 @@ _INSTALL_COMMAND: str = (
 # ── Audio / generation constants ─────────────────────────────────────────────
 _NATIVE_SAMPLE_RATE: int = 22050
 _PCM16_MAX: float = 32767.0            # upstream returns int16-scaled samples
-_MEL_TOKEN_RATE_HZ: float = 50.0       # 22050 / 256 hop / 1.72 frames per token
 _MIN_MEL_TOKENS: int = 50
 _MIN_SEGMENT_TOKENS: int = 20
 # Ceiling for short chunks: floor + generous per-character allowance (about
@@ -564,11 +564,6 @@ class IndexTTSProvider(BaseTTSProvider):
         return _DISPLAY_NAMES.get(self.resolve_model_id(), self.info().display_name)
 
     # ── Small helpers ────────────────────────────────────────────────────────
-
-    def _warn_once(self, key: str, message: str, *args: Any) -> None:
-        if key not in self._warned:
-            self._warned.add(key)
-            logger.warning(message, *args)
 
     def _choice(self, key: str) -> str:
         """Reads a ``kind="choice"`` option, falling back to its default."""
@@ -1041,7 +1036,6 @@ class IndexTTSProvider(BaseTTSProvider):
         import torch
 
         model = self._model
-        oom_error = getattr(torch, "OutOfMemoryError", None) or torch.cuda.OutOfMemoryError
 
         def run(call_kwargs: dict[str, Any]) -> Any:
             self.seed_everything()
@@ -1055,7 +1049,9 @@ class IndexTTSProvider(BaseTTSProvider):
 
         try:
             return run(kwargs)
-        except oom_error:
+        except Exception as exc:
+            if not is_cuda_oom(exc):
+                raise
             # Retry below, outside this handler: the exception's traceback
             # keeps the failed call's tensors alive until the block is left.
             pass
@@ -1067,7 +1063,9 @@ class IndexTTSProvider(BaseTTSProvider):
         )
         try:
             return run(dict(kwargs, max_text_tokens_per_segment=smaller))
-        except oom_error as exc:
+        except Exception as exc:
+            if not is_cuda_oom(exc):
+                raise
             self._release_cuda_memory()
             raise RuntimeError(
                 f"IndexTTS ran out of GPU memory on {self._device} even with {smaller}-token segments. "

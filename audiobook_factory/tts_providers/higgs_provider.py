@@ -90,6 +90,8 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
+    is_cuda_oom,
+    sha256_of_file,
 )
 
 if TYPE_CHECKING:
@@ -800,19 +802,6 @@ class HiggsAudioProvider(BaseTTSProvider):
             self._unload()
             self._load(signature)
 
-    def _warn_once(self, key: str, message: str, *args: Any) -> None:
-        """Logs a warning the first time *key* is seen on this instance."""
-        if key in self._warned:
-            return
-        self._warned.add(key)
-        logger.warning(message, *args)
-
-    def _is_cuda(self) -> bool:
-        return self._device.startswith("cuda")
-
-    def _cuda_index(self) -> int:
-        return int(self._device.split(":")[1]) if ":" in self._device else 0
-
     def _has_native_bf16(self) -> bool:
         """True when the GPU computes bfloat16 natively (not through emulation)."""
         try:
@@ -959,8 +948,7 @@ class HiggsAudioProvider(BaseTTSProvider):
             codec = self._load_codec(transformers, snapshot)
         except Exception as exc:
             self._unload()
-            out_of_memory = getattr(torch.cuda, "OutOfMemoryError", None)
-            if out_of_memory is not None and isinstance(exc, out_of_memory):
+            if is_cuda_oom(exc):
                 raise RuntimeError(
                     f"Higgs Audio v3 ran out of VRAM while loading on {self._device}. It needs about "
                     f"{self.info().min_vram_gb:.0f} GB free; unload other models or use a larger GPU."
@@ -1300,11 +1288,7 @@ class HiggsAudioProvider(BaseTTSProvider):
         memo_key = (os.path.abspath(path), int(stat.st_mtime_ns), int(stat.st_size))
         digest = self._file_digests.get(memo_key)
         if digest is None:
-            hasher = hashlib.sha256()
-            with open(path, "rb") as fh:
-                for block in iter(lambda: fh.read(1 << 20), b""):
-                    hasher.update(block)
-            digest = hasher.hexdigest()
+            digest = sha256_of_file(path)
             self._file_digests[memo_key] = digest
         return digest
 
@@ -1770,13 +1754,12 @@ class HiggsAudioProvider(BaseTTSProvider):
         attempt: int = 0,
     ) -> list[Any | None]:
         """Runs one batch, falling back to one chunk at a time on CUDA OOM."""
-        import torch
-
-        out_of_memory = getattr(torch.cuda, "OutOfMemoryError", None) or getattr(torch, "OutOfMemoryError", MemoryError)
         failure = ""
         try:
             return self._generate_group(jobs, reference, settings, attempt)
-        except out_of_memory as exc:
+        except Exception as exc:
+            if not is_cuda_oom(exc):
+                raise
             failure = str(exc)
         # Outside the except block, so the traceback no longer pins the tensors.
         self._release_cuda_memory()
@@ -1790,7 +1773,9 @@ class HiggsAudioProvider(BaseTTSProvider):
                 try:
                     outputs.extend(self._generate_group([job], reference, settings, attempt))
                     continue
-                except out_of_memory as exc:
+                except Exception as exc:
+                    if not is_cuda_oom(exc):
+                        raise
                     failure = str(exc)
                 self._release_cuda_memory()
                 break

@@ -444,6 +444,19 @@ class BaseTTSProvider(ABC):
             except Exception as exc:
                 logger.debug("Could not seed %s: %s", dev, exc)
 
+    def _is_cuda(self) -> bool:
+        return self.device.startswith("cuda")
+
+    def _cuda_index(self) -> int:
+        return int(self.device.split(":")[1]) if ":" in self.device else 0
+
+    def _warn_once(self, key: str, message: str, *args: Any) -> None:
+        """Logs a warning the first time *key* is seen on this instance."""
+        warned: set[str] = self.__dict__.setdefault("_warned", set())
+        if key not in warned:
+            warned.add(key)
+            logging.getLogger(type(self).__module__).warning(message, *args)
+
     def bind_device(self) -> None:
         """Makes this provider's GPU the calling thread's current CUDA device."""
         dev = self.device
@@ -558,15 +571,45 @@ def add_clone_to_path(env_var: str, marker: str, engine: str) -> None:
         sys.path.insert(0, repo)
 
 
-def is_out_of_memory(exc: BaseException) -> bool:
-    """True for a CUDA out-of-memory error."""
+_HASH_BLOCK_BYTES: int = 1 << 20
+_OOM_MARKER: str = "out of memory"
+
+
+def sha256_of_file(path: str) -> str:
+    """Hex SHA-256 of a file's content, read in 1 MiB blocks."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(_HASH_BLOCK_BYTES), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def is_cuda_oom(exc: BaseException) -> bool:
+    """True when *exc*, or anything in its ``__cause__``/``__context__`` chain, is a CUDA OOM.
+
+    Recognises ``torch.cuda.OutOfMemoryError`` and any exception whose message
+    says "out of memory" (older torch, cuBLAS and allocator errors surface as a
+    plain ``RuntimeError``).
+    """
+    oom_types: tuple[type, ...] = ()
     try:
         import torch
-        if isinstance(exc, torch.cuda.OutOfMemoryError):
-            return True
+        oom_types = tuple(
+            t for t in (getattr(torch.cuda, "OutOfMemoryError", None), getattr(torch, "OutOfMemoryError", None))
+            if isinstance(t, type)
+        )
     except Exception:
         pass
-    return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if oom_types and isinstance(current, oom_types):
+            return True
+        if isinstance(current, Exception) and _OOM_MARKER in str(current).lower():
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 # ── Factory ───────────────────────────────────────────────────────────────────
