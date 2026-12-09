@@ -632,8 +632,8 @@ def _build_parser() -> argparse.ArgumentParser:
     eng.add_argument("--batch-size", type=int, default=None, metavar="N",
                      help="Text chunks per forward pass (0 = size from free VRAM).")
     eng.add_argument("--parallel-mode", choices=["chunks", "chapters", "auto"], default=None,
-                     help="How several GPUs are used: chunks = all GPUs share one chapter (default), "
-                          "chapters = one chapter per GPU, auto = short chapters one per GPU, long ones shared.")
+                     help="How several GPUs are used: chunks = all GPUs share one chapter, "
+                          "chapters = one chapter per GPU, auto = short chapters one per GPU, long ones shared. Default: the pipeline's own (AudiobookConfig.parallel_mode).")
     eng.add_argument(
         "--quantization",
         choices=["none", "int8"],
@@ -1116,6 +1116,8 @@ def _finish_settings(
 ) -> None:
     """Applies the command line to loaded settings, then validates them."""
     _apply_cli_overrides(meta, settings, args)
+    # Whatever the file or the command line carries is the user's choice.
+    explicit = set(settings)
 
     # Validate settings against allowlists to prevent settings poisoning
     try:
@@ -1131,6 +1133,9 @@ def _finish_settings(
         _validate_loaded_settings(settings, args, path)
 
     settings["tts_provider_name"] = _canonical_provider(settings.get("tts_provider_name", "qwen"))
+    # Same engine defaults as the UI; keys the user set stay as they are.
+    from audiobook_factory.tts_providers.registry import apply_recommended_settings
+    apply_recommended_settings(settings["tts_provider_name"], settings, explicit)
 
     pairs = getattr(args, "tts_option", None)
     if pairs:

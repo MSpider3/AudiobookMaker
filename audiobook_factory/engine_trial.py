@@ -105,7 +105,7 @@ def try_engines(
     """
     from audiobook_factory.chunk_planner import plan_chunks
     from audiobook_factory.pipeline import AudiobookConfig, _join_preview_audio
-    from audiobook_factory.tts_providers import get_tts_provider
+    from audiobook_factory.tts_providers import apply_recommended_settings, get_tts_provider
 
     os.makedirs(out_dir, exist_ok=True)
     with open(voice, "rb") as fh:
@@ -117,8 +117,13 @@ def try_engines(
         hub_before = set(os.listdir(_HF_HUB)) if os.path.isdir(_HF_HUB) else set()
         provider = None
         try:
-            config = AudiobookConfig(tts_provider_name=engine, voice_file=voice, voice_transcript=transcript,
-                                     language=language, seed=7)
+            settings = apply_recommended_settings(
+                engine,
+                {"tts_provider_name": engine, "voice_file": voice, "voice_transcript": transcript,
+                 "language": language, "seed": 7},
+                explicit={"seed", "language", "voice_file", "voice_transcript"},
+            )
+            config = AudiobookConfig.from_dict(settings)
             chunks = plan_chunks(text, None, config.max_len, config.pause, config.para_pause)
             log(f"▶ {engine}: loading...")
             provider = get_tts_provider(engine, config, device=device)
