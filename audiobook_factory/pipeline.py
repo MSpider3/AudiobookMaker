@@ -1109,9 +1109,17 @@ def _chapters_missing_output(
     tasks: list[tuple[int, ExtractedChapter]],
     output_order: dict[str, int],
 ) -> list[int]:
-    """Numbers of book chapters (progress file plus this run) with no output file."""
+    """Chapters a combined book would silently lack.
+
+    Every chapter of this run must have an output file. A chapter outside
+    this run that is marked completed means this is a subset run of a larger
+    book, so combining would overwrite the whole book with part of it. Stale
+    pending entries from an earlier, different selection don't count.
+    """
     produced = set(output_order.values())
-    return sorted((set(status_by_num) | {num for num, _ in tasks}) - produced)
+    run_nums = {num for num, _ in tasks}
+    finished_elsewhere = {n for n, status in status_by_num.items() if n not in run_nums and status == "completed"}
+    return sorted((run_nums - produced) | finished_elsewhere)
 
 
 def _clamp_speed(speed: Any) -> float:

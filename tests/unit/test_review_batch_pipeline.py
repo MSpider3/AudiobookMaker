@@ -35,9 +35,14 @@ class TestChaptersMissingOutput:
         tasks = [(1, None), (2, None), (3, None)]
         assert _chapters_missing_output(status, tasks, {"a.mp3": 1, "c.mp3": 3}) == [2]
 
-    def test_subset_run_reports_chapters_outside_the_run(self):
-        status = {1: "completed", 2: "pending", 3: "pending"}
+    def test_subset_run_reports_completed_chapters_outside_the_run(self):
+        status = {1: "completed", 2: "pending", 3: "completed"}
         assert _chapters_missing_output(status, [(2, None)], {"b.mp3": 2}) == [1, 3]
+
+    def test_stale_pending_entries_from_another_selection_do_not_block(self):
+        status = {1: "completed", 2: "completed", 9: "pending"}
+        tasks = [(1, None), (2, None)]
+        assert _chapters_missing_output(status, tasks, {"a.mp3": 1, "b.mp3": 2}) == []
 
 
 class TestTranscriptFromFile:
