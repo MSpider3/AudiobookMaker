@@ -98,6 +98,17 @@ class TestDryRunListing:
         assert _LONG_TEXT[:60] in line and _LONG_TEXT[:61] not in line
         assert "--redo-flagged" in listing
 
+    def test_redo_flagged_counts_the_flagged_chunks_as_work(self, tmp_path, capsys, no_pipeline):
+        path = _job(tmp_path, [
+            _chapter(1, status="completed", flagged_chunks=[_FLAGGED]),
+            _chapter(2, status="completed"),
+        ])
+        assert cli.main([path, "--dry-run", "--redo-flagged", "--speed", "1.0"]) == 0
+        text = capsys.readouterr().out
+        assert "redo chunks" in text
+        # 120 stored characters at 15 per second; chapter 2 adds nothing.
+        assert "0:00:08 still to generate" in text
+
     def test_nothing_is_listed_without_flags(self, tmp_path, capsys, no_pipeline):
         path = _job(tmp_path, [_chapter(1, status="completed")])
         assert cli.main([path, "--dry-run"]) == 0

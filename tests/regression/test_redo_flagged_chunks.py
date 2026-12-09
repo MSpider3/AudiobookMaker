@@ -25,6 +25,8 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from audiobook_factory import pipeline as pipeline_module
+from audiobook_factory.chapter_pipeline import _expand_chunks
 from audiobook_factory.gpu_pool import GPUPoolManager, ProviderPool
 from audiobook_factory.pipeline import AudiobookConfig, run_pipeline
 from audiobook_factory.text_extractor import ExtractedChapter
@@ -37,6 +39,15 @@ _TEXT = "\n\n".join([
     f"The second paragraph mentions {_BAD} and runs far too long.",
     "The third paragraph closes the chapter quietly.",
 ])
+# One paragraph, mostly Latin: plan_chunks packs the two Han sentences under the
+# paragraph's limit, and the chapter pipeline splits that chunk again under the
+# lower limit of Han text, so it has one chunk more than the plan.
+_HAN = "我们在海边的小镇上度过了一个安静的夏天" * 2 + "。"
+_MIXED = (
+    "The harbour lay quiet under a grey sky while the fishermen mended their nets by the old pier. "
+    "Nobody on the quay expected a letter from the lighthouse keeper before the winter storms came. "
+    + _HAN + _HAN
+)
 
 
 class _BadMarkerProvider(MockTTSProvider):
@@ -182,6 +193,16 @@ class TestRedoFlagged:
             assert [item["chunk"] for item in _progress(td)["chapters"][0]["flagged_chunks"]] == [1]
             assert os.path.exists(os.path.join(_cache_dir(td), "chunk_ch_1_0.wav"))
 
+    def test_redo_resumes_even_when_chunk_resume_is_off(self):
+        with tempfile.TemporaryDirectory() as td:
+            provider = _install_provider(_config(td, resume_incomplete_chunks=False))
+            _run(_config(td, resume_incomplete_chunks=False), [_chapter(1, _TEXT)])
+            provider.broken = False
+            provider.texts.clear()
+            _run(_config(td, resume_incomplete_chunks=False, redo_flagged=True), [_chapter(1, _TEXT)])
+            assert len(provider.texts) == 1 and _BAD in provider.texts[0]
+            assert _progress(td)["chapters"][0]["flagged_chunks"] == []
+
     def test_chapters_without_flags_are_skipped(self):
         with tempfile.TemporaryDirectory() as td:
             provider = _install_provider(_config(td))
@@ -213,8 +234,61 @@ class TestRedoUnavailable:
             assert any("settings changed" in line for line in logs)
 
 
+class TestMixedScript:
+
+    def test_flag_indices_follow_the_chapter_pipeline_split(self, tmp_path):
+        cfg = _config(str(tmp_path), max_len=200)
+        chapter = _chapter(1, _MIXED)
+        tts_jobs = [c.text for c in pipeline_module._plan_chapter_chunks(cfg, chapter)[2]]
+        chunks = _expand_chunks(tts_jobs, cfg.max_len, cfg.pause)[0]
+        assert len(chunks) > len(tts_jobs), "precondition: the chapter pipeline splits a mixed-script job again"
+
+        cache = _cache_dir(str(tmp_path))
+        os.makedirs(cache)
+        with open(os.path.join(cache, "chunk_cache.key"), "w", encoding="utf-8") as fh:
+            fh.write(pipeline_module._chunk_cache_fingerprint(cfg, tts_jobs))
+        last = len(chunks) - 1
+        for i in range(last):
+            sf.write(os.path.join(cache, f"chunk_ch_1_{i}.wav"), np.full(24000, 0.1, dtype=np.float32), 24000)
+
+        assert pipeline_module._flagged_redo_problem(cfg, chapter, 1, [last]) is None
+        os.remove(os.path.join(cache, "chunk_ch_1_0.wav"))
+        assert pipeline_module._flagged_redo_problem(cfg, chapter, 1, [last]) == "1 cached chunk(s) are missing"
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not available")
 class TestSingleFile:
+
+    @staticmethod
+    def _flagged_book(td: str) -> tuple[AudiobookConfig, _BadMarkerProvider, list[ExtractedChapter], list[str]]:
+        cfg = _config(td, single_file_mode=True, output_format="mp3")
+        provider = _install_provider(cfg)
+        chapters = [_chapter(1, _TEXT), _chapter(2)]
+        first, _ = _run(cfg, chapters)
+        assert len(first) == 1
+        provider.texts.clear()
+        return cfg, provider, chapters, first
+
+    def test_up_to_date_book_with_kept_chapter_files_is_not_rebuilt(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg, provider, chapters, first = self._flagged_book(td)
+            book_mtime = os.path.getmtime(first[0])
+            second, logs = _run(cfg, chapters)
+            assert second == first and provider.texts == []
+            assert os.path.getmtime(first[0]) == book_mtime, "the book must not be re-encoded"
+            assert any("Already complete:" in line for line in logs)
+            assert any("1 chunk(s) are flagged" in line and "--redo-flagged" in line for line in logs)
+
+    def test_book_older_than_a_chapter_file_is_combined_again(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg, provider, chapters, first = self._flagged_book(td)
+            newer = os.path.getmtime(first[0]) + 10
+            chapter_file = next(os.path.join(td, f) for f in os.listdir(td) if f.startswith("Chapter 1 "))
+            os.utime(chapter_file, (newer, newer))
+            second, logs = _run(cfg, chapters)
+            assert second == first and provider.texts == []
+            assert any("Combined file created" in line for line in logs)
+            assert not any("Already complete:" in line for line in logs)
 
     def test_combined_book_is_rebuilt_with_the_redone_chapter(self):
         with tempfile.TemporaryDirectory() as td:
