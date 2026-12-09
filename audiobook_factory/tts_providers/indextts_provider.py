@@ -57,6 +57,7 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
+    is_cuda_oom,
 )
 
 if TYPE_CHECKING:
@@ -1041,7 +1042,6 @@ class IndexTTSProvider(BaseTTSProvider):
         import torch
 
         model = self._model
-        oom_error = getattr(torch, "OutOfMemoryError", None) or torch.cuda.OutOfMemoryError
 
         def run(call_kwargs: dict[str, Any]) -> Any:
             self.seed_everything()
@@ -1055,7 +1055,9 @@ class IndexTTSProvider(BaseTTSProvider):
 
         try:
             return run(kwargs)
-        except oom_error:
+        except Exception as exc:
+            if not is_cuda_oom(exc):
+                raise
             # Retry below, outside this handler: the exception's traceback
             # keeps the failed call's tensors alive until the block is left.
             pass
@@ -1067,7 +1069,9 @@ class IndexTTSProvider(BaseTTSProvider):
         )
         try:
             return run(dict(kwargs, max_text_tokens_per_segment=smaller))
-        except oom_error as exc:
+        except Exception as exc:
+            if not is_cuda_oom(exc):
+                raise
             self._release_cuda_memory()
             raise RuntimeError(
                 f"IndexTTS ran out of GPU memory on {self._device} even with {smaller}-token segments. "

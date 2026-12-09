@@ -71,6 +71,7 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
+    is_cuda_oom,
 )
 
 if TYPE_CHECKING:
@@ -554,7 +555,7 @@ class FishSpeechProvider(BaseTTSProvider):
             try:
                 results.append(self.synthesize(text, voice_ref, return_bytes=True))
             except Exception as exc:
-                if not self._is_out_of_memory(exc):
+                if not is_cuda_oom(exc):
                     raise
                 logger.warning(
                     "[Fish] Out of memory on %s; emptying the cache and retrying the chunk.",
@@ -990,7 +991,7 @@ class FishSpeechProvider(BaseTTSProvider):
         except Exception as exc:
             codec = model = None  # release the partial load before emptying the cache
             self._unload()
-            if self._is_out_of_memory(exc):
+            if is_cuda_oom(exc):
                 message = (
                     f"Fish Audio S2 Pro ran out of memory while loading on {self._device}. "
                     f"{self._vram_advice()}"
@@ -1031,20 +1032,6 @@ class FishSpeechProvider(BaseTTSProvider):
                 torch.cuda.empty_cache()
         except Exception as exc:
             logger.debug("[Fish] empty_cache failed: %s", exc)
-
-    @staticmethod
-    def _is_out_of_memory(exc: BaseException) -> bool:
-        try:
-            import torch
-        except Exception:
-            return False
-        oom_type = getattr(torch.cuda, "OutOfMemoryError", None)
-        seen: BaseException | None = exc
-        while seen is not None:
-            if oom_type is not None and isinstance(seen, oom_type):
-                return True
-            seen = seen.__cause__
-        return False
 
     # ── Reference clip ───────────────────────────────────────────────────────
 
@@ -1303,7 +1290,7 @@ class FishSpeechProvider(BaseTTSProvider):
             try:
                 prompt, digest = self._clip_prompt(voice_ref, transcript)
             except RuntimeError as exc:
-                if self._is_out_of_memory(exc):
+                if is_cuda_oom(exc):
                     raise
                 raise ValueError(str(exc)) from exc
             meta: dict[str, Any] = {
@@ -1347,7 +1334,7 @@ class FishSpeechProvider(BaseTTSProvider):
             try:
                 return self._preset_prompt(path)[1]
             except RuntimeError as exc:
-                if self._is_out_of_memory(exc):
+                if is_cuda_oom(exc):
                     raise
                 raise ValueError(str(exc)) from exc
 

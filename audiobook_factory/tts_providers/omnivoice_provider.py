@@ -83,6 +83,7 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
+    is_cuda_oom,
 )
 
 if TYPE_CHECKING:
@@ -776,15 +777,6 @@ class OmniVoiceProvider(BaseTTSProvider):
             )
         return audios, sample_rate
 
-    @staticmethod
-    def _is_oom(exc: BaseException) -> bool:
-        """True when *exc* is a CUDA out-of-memory error."""
-        try:
-            import torch
-        except ImportError:
-            return False
-        return isinstance(exc, torch.cuda.OutOfMemoryError)
-
     def _free_cuda_memory(self) -> None:
         """Collects garbage and returns cached CUDA blocks to the driver."""
         gc.collect()
@@ -812,7 +804,7 @@ class OmniVoiceProvider(BaseTTSProvider):
             try:
                 audios.extend(self._generate(model, group, prompt))
             except Exception as exc:
-                if len(group) == 1 or not self._is_oom(exc):
+                if len(group) == 1 or not is_cuda_oom(exc):
                     raise
                 out_of_memory = True
             if out_of_memory:
@@ -867,7 +859,7 @@ class OmniVoiceProvider(BaseTTSProvider):
             with self._decoding_guard():
                 audios = model.generate(**kwargs)
         except Exception as exc:
-            if self._is_oom(exc):
+            if is_cuda_oom(exc):
                 if expected == 1:
                     self._free_cuda_memory()
                     raise RuntimeError(

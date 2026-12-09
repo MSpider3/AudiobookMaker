@@ -90,6 +90,7 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
+    is_cuda_oom,
 )
 
 if TYPE_CHECKING:
@@ -959,8 +960,7 @@ class HiggsAudioProvider(BaseTTSProvider):
             codec = self._load_codec(transformers, snapshot)
         except Exception as exc:
             self._unload()
-            out_of_memory = getattr(torch.cuda, "OutOfMemoryError", None)
-            if out_of_memory is not None and isinstance(exc, out_of_memory):
+            if is_cuda_oom(exc):
                 raise RuntimeError(
                     f"Higgs Audio v3 ran out of VRAM while loading on {self._device}. It needs about "
                     f"{self.info().min_vram_gb:.0f} GB free; unload other models or use a larger GPU."
@@ -1770,13 +1770,12 @@ class HiggsAudioProvider(BaseTTSProvider):
         attempt: int = 0,
     ) -> list[Any | None]:
         """Runs one batch, falling back to one chunk at a time on CUDA OOM."""
-        import torch
-
-        out_of_memory = getattr(torch.cuda, "OutOfMemoryError", None) or getattr(torch, "OutOfMemoryError", MemoryError)
         failure = ""
         try:
             return self._generate_group(jobs, reference, settings, attempt)
-        except out_of_memory as exc:
+        except Exception as exc:
+            if not is_cuda_oom(exc):
+                raise
             failure = str(exc)
         # Outside the except block, so the traceback no longer pins the tensors.
         self._release_cuda_memory()
@@ -1790,7 +1789,9 @@ class HiggsAudioProvider(BaseTTSProvider):
                 try:
                     outputs.extend(self._generate_group([job], reference, settings, attempt))
                     continue
-                except out_of_memory as exc:
+                except Exception as exc:
+                    if not is_cuda_oom(exc):
+                        raise
                     failure = str(exc)
                 self._release_cuda_memory()
                 break

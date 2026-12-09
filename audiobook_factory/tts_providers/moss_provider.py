@@ -119,6 +119,7 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
+    is_cuda_oom,
 )
 
 if TYPE_CHECKING:
@@ -907,7 +908,7 @@ class MossTTSProvider(BaseTTSProvider):
                 self._loaded_key = load_key
             except Exception as exc:
                 self._unload()
-                if isinstance(exc, getattr(torch.cuda, "OutOfMemoryError", ())):
+                if is_cuda_oom(exc):
                     raise RuntimeError(
                         f"MOSS-TTS model '{model_id}' ran out of memory while loading on "
                         f"{self._device}. Select '{_DEFAULT_MODEL}' or free the GPU."
@@ -1122,7 +1123,9 @@ class MossTTSProvider(BaseTTSProvider):
         try:
             with self._codec_encoder_on(self._device):
                 return encode()
-        except getattr(torch.cuda, "OutOfMemoryError", ()):
+        except Exception as exc:
+            if not is_cuda_oom(exc):
+                raise
             logger.warning(
                 "[MOSS-TTS] No VRAM on %s for the codec encoder; tokenizing the reference "
                 "clip on the CPU (slow, but done once per clip).", self._device,
@@ -1643,13 +1646,14 @@ class MossTTSProvider(BaseTTSProvider):
             If a piece still has no usable audio after its retries, or the
             device runs out of memory on a single piece.
         """
-        out_of_memory = getattr(torch.cuda, "OutOfMemoryError", ())
         self.seed_everything()
         batched: list[Any] | None = None
         if len(group) > 1:
             try:
                 batched = self._generate(torch, spec, group, codes, transcript, settings)
-            except out_of_memory:
+            except Exception as exc:
+                if not is_cuda_oom(exc):
+                    raise
                 logger.warning(
                     "[MOSS-TTS] Out of memory on %s with a batch of %d; retrying one chunk at a time.",
                     self._device, len(group),
@@ -1680,7 +1684,9 @@ class MossTTSProvider(BaseTTSProvider):
                 retries += 1
                 try:
                     audio = self._generate(torch, spec, [piece], codes, transcript, settings)[0]
-                except out_of_memory as exc:
+                except Exception as exc:
+                    if not is_cuda_oom(exc):
+                        raise
                     self._empty_cache()
                     raise RuntimeError(
                         f"MOSS-TTS ran out of memory on {self._device} synthesizing a single "

@@ -558,15 +558,39 @@ def add_clone_to_path(env_var: str, marker: str, engine: str) -> None:
         sys.path.insert(0, repo)
 
 
-def is_out_of_memory(exc: BaseException) -> bool:
-    """True for a CUDA out-of-memory error."""
+_OOM_MARKER: str = "out of memory"
+
+
+def is_cuda_oom(exc: BaseException) -> bool:
+    """True when *exc*, or anything in its ``__cause__``/``__context__`` chain, is a CUDA OOM.
+
+    Recognises ``torch.cuda.OutOfMemoryError`` and any exception whose message
+    says "out of memory" (older torch, cuBLAS and allocator errors surface as a
+    plain ``RuntimeError``).
+    """
+    oom_types: tuple[type, ...] = ()
     try:
         import torch
-        if isinstance(exc, torch.cuda.OutOfMemoryError):
-            return True
+        oom_types = tuple(
+            t for t in (getattr(torch.cuda, "OutOfMemoryError", None), getattr(torch, "OutOfMemoryError", None))
+            if isinstance(t, type)
+        )
     except Exception:
         pass
-    return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if oom_types and isinstance(current, oom_types):
+            return True
+        if isinstance(current, Exception) and _OOM_MARKER in str(current).lower():
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+# Older name, kept for importers.
+is_out_of_memory = is_cuda_oom
 
 
 # ── Factory ───────────────────────────────────────────────────────────────────
