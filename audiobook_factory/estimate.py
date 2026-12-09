@@ -57,6 +57,8 @@ def estimate_wall_seconds(audio_seconds: float, engine: str, gpu_count: int) -> 
 
 def format_estimate(audio_seconds: float, engine: str, gpu_count: int) -> str:
     """One line such as ``≈ 1 h 20 min on 2× T4, rough``, or why there is none."""
+    if audio_seconds <= 0:
+        return "nothing left to generate"
     seconds = estimate_wall_seconds(audio_seconds, engine, gpu_count)
     if seconds is None:
         if gpu_count < 1:
