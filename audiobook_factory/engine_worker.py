@@ -63,7 +63,7 @@ def main(argv: list[str]) -> int:
     os.dup2(2, 1)
     sys.stdout = sys.stderr
 
-    from audiobook_factory.pipeline import AudiobookConfig
+    from audiobook_factory.config import AudiobookConfig
     from audiobook_factory.tts_providers.registry import provider_class
 
     cls = provider_class(engine)

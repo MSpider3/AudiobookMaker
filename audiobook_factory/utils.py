@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import json
 import re
@@ -47,6 +49,35 @@ def format_lrc_timestamp(seconds):
     sec = int(seconds % 60)
     hundredths = int((seconds - (minutes * 60) - sec) * 100)
     return f"[{minutes:02d}:{sec:02d}.{hundredths:02d}]"
+
+
+# The Rust extension is looked up at call time, not import time: on
+# Kaggle/Colab it may be compiled after this module was first imported, and
+# checking on each chapter finds the fresh .so without a kernel restart.
+def _check_rust() -> bool:
+    """Return True if audiobook_rust.master_audio is importable right now."""
+    try:
+        import importlib
+        importlib.invalidate_caches()
+        import audiobook_rust
+        return hasattr(audiobook_rust, "master_audio")
+    except ImportError:
+        return False
+
+
+def _cleanup_chunk_files(paths: list[str | None]) -> None:
+    """Removes temporary chunk WAV files. Logs warnings for failures.
+
+    Thread-safe. Safe to call with an empty list or paths that no longer exist.
+    """
+    for path in paths:
+        if not path:
+            continue
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError as exc:
+            logger.warning("Failed to remove temp chunk file %s: %s", path, exc)
 
 
 _DONE_PREFIX = "__DONE__::"

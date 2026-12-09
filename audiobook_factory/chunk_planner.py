@@ -86,6 +86,18 @@ def char_limit(text: str, max_len: int) -> int:
     return max(min(_MIN_CHAR_LIMIT, max_len), int(max_len / weight))
 
 
+def _chunk(text: str, max_len: int) -> list[str]:
+    """Split a long string at sentence boundaries to stay under max_len.
+
+    ``max_len`` counts Latin characters; the limit is lowered for scripts
+    that take longer to say per character (Chinese, Japanese, Korean).
+    """
+    limit = char_limit(text, max_len)
+    if len(text) <= limit:
+        return [text]
+    return smart_sentence_splitter(text, limit)
+
+
 _BOUNDARY_MARKS: str = "\"'“”‘’()[]"
 
 

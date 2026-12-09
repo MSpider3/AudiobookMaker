@@ -31,7 +31,9 @@ from typing import Callable, TYPE_CHECKING
 import gc
 import torch
 from audiobook_factory.gpu_pool import GPUDetector, ProviderPool
-from audiobook_factory.pipeline import AudiobookConfig, CancelToken, _cleanup_chunk_files, _chunk, _check_rust
+from audiobook_factory.chunk_planner import _chunk
+from audiobook_factory.config import AudiobookConfig, CancelToken
+from audiobook_factory.utils import _check_rust, _cleanup_chunk_files
 
 if TYPE_CHECKING:
     from audiobook_factory.chunk_verifier import ChunkVerifier
