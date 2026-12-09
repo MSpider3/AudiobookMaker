@@ -207,6 +207,41 @@ class TestWorkerSeesOnlyItsGpu:
         assert seen["args"][4] == "cuda:0"     # the worker's only GPU
 
 
+class TestWorkerThreads:
+
+    @staticmethod
+    def _env(monkeypatch, device, env_vars=None):
+        import audiobook_factory.tts_providers.remote_provider as remote_mod
+
+        seen = {}
+
+        class _Popen:
+            def __init__(self, args, env=None, **kwargs):
+                seen["env"] = env
+
+            def poll(self):
+                return None
+
+        monkeypatch.setattr(remote_mod.subprocess, "Popen", _Popen)
+        RemoteProvider("mock", sys.executable, env_vars or {}, AudiobookConfig(), device=device)._start()
+        return seen["env"]
+
+    def test_gpu_worker_gets_one_cpu_thread(self, monkeypatch):
+        monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+        monkeypatch.delenv("MKL_NUM_THREADS", raising=False)
+        env = self._env(monkeypatch, "cuda:0")
+        assert env["OMP_NUM_THREADS"] == "1" and env["MKL_NUM_THREADS"] == "1"
+
+    def test_a_value_the_user_set_is_kept(self, monkeypatch):
+        monkeypatch.setenv("OMP_NUM_THREADS", "3")
+        assert self._env(monkeypatch, "cuda:0")["OMP_NUM_THREADS"] == "3"
+        assert self._env(monkeypatch, "cuda:0", {"OMP_NUM_THREADS": "2"})["OMP_NUM_THREADS"] == "2"
+
+    def test_cpu_worker_keeps_all_threads(self, monkeypatch):
+        monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+        assert "OMP_NUM_THREADS" not in self._env(monkeypatch, "cpu")
+
+
 class TestF5ReferenceTranscript:
 
     @pytest.mark.parametrize("seconds, expected", [(8.0, "Words of the clip."), (22.0, "")])
