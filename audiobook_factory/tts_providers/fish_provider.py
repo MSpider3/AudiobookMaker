@@ -72,6 +72,7 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     ProviderInfo,
     ProviderOption,
     is_cuda_oom,
+    sha256_of_file,
 )
 
 if TYPE_CHECKING:
@@ -579,17 +580,6 @@ class FishSpeechProvider(BaseTTSProvider):
         value = str(self.option(key) or declared.default).strip().lower()
         return value if value in declared.choices else str(declared.default)
 
-    def _warn_once(self, key: str, message: str, *args: Any) -> None:
-        if key not in self._warned:
-            self._warned.add(key)
-            logger.warning(message, *args)
-
-    def _is_cuda(self) -> bool:
-        return self._device.startswith("cuda")
-
-    def _cuda_index(self) -> int:
-        return int(self._device.split(":")[1]) if ":" in self._device else 0
-
     def _resolve_precision(self) -> str:
         """Returns ``"bfloat16"``, ``"float16"`` or ``"float32"`` for the model."""
         requested = (self._dtype_override or self._choice("precision")).strip().lower()
@@ -1041,11 +1031,7 @@ class FishSpeechProvider(BaseTTSProvider):
         cached = self._path_digests.get(path)
         if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
             return cached[2]
-        digest = hashlib.sha256()
-        with open(path, "rb") as fh:
-            for block in iter(lambda: fh.read(1 << 20), b""):
-                digest.update(block)
-        value = digest.hexdigest()
+        value = sha256_of_file(path)
         self._path_digests[path] = (stat.st_mtime_ns, stat.st_size, value)
         return value
 

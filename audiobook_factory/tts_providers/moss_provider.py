@@ -104,7 +104,6 @@ from __future__ import annotations
 
 import contextlib
 import gc
-import hashlib
 import importlib.util
 import logging
 import math
@@ -120,6 +119,7 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     ProviderInfo,
     ProviderOption,
     is_cuda_oom,
+    sha256_of_file,
 )
 
 if TYPE_CHECKING:
@@ -658,11 +658,6 @@ class MossTTSProvider(BaseTTSProvider):
         """Constructs an instance pinned to *device*."""
         return cls(config, device=device, dtype_override=dtype_override)
 
-    def _warn_once(self, key: str, message: str, *args: Any) -> None:
-        if key not in self._warned:
-            self._warned.add(key)
-            logger.warning(message, *args)
-
     # ── Loading ──────────────────────────────────────────────────────────────
 
     def _import_dependencies(self) -> tuple[Any, Any, Any]:
@@ -1063,12 +1058,9 @@ class MossTTSProvider(BaseTTSProvider):
         memo = self._digest_memo.get(path)
         if memo is not None and memo[0] == stat.st_size and memo[1] == stat.st_mtime_ns:
             return memo[2]
-        digest = hashlib.sha256()
-        with open(path, "rb") as fh:
-            for block in iter(lambda: fh.read(1 << 20), b""):
-                digest.update(block)
-        self._digest_memo[path] = (stat.st_size, stat.st_mtime_ns, digest.hexdigest())
-        return digest.hexdigest()
+        digest = sha256_of_file(path)
+        self._digest_memo[path] = (stat.st_size, stat.st_mtime_ns, digest)
+        return digest
 
     def _read_clip(self, torch: Any, path: str, max_seconds: float) -> tuple[Any, int]:
         """Reads a reference clip as a ``(channels, samples)`` float32 tensor.

@@ -566,11 +566,6 @@ class IndexTTSProvider(BaseTTSProvider):
 
     # ── Small helpers ────────────────────────────────────────────────────────
 
-    def _warn_once(self, key: str, message: str, *args: Any) -> None:
-        if key not in self._warned:
-            self._warned.add(key)
-            logger.warning(message, *args)
-
     def _choice(self, key: str) -> str:
         """Reads a ``kind="choice"`` option, falling back to its default."""
         declared = next(o for o in self.info().options if o.key == key)

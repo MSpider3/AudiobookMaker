@@ -91,6 +91,7 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     ProviderInfo,
     ProviderOption,
     is_cuda_oom,
+    sha256_of_file,
 )
 
 if TYPE_CHECKING:
@@ -801,19 +802,6 @@ class HiggsAudioProvider(BaseTTSProvider):
             self._unload()
             self._load(signature)
 
-    def _warn_once(self, key: str, message: str, *args: Any) -> None:
-        """Logs a warning the first time *key* is seen on this instance."""
-        if key in self._warned:
-            return
-        self._warned.add(key)
-        logger.warning(message, *args)
-
-    def _is_cuda(self) -> bool:
-        return self._device.startswith("cuda")
-
-    def _cuda_index(self) -> int:
-        return int(self._device.split(":")[1]) if ":" in self._device else 0
-
     def _has_native_bf16(self) -> bool:
         """True when the GPU computes bfloat16 natively (not through emulation)."""
         try:
@@ -1300,11 +1288,7 @@ class HiggsAudioProvider(BaseTTSProvider):
         memo_key = (os.path.abspath(path), int(stat.st_mtime_ns), int(stat.st_size))
         digest = self._file_digests.get(memo_key)
         if digest is None:
-            hasher = hashlib.sha256()
-            with open(path, "rb") as fh:
-                for block in iter(lambda: fh.read(1 << 20), b""):
-                    hasher.update(block)
-            digest = hasher.hexdigest()
+            digest = sha256_of_file(path)
             self._file_digests[memo_key] = digest
         return digest
 

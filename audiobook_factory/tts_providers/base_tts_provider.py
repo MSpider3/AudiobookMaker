@@ -444,6 +444,19 @@ class BaseTTSProvider(ABC):
             except Exception as exc:
                 logger.debug("Could not seed %s: %s", dev, exc)
 
+    def _is_cuda(self) -> bool:
+        return self.device.startswith("cuda")
+
+    def _cuda_index(self) -> int:
+        return int(self.device.split(":")[1]) if ":" in self.device else 0
+
+    def _warn_once(self, key: str, message: str, *args: Any) -> None:
+        """Logs a warning the first time *key* is seen on this instance."""
+        warned: set[str] = self.__dict__.setdefault("_warned", set())
+        if key not in warned:
+            warned.add(key)
+            logging.getLogger(type(self).__module__).warning(message, *args)
+
     def bind_device(self) -> None:
         """Makes this provider's GPU the calling thread's current CUDA device."""
         dev = self.device
@@ -558,7 +571,17 @@ def add_clone_to_path(env_var: str, marker: str, engine: str) -> None:
         sys.path.insert(0, repo)
 
 
+_HASH_BLOCK_BYTES: int = 1 << 20
 _OOM_MARKER: str = "out of memory"
+
+
+def sha256_of_file(path: str) -> str:
+    """Hex SHA-256 of a file's content, read in 1 MiB blocks."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(_HASH_BLOCK_BYTES), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def is_cuda_oom(exc: BaseException) -> bool:

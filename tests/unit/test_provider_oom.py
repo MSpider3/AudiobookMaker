@@ -60,3 +60,34 @@ def test_cause_cycle_still_finds_oom() -> None:
 @pytest.mark.parametrize("exc", [ValueError("bad input"), RuntimeError("CUDA error: device-side assert"), KeyError("k")])
 def test_unrelated_errors_are_not_oom(exc: BaseException) -> None:
     assert is_cuda_oom(exc) is False
+
+
+# ── Shared small helpers on the base class ──────────────────────────────────
+
+def test_sha256_of_file_matches_hashlib(tmp_path) -> None:
+    import hashlib
+
+    from audiobook_factory.tts_providers.base_tts_provider import sha256_of_file
+
+    path = tmp_path / "clip.bin"
+    path.write_bytes(b"abc" * 500_000)
+    assert sha256_of_file(str(path)) == hashlib.sha256(b"abc" * 500_000).hexdigest()
+
+
+def test_warn_once_logs_each_key_once(caplog) -> None:
+    from audiobook_factory.tts_providers.base_tts_provider import BaseTTSProvider
+
+    class _Stub:
+        device = "cuda:1"
+        _warn_once = BaseTTSProvider._warn_once
+        _is_cuda = BaseTTSProvider._is_cuda
+        _cuda_index = BaseTTSProvider._cuda_index
+
+    stub = _Stub()
+    with caplog.at_level("WARNING"):
+        stub._warn_once("k", "careful %s", "x")
+        stub._warn_once("k", "careful %s", "x")
+        stub._warn_once("other", "again")
+    assert [r.getMessage() for r in caplog.records] == ["careful x", "again"]
+    assert stub._is_cuda() is True
+    assert stub._cuda_index() == 1
