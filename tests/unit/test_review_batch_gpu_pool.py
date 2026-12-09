@@ -46,11 +46,14 @@ class _GatedLoad:
         self.gate = threading.Event()
         self.entered = threading.Event()
         self.created: list[str] = []
+        self.providers: list[MockTTSProvider] = []
         self.error = error
 
     def factory(self, device: str) -> MockTTSProvider:
         self.created.append(device)
-        return _GatedProvider(AudiobookConfig(), device, self)
+        provider = _GatedProvider(AudiobookConfig(), device, self)
+        self.providers.append(provider)
+        return provider
 
     def open(self) -> None:
         self.gate.set()
@@ -190,6 +193,21 @@ class TestLoadWithoutTheLock:
         assert manager.all_pools() == {"engine-a": pool}
 
 
+    def test_shutdown_during_a_load_frees_the_model_instead_of_publishing_it(self, manager):
+        load = _gated(manager)
+        thread, out = _start_load(manager, "engine-a", load)
+        with pytest.raises(RuntimeError, match="still loading"):
+            _promptly(manager.evict, "engine-a")
+
+        _promptly(manager.shutdown)
+        load.open()
+        with pytest.raises(RuntimeError, match="shut down"):
+            _finish(thread, out)
+        assert manager.all_pools() == {}
+        assert manager.busy_providers() == []
+        assert [p.is_ready for p in load.providers] == [False], "the late model was not cleaned up"
+
+
 class TestEngineSwitch:
 
     def test_other_engine_cannot_load_while_one_is_loading(self, manager):
@@ -269,3 +287,47 @@ class TestHealthDuringLoad:
             finally:
                 load.open()
                 _finish(thread, out)
+
+
+class TestTaskSlotsOffTheLoop:
+
+    @pytest.mark.asyncio
+    async def test_a_slow_capacity_read_does_not_stall_the_event_loop(self):
+        from api.worker import _TaskSlots
+
+        gate = threading.Event()
+
+        def _slow_capacity() -> int:
+            gate.wait(_GATE_TIMEOUT_SEC)
+            return 1
+
+        slots = _TaskSlots(_slow_capacity)
+        acquiring = asyncio.create_task(slots.acquire())
+        try:
+            began = time.monotonic()
+            await asyncio.sleep(0.05)
+            assert time.monotonic() - began < 1.0, "the capacity read blocked the event loop"
+            assert not acquiring.done()
+        finally:
+            gate.set()
+        await asyncio.wait_for(acquiring, timeout=5.0)
+        assert slots.in_use == 1
+
+    @pytest.mark.asyncio
+    async def test_two_acquires_at_capacity_one_admit_one_until_release(self):
+        from api.worker import _TaskSlots
+
+        slots = _TaskSlots(lambda: 1)
+        first = asyncio.create_task(slots.acquire())
+        second = asyncio.create_task(slots.acquire())
+        try:
+            await asyncio.sleep(_SETTLE_SEC)
+            assert [first.done(), second.done()].count(True) == 1
+            assert slots.in_use == 1
+
+            slots.release()
+            await asyncio.wait_for(asyncio.gather(first, second), timeout=5.0)
+            assert slots.in_use == 1
+        finally:
+            for task in (first, second):
+                task.cancel()

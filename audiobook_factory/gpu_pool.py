@@ -553,6 +553,8 @@ class GPUPoolManager:
         # Pools being built. The lock is not held during a load (minutes for a
         # big model), so all_pools() and other providers never wait on one.
         self._loading: dict[str, Future[ProviderPool]] = {}
+        # Bumped by shutdown(): a load that started before it is discarded.
+        self._generation: int = 0
         self._manager_lock = threading.Lock()
 
     @classmethod
@@ -639,6 +641,7 @@ class GPUPoolManager:
                             evicted.append(self._pools.pop(name))
                     pending = Future()
                     self._loading[provider_name] = pending
+                    generation = self._generation
                     break
             # Another thread is loading this provider: wait for it, then look again.
             pending.result()
@@ -654,9 +657,17 @@ class GPUPoolManager:
             raise
         with self._manager_lock:
             del self._loading[provider_name]
-            self._pools[provider_name] = pool
-            if begin_job:
-                pool.begin_job()
+            shut_down = generation != self._generation
+            if not shut_down:
+                self._pools[provider_name] = pool
+                if begin_job:
+                    pool.begin_job()
+        if shut_down:
+            # Publishing now would leave the model on the GPUs with no owner.
+            error = RuntimeError(f"The GPU pools were shut down while '{provider_name}' was loading.")
+            pending.set_exception(error)
+            pool.cleanup()
+            raise error
         pending.set_result(pool)
         return pool
 
@@ -780,10 +791,14 @@ class GPUPoolManager:
             True if a pool was found and evicted, False if none was loaded.
 
         Raises:
-            RuntimeError: If the pool is currently mid-synthesis (a provider
-                checked out via acquire()).
+            RuntimeError: If the pool is currently loading or mid-synthesis
+                (a provider checked out via acquire()).
         """
         with self._manager_lock:
+            if provider_name in self._loading:
+                raise RuntimeError(
+                    f"Cannot evict TTS provider '{provider_name}': still loading."
+                )
             pool = self._pools.get(provider_name)
             if pool is None:
                 return False
@@ -795,8 +810,13 @@ class GPUPoolManager:
             return True
 
     def shutdown(self) -> None:
-        """Clean up and clear all active provider pools, freeing GPU memory."""
+        """Clean up and clear all active provider pools, freeing GPU memory.
+
+        A load still in progress is cleaned up when it finishes instead of
+        being published.
+        """
         with self._manager_lock:
+            self._generation += 1
             for name, pool in self._pools.items():
                 logger.info("Shutting down ProviderPool[%s]", name)
                 try:
