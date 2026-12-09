@@ -11,10 +11,13 @@ import os
 import sys
 import time
 
+import pytest
+
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from audiobook_factory import pipeline
 from audiobook_factory.pipeline import (
     AudiobookConfig,
     _MAX_TRANSCRIPT_BYTES,
@@ -105,33 +108,34 @@ class TestTranscriptFromFile:
 
 
 class TestApplyPronunciation:
+    @pytest.fixture(autouse=True)
+    def _short_timeout(self, monkeypatch):
+        monkeypatch.setattr(pipeline, "_PRONUNCIATION_REGEX_TIMEOUT_SEC", 0.2)
+
     def test_normal_regex_still_applies(self):
-        assert _apply_pronunciation("Dr. Who", {r"Dr\.": "Doctor"}) == "Doctor Who"
-
-    def test_repeated_alternation_group_is_literal(self):
-        assert _apply_pronunciation("aa b", {"(a|aa)+": "X"}) == "aa b"
-
-    def test_safe_patterns_stay_regexes(self):
-        assert _apply_pronunciation("12 km", {r"(\d+) *km": "K"}) == "K"
-        assert _apply_pronunciation("1st", {r"\d+(st|nd)": "first"}) == "first"
-        assert _apply_pronunciation("colour", {"(?i)colou?r": "X"}) == "X"
         assert _apply_pronunciation("Dr. Who", {r"\bDr\.": "Doctor"}) == "Doctor Who"
+        assert _apply_pronunciation("colour", {"(?i)colou?r": "X"}) == "X"
 
-    def test_nested_and_counted_group_shapes_are_literal(self):
-        text = "a" * 30 + "!"
-        for pattern in ("((a+))+$", "(.*a){20}", "(a{1,})+"):
+    def test_backreference_replacement_works(self):
+        assert _apply_pronunciation("12 km", {r"(\d+) *km": r"\1 kilometres"}) == "12 kilometres"
+        assert _apply_pronunciation("12 km", {r"(?P<n>\d+) km": r"\g<n>K"}) == "12K"
+
+    def test_catastrophic_patterns_time_out_and_leave_text_unchanged(self):
+        text = "a" * 40 + "!"
+        for pattern in ("(a+)+$", "(a?a?)+$", "(?x)(a+) +$", "(a|aa)+$"):
             start = time.monotonic()
             assert _apply_pronunciation(text, {pattern: "X"}) == text
-            assert time.monotonic() - start < 1.0
+            assert time.monotonic() - start < 3.0
 
-    def test_nested_quantifier_is_literal_and_fast(self):
-        text = "a" * 40 + "!"
+    def test_polynomial_pattern_times_out_and_leaves_text_unchanged(self):
+        text = " " * 5000 + "x"
         start = time.monotonic()
-        assert _apply_pronunciation(text, {"(a+)+$": "X"}) == text
-        assert time.monotonic() - start < 1.0
+        assert _apply_pronunciation(text, {r"\s*\s*\s*\s*$": "X"}) == text
+        assert time.monotonic() - start < 3.0
 
-    def test_nested_quantifier_pattern_text_is_replaced_literally(self):
-        assert _apply_pronunciation("see (a+)+ here", {"(a+)+": "X"}) == "see X here"
+    def test_timed_out_pattern_is_replaced_literally(self):
+        text = "a" * 40 + "! see (a|aa)+$"  # the regex backtracks exponentially; its text is replaced literally
+        assert _apply_pronunciation(text, {"(a|aa)+$": "X"}) == "a" * 40 + "! see X"
 
     def test_overlong_pattern_is_literal(self):
         pattern = "a" * 150 + "b?" * 60  # 270 chars; as a regex it matches 150 a's
