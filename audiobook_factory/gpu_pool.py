@@ -9,6 +9,7 @@ TTS provider.
 """
 from __future__ import annotations
 
+from concurrent.futures import Future
 from contextlib import contextmanager
 import logging
 import queue
@@ -549,6 +550,9 @@ class GPUPoolManager:
     def __init__(self) -> None:
         """Private initializer. Use GPUPoolManager.instance() instead."""
         self._pools: dict[str, ProviderPool] = {}
+        # Pools being built. The lock is not held during a load (minutes for a
+        # big model), so all_pools() and other providers never wait on one.
+        self._loading: dict[str, Future[ProviderPool]] = {}
         self._manager_lock = threading.Lock()
 
     @classmethod
@@ -571,6 +575,7 @@ class GPUPoolManager:
         min_vram_gb: float = _DEFAULT_MIN_VRAM_GB,
         gpu_count_override: int = 0,
         keep_other_providers: bool = False,
+        begin_job: bool = False,
     ) -> ProviderPool:
         """Retrieve or construct the ProviderPool for a given provider name.
 
@@ -591,118 +596,173 @@ class GPUPoolManager:
             gpu_count_override: Optional cap on the number of GPUs to allocate (0 = auto).
             keep_other_providers: If True, don't evict other providers' pools
                 when loading a new one. Default False (evict to avoid OOM).
+            begin_job: If True, call :meth:`ProviderPool.begin_job` on the
+                pool under the manager lock, so another provider cannot evict
+                it before the run starts. The caller must call ``end_job()``.
+
+        A load runs without the manager lock. The provider is reserved first,
+        so concurrent callers for it wait for that one load (and get its
+        error if it fails), and other providers count it as busy.
 
         Returns:
             The active ProviderPool instance for the specified provider.
 
         Raises:
             RuntimeError: If switching providers is requested while another
-                provider's pool is mid-synthesis (a provider currently
-                checked out via acquire()), since evicting it then would
-                crash that in-flight generation.
+                provider's pool is loading, in a run, or mid-synthesis (a
+                provider currently checked out via acquire()), since evicting
+                it then would crash that in-flight generation.
+        """
+        while True:
+            with self._manager_lock:
+                pool = self._pools.get(provider_name)
+                if pool is not None:
+                    if begin_job:
+                        pool.begin_job()
+                    return pool
+                pending = self._loading.get(provider_name)
+                if pending is None:
+                    evicted: list[ProviderPool] = []
+                    if not keep_other_providers:
+                        busy = self._busy_locked()
+                        if busy:
+                            raise RuntimeError(
+                                f"Cannot switch TTS provider to '{provider_name}': "
+                                f"provider(s) {', '.join(busy)} are still loading or mid-synthesis. "
+                                "Wait for the current generation to finish before switching engines."
+                            )
+                        for name in list(self._pools.keys()):
+                            logger.info(
+                                "[gpu_pool] Switching TTS provider %s -> %s: evicting previous pool to free VRAM.",
+                                name, provider_name,
+                            )
+                            evicted.append(self._pools.pop(name))
+                    pending = Future()
+                    self._loading[provider_name] = pending
+                    break
+            # Another thread is loading this provider: wait for it, then look again.
+            pending.result()
+
+        try:
+            for old_pool in evicted:
+                old_pool.cleanup()
+            pool = self._build_pool(provider_name, provider_factory, min_vram_gb, gpu_count_override)
+        except BaseException as exc:
+            with self._manager_lock:
+                del self._loading[provider_name]
+            pending.set_exception(exc)
+            raise
+        with self._manager_lock:
+            del self._loading[provider_name]
+            self._pools[provider_name] = pool
+            if begin_job:
+                pool.begin_job()
+        pending.set_result(pool)
+        return pool
+
+    def _busy_locked(self) -> list[str]:
+        """Providers loading or with a run or checked-out model (lock held)."""
+        return list(self._loading) + [
+            name for name, pool in self._pools.items() if not pool.is_idle
+        ]
+
+    def busy_providers(self) -> list[str]:
+        """Names of providers that hold the GPUs: loading, in a run, or synthesizing.
+
+        Never waits for a load.
         """
         with self._manager_lock:
-            if provider_name in self._pools:
-                return self._pools[provider_name]
+            return self._busy_locked()
 
-            if not keep_other_providers and self._pools:
-                busy = {
-                    name: pool for name, pool in self._pools.items()
-                    if not pool.is_idle
-                }
-                if busy:
-                    raise RuntimeError(
-                        f"Cannot switch TTS provider to '{provider_name}': "
-                        f"provider(s) {', '.join(busy)} are still mid-synthesis. "
-                        "Wait for the current generation to finish before switching engines."
-                    )
-                for name in list(self._pools.keys()):
-                    logger.info(
-                        "[gpu_pool] Switching TTS provider %s -> %s: evicting previous pool to free VRAM.",
-                        name, provider_name,
-                    )
-                    self._pools.pop(name).cleanup()
+    def _build_pool(
+        self,
+        provider_name: str,
+        provider_factory: Callable[[str], BaseTTSProvider],
+        min_vram_gb: float,
+        gpu_count_override: int,
+    ) -> ProviderPool:
+        """Creates and warms up a pool (slow; called without the manager lock)."""
+        detected_devices = GPUDetector.detect_devices()
+        if gpu_count_override > 0 and detected_devices != ["cpu"]:
+            detected_devices = detected_devices[:gpu_count_override]
 
-            detected_devices = GPUDetector.detect_devices()
-            if gpu_count_override > 0 and detected_devices != ["cpu"]:
-                detected_devices = detected_devices[:gpu_count_override]
+        filtered_devices = GPUDetector.filter_by_min_vram(
+            detected_devices, min_vram_gb
+        )
+        GPUDetector.log_summary()
 
-            filtered_devices = GPUDetector.filter_by_min_vram(
-                detected_devices, min_vram_gb
-            )
-            GPUDetector.log_summary()
+        pool = ProviderPool(
+            provider_factory=provider_factory,
+            devices=filtered_devices,
+            provider_name=provider_name,
+        )
 
-            pool = ProviderPool(
-                provider_factory=provider_factory,
-                devices=filtered_devices,
-                provider_name=provider_name,
-            )
+        # Sequential warmup — one device at a time.
+        # Parallel warmup exhausts CPU RAM on Kaggle T4 x2 because
+        # accelerate uses CPU as a staging buffer during meta → GPU
+        # weight transfer. Two simultaneous loads require ~14 GB of
+        # staging RAM; Kaggle provides only 13 GB total CPU RAM.
+        # Sequential loading adds ~30s but is reliable.
 
-            # Sequential warmup — one device at a time.
-            # Parallel warmup exhausts CPU RAM on Kaggle T4 x2 because
-            # accelerate uses CPU as a staging buffer during meta → GPU
-            # weight transfer. Two simultaneous loads require ~14 GB of
-            # staging RAM; Kaggle provides only 13 GB total CPU RAM.
-            # Sequential loading adds ~30s but is reliable.
+        failed_devices: list[str] = []
+        last_error: BaseException | None = None
 
-            failed_devices: list[str] = []
-            last_error: BaseException | None = None
-
-            for device, provider in pool._device_map.items():
-                try:
-                    logger.info(
-                        "[gpu_pool] Warming up provider on %s "
-                        "(sequential — one device at a time)...",
-                        device,
-                    )
-                    _warmup_provider(provider)
-                    logger.info(
-                        "[gpu_pool] Provider on %s ready.", device
-                    )
-                except (torch.cuda.OutOfMemoryError, RuntimeError, Exception) as exc:
-                    logger.error(
-                        "[gpu_pool] Warmup failed on %s (%s: %s). "
-                        "This device will be excluded from the pool.",
-                        device,
-                        type(exc).__name__,
-                        exc,
-                    )
-                    failed_devices.append(device)
-                    last_error = exc
-
-            if failed_devices:
-                logger.warning(
-                    "Warmup failed for %d device(s): %s. Removing from pool.",
-                    len(failed_devices),
-                    ", ".join(failed_devices),
-                )
-                for device in failed_devices:
-                    pool._device_queues.pop(device, None)
-                    pool._device_map.pop(device, None)
-                pool._devices = [d for d in pool._devices if d not in failed_devices]
-
-                if not pool._devices:
-                    details = ", ".join(failed_devices)
-                    # Carry the real cause: "all warmups failed" alone sends
-                    # the user hunting through the log for a missing package
-                    # or an out-of-memory error.
-                    raise RuntimeError(
-                        f"All provider warmups failed ({details}). Cannot synthesize audio. "
-                        f"Last error — {type(last_error).__name__}: {last_error}"
-                    ) from last_error
-
+        for device, provider in pool._device_map.items():
+            try:
                 logger.info(
-                    "Continuing with %d of %d devices: %s",
-                    len(pool._devices),
-                    len(pool._devices) + len(failed_devices),
-                    ", ".join(pool._devices),
+                    "[gpu_pool] Warming up provider on %s "
+                    "(sequential — one device at a time)...",
+                    device,
                 )
+                _warmup_provider(provider)
+                logger.info(
+                    "[gpu_pool] Provider on %s ready.", device
+                )
+            except (torch.cuda.OutOfMemoryError, RuntimeError, Exception) as exc:
+                logger.error(
+                    "[gpu_pool] Warmup failed on %s (%s: %s). "
+                    "This device will be excluded from the pool.",
+                    device,
+                    type(exc).__name__,
+                    exc,
+                )
+                failed_devices.append(device)
+                last_error = exc
 
-            self._pools[provider_name] = pool
-            return pool
+        if failed_devices:
+            logger.warning(
+                "Warmup failed for %d device(s): %s. Removing from pool.",
+                len(failed_devices),
+                ", ".join(failed_devices),
+            )
+            for device in failed_devices:
+                pool._device_queues.pop(device, None)
+                pool._device_map.pop(device, None)
+            pool._devices = [d for d in pool._devices if d not in failed_devices]
+
+            if not pool._devices:
+                details = ", ".join(failed_devices)
+                # Carry the real cause: "all warmups failed" alone sends
+                # the user hunting through the log for a missing package
+                # or an out-of-memory error.
+                raise RuntimeError(
+                    f"All provider warmups failed ({details}). Cannot synthesize audio. "
+                    f"Last error — {type(last_error).__name__}: {last_error}"
+                ) from last_error
+
+            logger.info(
+                "Continuing with %d of %d devices: %s",
+                len(pool._devices),
+                len(pool._devices) + len(failed_devices),
+                ", ".join(pool._devices),
+            )
+
+        return pool
 
     def all_pools(self) -> dict[str, ProviderPool]:
         """Return a snapshot dictionary of all currently active provider pools.
+
+        Pools still loading are left out; this never waits for a load.
 
         Returns:
             Dictionary mapping provider names to ProviderPool objects.

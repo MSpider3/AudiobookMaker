@@ -188,6 +188,12 @@ async def check_preprocess_rate_limit(request: Request) -> None:
 
 @app.get("/api/v1/health")
 async def health_check():
+    # In a thread: the Gradio UI gives this 1 s, and a stalled event loop makes
+    # it run the book in-process with a second copy of the model.
+    return await asyncio.to_thread(_health_report)
+
+
+def _health_report() -> dict[str, Any]:
     detected = GPUDetector.detect_devices()
     all_pools = GPUPoolManager.instance().all_pools()
     pools_data = {}
