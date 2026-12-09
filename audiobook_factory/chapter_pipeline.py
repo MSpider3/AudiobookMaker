@@ -52,6 +52,8 @@ _IDLE_WORKER_POLL_SECONDS: float = 0.1
 # How often a device with nothing to do re-checks the queue while another works.
 _FATAL_VERDICT_SCORE: float = 10.0
 # ChunkVerdict.score at or above this means the chunk has no usable audio.
+# The verifier caps every other score at chunk_verifier._MAX_SCORE, below this,
+# so a chunk that only fails on length or transcript is kept and flagged.
 
 
 def _validate_chunk_file(path: str) -> bool:
@@ -481,8 +483,13 @@ def _synthesize_batch(
                     provider, verifier, chunk_index, text, data, duration,
                     voice_ref, config, cancel_token, device=device,
                 )
-                if flag and chunk_flagged_cb is not None:
-                    chunk_flagged_cb(chunk_index, flag)
+                if flag:
+                    logger.warning(
+                        "[verify] Chapter %d chunk %d kept (best take) despite failing verification: %s",
+                        chapter_index, chunk_index, flag,
+                    )
+                    if chunk_flagged_cb is not None:
+                        chunk_flagged_cb(chunk_index, flag)
             path = os.path.join(out_dir, f"chunk_ch_{chapter_index}_{chunk_index}.wav")
             _write_chunk_atomically(path, data)
             master_queue.put(_SynthResult(chunk_index, audio=path, duration=duration))
