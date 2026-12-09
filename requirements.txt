@@ -23,6 +23,7 @@ xgboost             # Chapter classifier (MLClassifier in extractor_engine.py)
 
 # ── TTS (Qwen3-TTS) ──────────────────────────────────────────────────────────
 transformers        # HuggingFace model loading
+regex               # pronunciation rules: regex with a timeout
 torch               # PyTorch backend
 safetensors         # Fast model weight loading
 tokenizers          # Fast tokenizer

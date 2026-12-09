@@ -33,6 +33,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, CancelledError
 from dataclasses import dataclass, field, fields, MISSING
 from typing import Callable, Any, TYPE_CHECKING
 
+import regex  # third-party; unlike `re` it supports a match timeout
 import soundfile as sf
 
 if TYPE_CHECKING:
@@ -109,6 +110,8 @@ _COVER_FORMATS: tuple[str, ...] = ("m4b", "m4a", "mp4", "mp3", "flac")
 _MIN_SPEED: float = 0.5
 _MAX_SPEED: float = 2.0
 _MAX_PRONUNCIATION_PATTERN_CHARS: int = 200
+# Per pattern per call: generous for normal rules on a chapter, short enough that a ReDoS pattern cannot stall a worker.
+_PRONUNCIATION_REGEX_TIMEOUT_SEC: float = 1.0
 _MAX_TRANSCRIPT_BYTES: int = 64 * 1024
 # Range of FFmpeg's atempo filter in a single stage.
 
@@ -470,63 +473,25 @@ class CancelToken:
 # Pronunciation helper
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _is_risky_pattern(pattern: str) -> bool:
-    """True for patterns that could backtrack catastrophically (ReDoS).
-
-    Risky: longer than ``_MAX_PRONUNCIATION_PATTERN_CHARS``, or a group that is
-    immediately repeated (``+``, ``*``, ``{``) while its body, nested groups
-    included, holds an unescaped ``+``, ``*``, ``{`` or ``|``.
-    """
-    # shortcut: heuristic scan, not a full regex analysis; use the `regex` package with timeouts for more.
-    if len(pattern) > _MAX_PRONUNCIATION_PATTERN_CHARS:
-        return True
-    starts: list[int] = []   # stack of group-body start positions
-    hot: list[bool] = []     # whether each open group's body has a quantifier or alternation
-    i = 0
-    while i < len(pattern):
-        char = pattern[i]
-        if char == "\\":
-            i += 2
-            continue
-        if char == "[":  # skip the character class; a leading ] or ^] is literal
-            i += 1
-            if pattern[i:i + 1] == "^":
-                i += 1
-            if pattern[i:i + 1] == "]":
-                i += 1
-            while i < len(pattern) and pattern[i] != "]":
-                i += 2 if pattern[i] == "\\" else 1
-        elif char == "(":
-            starts.append(i)
-            hot.append(False)
-        elif char in "+*{|":
-            if hot:
-                hot[-1] = True
-        elif char == ")" and starts:
-            starts.pop()
-            body_hot = hot.pop()
-            if hot and body_hot:
-                hot[-1] = True  # nested groups count toward the parent body
-            if body_hot and pattern[i + 1:i + 2] in ("+", "*", "{"):
-                return True
-        i += 1
-    return False
-
-
 def _apply_pronunciation(text: str, pron_map: dict) -> str:
     """Apply all regex search-replace pairs to *text* before TTS.
 
-    Over-long patterns and nested-quantifier patterns such as ``(a+)+`` are
-    treated as literal strings so a hostile pattern cannot hang the worker.
+    Over-long patterns are treated as literal strings. Other patterns run
+    under a per-call timeout (``regex`` package), so a catastrophic pattern
+    such as ``(a+)+$`` cannot hang the worker: on timeout it is applied as a
+    literal string instead.
     """
     for pattern, replacement in pron_map.items():
-        if _is_risky_pattern(pattern):
-            logger.warning("[pipeline] Pronunciation pattern treated as literal (unsafe regex): %.60r", pattern)
+        if len(pattern) > _MAX_PRONUNCIATION_PATTERN_CHARS:
+            logger.warning("[pipeline] Pronunciation pattern treated as literal (too long): %.60r", pattern)
             text = text.replace(pattern, replacement)
             continue
         try:
-            text = re.sub(pattern, replacement, text)
-        except re.error:
+            text = regex.sub(pattern, replacement, text, timeout=_PRONUNCIATION_REGEX_TIMEOUT_SEC)
+        except TimeoutError:
+            logger.warning("[pipeline] Pronunciation pattern timed out; treated as literal: %.60r", pattern)
+            text = text.replace(pattern, replacement)
+        except regex.error:
             # Treat as literal string if the pattern is invalid.
             text = text.replace(pattern, replacement)
     return text
@@ -738,6 +703,14 @@ def _clip_seconds(path: str) -> float | None:
         return None
 
 
+def _file_size(value: str) -> int:
+    """Size in bytes of the file at *value* (``~`` expanded), or -1 when unreadable."""
+    try:
+        return os.path.getsize(os.path.expanduser(value.strip()))
+    except OSError:
+        return -1
+
+
 def _resolve_voice_transcript(config: AudiobookConfig, log: Callable[[str], None]) -> None:
     """Normalises ``config.voice_transcript`` and warns when it cannot be right.
 
@@ -751,10 +724,19 @@ def _resolve_voice_transcript(config: AudiobookConfig, log: Callable[[str], None
         return
     from_file = _transcript_from_file(transcript, config.voice_file or "")
     if from_file is not None:
-        log(
-            f"[Pipeline] The voice transcript is a file path; using the text inside "
-            f"{os.path.basename(transcript)} ({len(from_file.split())} words)."
-        )
+        name = os.path.basename(transcript)
+        # An accepted but empty .txt is "empty"; any other "" came from a refused file.
+        refused = not from_file and not (name.lower().endswith(".txt") and _file_size(transcript) == 0)
+        if refused:
+            log(
+                f"[Pipeline] ⚠ Ignoring the voice transcript file {name}: it must be a .txt of at "
+                "most 64 KiB next to the voice clip. Using no transcript."
+            )
+        else:
+            log(
+                f"[Pipeline] The voice transcript is a file path; using the text inside "
+                f"{name} ({len(from_file.split())} words)."
+            )
         config.voice_transcript = transcript = from_file
         if not transcript:
             return
@@ -1128,7 +1110,10 @@ def run_pipeline(
                     try:
                         os.remove(p)
                     except OSError as exc:
-                        logger.debug("Could not remove chapter file %s: %s", p, exc)
+                        log(
+                            f"[Pipeline] ⚠ Could not delete chapter file {os.path.basename(p)} ({exc}). "
+                            "Delete it by hand, or re-runs will not see the book as already complete."
+                        )
                 output_files = [full_path]
             except Exception as e:
                 log(f"[Pipeline] ❌ Failed to combine: {e}")
