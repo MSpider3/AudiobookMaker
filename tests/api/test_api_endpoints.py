@@ -362,6 +362,14 @@ class TestRequestValidation:
         with pytest.raises(worker_mod.ConfigError):
             worker_mod.prepare_config(["not", "a", "dict"])
 
+    @pytest.mark.parametrize("bad", [{"max_len": 0}, {"sample_rate": "x"}, {"speed": 9}, {"channels": 5}])
+    def test_prepare_config_rejects_what_the_cli_and_ui_reject(self, bad, tmp_path, monkeypatch):
+        monkeypatch.setenv("ABM_OUTPUT_BASE", str(tmp_path))
+        with pytest.raises(worker_mod.ConfigError) as excinfo:
+            worker_mod.prepare_config({"tts_provider_name": "mock", **bad})
+        assert excinfo.value.code == "invalid_config"
+        assert next(iter(bad)) in str(excinfo.value)
+
 
 # ── Startup: no eager warmup ──────────────────────────────────────────────────
 

@@ -250,22 +250,6 @@ def _check_soundfile() -> tuple[bool, str]:
         return False, "soundfile not installed. Run: pip install soundfile"
 
 
-def check_provider_dependencies(provider_name: str) -> tuple[bool, str]:
-    """Checks optional dependencies for the requested TTS provider.
-
-    Returns:
-        Tuple of (passed, message).
-    """
-    p_name = (provider_name or "qwen").lower().strip()
-    if p_name in ("f5tts", "f5-tts", "f5_tts"):
-        try:
-            import f5_tts  # type: ignore # noqa: F401
-            return True, "f5-tts package is installed"
-        except ImportError:
-            return False, "F5-TTS requires f5-tts package. Install with: pip install f5-tts"
-    return True, f"Provider '{p_name}' dependencies satisfied"
-
-
 def _check_ffmpeg() -> tuple[bool, str]:
     """Checks FFmpeg is available on PATH.
 

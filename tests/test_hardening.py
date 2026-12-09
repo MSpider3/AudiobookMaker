@@ -51,7 +51,7 @@ class TestConfigContract(unittest.TestCase):
 
     def test_audiobook_config_version_mismatch_logs_warning(self):
         data = {"config_version": 0}
-        with self.assertLogs("audiobook_factory.pipeline", level="WARNING") as cm:
+        with self.assertLogs("audiobook_factory.config", level="WARNING") as cm:
             cfg = AudiobookConfig.from_dict(data)
         self.assertTrue(any("schema version" in log for log in cm.output))
 

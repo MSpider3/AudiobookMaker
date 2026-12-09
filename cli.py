@@ -78,10 +78,11 @@ _ROOT = os.path.dirname(os.path.abspath(__file__))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from audiobook_factory.pipeline import AudiobookConfig
+from audiobook_factory.config import _FALSE_WORDS, _TRUE_WORDS, AudiobookConfig, coerce_option, validate
+from audiobook_factory.pipeline import _chapter_has_text
 from audiobook_factory.progress_io import read_progress_file
 from audiobook_factory.text_extractor import ExtractedChapter
-from audiobook_factory.utils import decode_done_message, encode_done_message
+from audiobook_factory.utils import decode_done_message, encode_done_message, format_hms as _format_hms
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -115,9 +116,6 @@ _DRY_RUN_VALUE_WIDTH: int = 110
 # Non-interactive output (notebooks, logs) gets a progress line per this many percent.
 _PROGRESS_STEP_PERCENT: float = 5.0
 _SUMMARY_MAX_FLAGGED: int = 5
-
-_TRUE_WORDS: frozenset[str] = frozenset({"1", "true", "yes", "on", "y"})
-_FALSE_WORDS: frozenset[str] = frozenset({"0", "false", "no", "off", "n", ""})
 
 # Settings that are a one-off instruction, not a property of the book. They
 # are honoured from the command line only: a JSON that carries them (the
@@ -248,12 +246,6 @@ def _display_progress(
     else:
         if chunk_num == total_chunks:
             print(f"[DONE] {line}")
-
-
-def _format_hms(seconds: float) -> str:
-    """Formats a duration as H:MM:SS."""
-    seconds = int(max(0, seconds))
-    return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -516,7 +508,7 @@ def _parse_number_list(text: str) -> list[int]:
 
 def _output_format_choices() -> list[str]:
     """Output formats the pipeline accepts."""
-    from audiobook_factory.pipeline import _VALID_OUTPUT_FORMATS
+    from audiobook_factory.config import _VALID_OUTPUT_FORMATS
     return list(_VALID_OUTPUT_FORMATS)
 
 
@@ -912,37 +904,10 @@ def _print_providers() -> None:
 
 def _coerce_option(option: Any, raw: str) -> Any:
     """Converts a ``--tts-option`` value to the type the provider declared."""
-    kind = option.kind
-    text = raw.strip()
     try:
-        if kind == "float":
-            return float(text)
-        if kind == "int":
-            return int(text)
-    except ValueError:
-        raise _CliError(f"--tts-option {option.key}: {raw!r} is not a valid {kind}.") from None
-    if kind == "bool":
-        low = text.lower()
-        if low in _TRUE_WORDS:
-            return True
-        if low in _FALSE_WORDS:
-            return False
-        raise _CliError(f"--tts-option {option.key}: {raw!r} is not a boolean (use true or false).")
-    if kind == "choice":
-        choices = [str(c) for c in option.choices]
-        if choices and text not in choices:
-            raise _CliError(
-                f"--tts-option {option.key}: {raw!r} is not one of {', '.join(choices)}."
-            )
-        return text
-    if kind == "file":
-        if not text:
-            return ""
-        path = os.path.abspath(os.path.expanduser(text))
-        if not os.path.isfile(path):
-            raise _CliError(f"--tts-option {option.key}: file not found: {path}")
-        return path
-    return raw
+        return coerce_option(option, raw, strict=True)
+    except ValueError as exc:
+        raise _CliError(f"--tts-option {option.key}: {exc}") from None
 
 
 def _parse_tts_options(provider: str, pairs: list[str]) -> dict[str, Any]:
@@ -1222,7 +1187,7 @@ def _load_book_settings(args: Any) -> tuple[dict, dict, list[dict], str]:
         "cover_image_b64": "",
         "_json_dir": "",
     }
-    from audiobook_factory.pipeline import _CONFIG_SCHEMA_VERSION
+    from audiobook_factory.config import _CONFIG_SCHEMA_VERSION
     settings: dict = {"book_path": book, "config_version": _CONFIG_SCHEMA_VERSION}
     if author:
         settings["author"] = author
@@ -1393,7 +1358,7 @@ def _build_audiobook_config(meta: dict, settings: dict, write_cover: bool = True
     what depends on this machine is resolved on top: the title, the book /
     voice / cover paths and the output directory.
     """
-    from audiobook_factory.pipeline import _CONFIG_SCHEMA_VERSION
+    from audiobook_factory.config import _CONFIG_SCHEMA_VERSION
 
     cfg = AudiobookConfig.from_dict(_coerce_settings(settings))
     # from_dict has applied the migrations; what is written back is current.
@@ -1567,13 +1532,6 @@ def _load_chapters(
                 f"({len(available)} chapter(s))."
             )
     return chapters
-
-
-def _chapter_has_text(chapter: ExtractedChapter) -> bool:
-    """True if the chapter contains anything to synthesize."""
-    if any((s or "").strip() for s in (chapter.sentences or [])):
-        return True
-    return bool((chapter.text or "").strip())
 
 
 def _chapter_chars(chapter: ExtractedChapter) -> int:
@@ -2136,8 +2094,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         cfg = _build_audiobook_config(meta, settings, write_cover=embed_only or not dry_run)
         # The pipeline's own checks (output format, verify mode, …): fail
         # here with the message instead of as a traceback from the run.
-        from audiobook_factory.pipeline import _validate_config
-        _validate_config(cfg)
+        validate(cfg)
     except ValueError as exc:
         raise _CliError(str(exc)) from exc
 
