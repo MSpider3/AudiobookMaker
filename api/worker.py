@@ -404,7 +404,12 @@ class _TaskSlots:
 
     async def acquire(self) -> None:
         """Waits until a slot is free under the current limit, then takes it."""
-        while self._in_use >= self._capacity():
+        while True:
+            # Read in a thread: it asks the pool manager and torch. No await
+            # between the check and the increment keeps admission atomic.
+            capacity = await asyncio.to_thread(self._capacity)
+            if self._in_use < capacity:
+                break
             self._freed.clear()
             try:
                 await asyncio.wait_for(self._freed.wait(), timeout=_SLOT_RECHECK_SEC)
@@ -450,11 +455,9 @@ async def _wait_for_other_providers_idle(
     while True:
         if task.cancel_token.is_cancelled or task.status == "cancelled":
             return
-        pools = manager.all_pools()
-        blocking = [
-            name for name, pool in pools.items()
-            if name != cfg.tts_provider_name and not pool.is_idle
-        ]
+        # Off the event loop; busy_providers() also counts a pool still loading.
+        busy = await asyncio.to_thread(manager.busy_providers)
+        blocking = [name for name in busy if name != cfg.tts_provider_name]
         if not blocking:
             return
         if not announced:

@@ -862,16 +862,22 @@ def run_pipeline(
         ),
         min_vram_gb=engine.min_vram_gb,
         gpu_count_override=config.gpu_count,
+        # Taken with the pool so another engine cannot evict it before the run starts.
+        begin_job=True,
     )
     log(f"[Pipeline] Devices : {', '.join(pool.devices)}")
 
-    verifier = ChunkVerifier(
-        mode=getattr(config, "verify_chunks", "duration"),
-        language=config.language,
-        speed=config.speed if engine.supports_speed else 1.0,
-        asr_model=getattr(config, "verify_asr_model", "openai/whisper-large-v3-turbo"),
-        max_error_rate=getattr(config, "verify_max_wer", 0.3),
-    )
+    try:
+        verifier = ChunkVerifier(
+            mode=getattr(config, "verify_chunks", "duration"),
+            language=config.language,
+            speed=config.speed if engine.supports_speed else 1.0,
+            asr_model=getattr(config, "verify_asr_model", "openai/whisper-large-v3-turbo"),
+            max_error_rate=getattr(config, "verify_max_wer", 0.3),
+        )
+    except BaseException:
+        pool.end_job()
+        raise
     if verifier.enabled:
         log(f"[Pipeline] Chunk verification: {verifier.mode}")
 
@@ -965,8 +971,8 @@ def run_pipeline(
         finally:
             _update_chapter_prog(num, 1.0)
 
-    # Until the run ends the pool stays loaded, even between chapters.
-    pool.begin_job()
+    # Until the run ends the pool stays loaded, even between chapters
+    # (begin_job was taken by get_pool above).
     try:
         max_parallel = _get_chapter_parallelism(pool, config)
         if max_parallel > 1 and config.parallel_mode == "auto":
@@ -2186,7 +2192,8 @@ def _pool_for_preview(provider_name: str) -> Any:
 
     manager = GPUPoolManager.instance()
     pools = manager.all_pools()
-    busy = [name for name, pool in pools.items() if not pool.is_idle]
+    # Includes a pool still loading, which all_pools() leaves out.
+    busy = manager.busy_providers()
     if busy:
         raise RuntimeError(
             f"A book is being generated with {', '.join(busy)}. Test the voice after it finishes "
