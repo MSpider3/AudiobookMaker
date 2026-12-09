@@ -192,6 +192,13 @@ def test_cancel_reports_cancelled_not_complete(book, monkeypatch):
     assert app.on_cancel(None, None, "UI Book", _TOKEN) == "ℹ️ Nothing is being generated."
 
 
+def test_out_of_range_setting_is_reported_in_the_status_line(book, monkeypatch):
+    """A value the slider would not allow (sent through the Gradio API) is refused with its reason."""
+    monkeypatch.setattr(app, "run_pipeline", lambda *a, **k: pytest.fail("the pipeline must not start"))
+    outputs = _generate(book, _values(book, speed=9))
+    assert "Invalid speed" in outputs[-1]["run_status"]
+
+
 def test_cancel_during_extraction_stops_before_generation(book, monkeypatch):
     started = threading.Event()
     release = threading.Event()

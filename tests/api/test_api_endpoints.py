@@ -362,7 +362,10 @@ class TestRequestValidation:
         with pytest.raises(worker_mod.ConfigError):
             worker_mod.prepare_config(["not", "a", "dict"])
 
-    @pytest.mark.parametrize("bad", [{"max_len": 0}, {"sample_rate": "x"}, {"speed": 9}, {"channels": 5}])
+    @pytest.mark.parametrize("bad", [
+        {"max_len": 0}, {"sample_rate": "x"}, {"speed": 9}, {"channels": 5},
+        {"max_len": 10**400},   # too large for a float: a 400, not a 500
+    ])
     def test_prepare_config_rejects_what_the_cli_and_ui_reject(self, bad, tmp_path, monkeypatch):
         monkeypatch.setenv("ABM_OUTPUT_BASE", str(tmp_path))
         with pytest.raises(worker_mod.ConfigError) as excinfo:

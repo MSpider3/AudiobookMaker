@@ -2926,7 +2926,10 @@ def on_use_book_paragraph(
 
 def on_test_voice(text: Any, *cfg_vals: Any) -> tuple[Any, str]:
     """Speaks the test sentence with exactly the settings Generate would use."""
-    cfg = _build_config(_ui_values(cfg_vals))
+    try:
+        cfg = _build_config(_ui_values(cfg_vals))
+    except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
+        return None, f"⚠️ {exc}"
     problem = _voice_problem(cfg)
     if problem:
         return None, problem
@@ -2941,7 +2944,10 @@ def on_test_voice(text: Any, *cfg_vals: Any) -> tuple[Any, str]:
 
 def on_audition(text: Any, *cfg_vals: Any) -> tuple[Any, str]:
     """Applies the current pronunciation fixes to *text* and plays the result."""
-    cfg = _build_config(_ui_values(cfg_vals))
+    try:
+        cfg = _build_config(_ui_values(cfg_vals))
+    except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
+        return None, f"⚠️ {exc}"
     text = str(text or "").strip()
     if not text:
         return None, "⚠️ Type a word or sentence to audition."
@@ -2958,7 +2964,10 @@ def on_audition(text: Any, *cfg_vals: Any) -> tuple[Any, str]:
 
 
 def _design_voice(force: bool, cfg_vals: tuple[Any, ...]) -> tuple[Any, str, Any]:
-    cfg = _build_config(_ui_values(cfg_vals))
+    try:
+        cfg = _build_config(_ui_values(cfg_vals))
+    except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
+        return None, f"⚠️ {exc}", None
     voice = _voice_ui(cfg.tts_provider_name, cfg.tts_model_name)
     if not voice.show_design:
         return None, "⚠️ This engine or model cannot design a voice from a description.", None
@@ -3017,7 +3026,10 @@ def _save_preset(cfg: AudiobookConfig, voice_ref: Any, transcript: str | None) -
 
 def on_save_preset(*cfg_vals: Any) -> tuple[Any, str]:
     """Builds a voice preset from the current reference clip and transcript."""
-    cfg = _build_config(_ui_values(cfg_vals))
+    try:
+        cfg = _build_config(_ui_values(cfg_vals))
+    except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
+        return gr.update(), f"⚠️ {exc}"
     voice = _voice_ui(cfg.tts_provider_name, cfg.tts_model_name)
     if not cfg.voice_file and not voice.show_design:
         return gr.update(), "⚠️ Upload a reference clip first."
@@ -3029,7 +3041,10 @@ def on_save_preset(*cfg_vals: Any) -> tuple[Any, str]:
 
 def on_save_designed_preset(design: Any, *cfg_vals: Any) -> tuple[Any, str]:
     """Saves the voice that was just designed as a preset."""
-    cfg = _build_config(_ui_values(cfg_vals))
+    try:
+        cfg = _build_config(_ui_values(cfg_vals))
+    except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
+        return gr.update(), f"⚠️ {exc}"
     wav_path = (design or {}).get("wav") if isinstance(design, dict) else None
     if not wav_path or not os.path.isfile(wav_path):
         return gr.update(), "⚠️ Design a voice sample first."
@@ -3539,10 +3554,14 @@ def _generate(
         yield _gen_out(run_status=problem)
         return
 
-    cfg = _build_config(
-        ui, book_path=book_path, output_dir=book_out,
-        redo_chapters=redo_nums if is_redo else None, redo_flagged=redo_flagged,
-    )
+    try:
+        cfg = _build_config(
+            ui, book_path=book_path, output_dir=book_out,
+            redo_chapters=redo_nums if is_redo else None, redo_flagged=redo_flagged,
+        )
+    except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
+        yield _gen_out(run_status=f"⚠️ {exc}")
+        return
     problem = _voice_problem(cfg)
     if problem:
         yield _gen_out(run_status=problem)

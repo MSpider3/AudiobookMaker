@@ -82,6 +82,7 @@ class TestValidate:
     @pytest.mark.parametrize("name, value", [
         ("sample_rate", "x"), ("sample_rate", None), ("speed", "1.5"), ("max_len", True),
         ("temperature", float("nan")), ("top_p", float("inf")), ("channels", "2"), ("channels", True),
+        ("max_len", 10**400), ("lufs", -(10**400)),
     ])
     def test_non_numbers_are_rejected(self, name, value):
         with pytest.raises(ValueError, match=name):

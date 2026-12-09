@@ -280,7 +280,13 @@ class AudiobookConfig:
 
 def _check_range(name: str, value: Any) -> None:
     """Raises ValueError unless *value* is a finite number inside the field's range."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Invalid {name} {value!r}: must be a number.")
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:   # an int too large for a float; its repr may be too long to print
+        raise ValueError(f"Invalid {name}: the number is too large.") from None
+    if not finite:
         raise ValueError(f"Invalid {name} {value!r}: must be a number.")
     low, high = _NUMERIC_RANGES[name]
     if (low is not None and value < low) or (high is not None and value > high):
