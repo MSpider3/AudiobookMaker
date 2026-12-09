@@ -51,6 +51,14 @@ _MIN_RATIO_APPLIES_ABOVE_SEC: float = 1.5
 _MAX_RATIO: float = 3.0
 _MAX_SLACK_SEC: float = 3.0
 # Audio longer than expected * _MAX_RATIO + _MAX_SLACK_SEC is runaway generation.
+_MIN_LONG_LIMIT_SEC: float = 4.0
+# Floor of that limit. "Yes." or "—" is expected to take a fraction of a
+# second, so any ratio is meaningless: the model's own lead-in and trailing
+# silence alone can run a second or two. Babbling past 4 s is still caught.
+_MAX_SCORE: float = 9.0
+# Cap on the score of a take that has audio. Kept below the chapter pipeline's
+# fatal score (10.0), which is reserved for unreadable, empty or silent audio:
+# a too-long "Yes." must be kept and flagged, never fail the chapter.
 _SILENCE_RMS: float = 1e-3
 # About -60 dBFS: below this the chunk is effectively silent.
 _ASR_SAMPLE_RATE: int = 16000
@@ -322,13 +330,15 @@ class ChunkVerifier:
         if expected > _MIN_RATIO_APPLIES_ABOVE_SEC and actual < expected * _MIN_RATIO:
             return (
                 ChunkVerdict(False, f"too short ({actual:.1f}s for ~{expected:.1f}s of text)",
-                             expected / max(actual, 0.05)),
+                             min(_MAX_SCORE, expected / max(actual, 0.05))),
                 samples, rate,
             )
-        if actual > expected * _MAX_RATIO + _MAX_SLACK_SEC:
+        limit = max(expected * _MAX_RATIO + _MAX_SLACK_SEC, _MIN_LONG_LIMIT_SEC)
+        if actual > limit:
+            # Scaled so a take just over the limit scores about _MAX_RATIO.
             return (
                 ChunkVerdict(False, f"too long ({actual:.1f}s for ~{expected:.1f}s of text)",
-                             actual / max(expected, 0.05)),
+                             min(_MAX_SCORE, _MAX_RATIO * actual / limit)),
                 samples, rate,
             )
         return ChunkVerdict(True), samples, rate
@@ -476,7 +486,7 @@ class ChunkVerifier:
                 return ChunkVerdict(
                     False,
                     f"transcript mismatch ({rate_of_error:.0%} of the text differs)",
-                    rate_of_error,
+                    min(_MAX_SCORE, rate_of_error),
                 )
             return ChunkVerdict(True, "", rate_of_error)
         except Exception as exc:
