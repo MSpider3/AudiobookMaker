@@ -108,6 +108,10 @@ _COVER_FORMATS: tuple[str, ...] = ("m4b", "m4a", "mp4", "mp3", "flac")
 
 _MIN_SPEED: float = 0.5
 _MAX_SPEED: float = 2.0
+_MAX_PRONUNCIATION_PATTERN_CHARS: int = 200
+# A group holding a quantifier, itself quantified: (a+)+  (\w*)*  (a+){2,}
+_NESTED_QUANTIFIER_RE: re.Pattern[str] = re.compile(r"\([^()]*[+*][^()]*\)\s*(?:[+*]|\{\d+,\d*\})")
+_MAX_TRANSCRIPT_BYTES: int = 64 * 1024
 # Range of FFmpeg's atempo filter in a single stage.
 
 _ETA_REPORT_INTERVAL_SEC: float = 60.0
@@ -193,7 +197,7 @@ def _get_chapter_parallelism(
 ) -> int:
     """Returns the number of chapters to process simultaneously.
 
-    When parallel_mode="chunks" (default): returns 1, meaning one
+    When parallel_mode="chunks": returns 1, meaning one
     chapter is processed at a time with ALL GPUs splitting its chunks
     via Stage A's static contiguous distribution. pinned_device=None
     must be passed to the chapter pipeline for this to take effect.
@@ -202,14 +206,14 @@ def _get_chapter_parallelism(
     multiple chapters run simultaneously with each chapter pinned to
     one GPU. Each chapter uses only its assigned GPU.
 
-    When parallel_mode="auto": returns pool.device_count as the upper
-    bound; how many GPUs each chapter really gets is decided per chapter
-    by ``_gpus_wanted`` (see ``_run_chapters_auto``).
+    When parallel_mode="auto" (default): returns pool.device_count as the
+    upper bound; how many GPUs each chapter really gets is decided per
+    chapter by ``_gpus_wanted`` (see ``_run_chapters_auto``).
 
     Args:
         pool: The active ProviderPool with device count information.
         config: AudiobookConfig controlling parallelism mode.
-                If None, defaults to "chunks" behavior.
+                If None, defaults to "auto" behavior.
 
     Returns:
         Integer >= 1. Number of concurrent chapter pipelines.
@@ -220,7 +224,7 @@ def _get_chapter_parallelism(
     if _MAX_PARALLEL_CHAPTERS > 0:
         return min(_MAX_PARALLEL_CHAPTERS, pool.device_count)
 
-    parallel_mode = getattr(config, "parallel_mode", "chunks")
+    parallel_mode = getattr(config, "parallel_mode", "auto")
 
     if parallel_mode == "chapters":
         logger.info(
@@ -291,7 +295,7 @@ class AudiobookConfig:
     channels:            int   = 1        # Audio channels (1 = mono, 2 = stereo)
 
     # ── Parallelism & Hardware Optimization ───────────────────────────────────
-    parallel_mode:       str   = "chunks" # "chunks" | "chapters" | "auto"
+    parallel_mode:       str   = "auto"   # "chunks" | "chapters" | "auto"
     gpu_count:           int   = 0       # 0 = auto-detect at runtime
     vram_headroom_gb:    float = 2.0     # GB reserved VRAM headroom for dynamic batching
 
@@ -468,9 +472,23 @@ class CancelToken:
 # Pronunciation helper
 # ══════════════════════════════════════════════════════════════════════════════
 
+def _is_risky_pattern(pattern: str) -> bool:
+    """True for patterns that could backtrack catastrophically (ReDoS)."""
+    # shortcut: heuristic, not a full regex analysis; upgrade to the `regex` package with timeouts if needed.
+    return len(pattern) > _MAX_PRONUNCIATION_PATTERN_CHARS or bool(_NESTED_QUANTIFIER_RE.search(pattern))
+
+
 def _apply_pronunciation(text: str, pron_map: dict) -> str:
-    """Apply all regex search-replace pairs to *text* before TTS."""
+    """Apply all regex search-replace pairs to *text* before TTS.
+
+    Over-long patterns and nested-quantifier patterns such as ``(a+)+`` are
+    treated as literal strings so a hostile pattern cannot hang the worker.
+    """
     for pattern, replacement in pron_map.items():
+        if _is_risky_pattern(pattern):
+            logger.warning("[pipeline] Pronunciation pattern treated as literal (unsafe regex): %.60r", pattern)
+            text = text.replace(pattern, replacement)
+            continue
         try:
             text = re.sub(pattern, replacement, text)
         except re.error:
@@ -643,13 +661,17 @@ def _run_chapters_auto(
                 state.wait(timeout=0.5)
 
 
-def _transcript_from_file(value: str) -> str | None:
+def _transcript_from_file(value: str, voice_file: str = "") -> str | None:
     """Returns the text of *value* when it names a readable text file, else None.
 
     A transcript field holds the words spoken in the reference clip, but a
     path to a ``.txt`` file is an easy thing to put there instead. Taken
     literally the path becomes the "words" of the clip, and cloning engines
     then cut chunks short, ramble or go silent.
+
+    Only a non-empty ``.txt`` file of at most ``_MAX_TRANSCRIPT_BYTES`` that
+    sits in the same directory as the voice clip is read; anything else is
+    refused so the field cannot be used to read arbitrary server files.
     """
     candidate = value.strip()
     if not candidate or "\n" in candidate or len(candidate) > _MAX_PATH_LIKE_TRANSCRIPT_CHARS:
@@ -658,7 +680,13 @@ def _transcript_from_file(value: str) -> str | None:
     if not os.path.isfile(path):
         return None
     try:
-        with open(path, encoding="utf-8-sig", errors="replace") as fh:
+        resolved = Path(path).resolve()
+        allowed = voice_file and resolved.parent == Path(voice_file).resolve().parent
+        if resolved.suffix.lower() != ".txt" or not allowed or not 0 < resolved.stat().st_size <= _MAX_TRANSCRIPT_BYTES:
+            logger.warning("[pipeline] Ignoring transcript file %s: must be a .txt (max %d bytes) next to the voice clip.",
+                           resolved.name, _MAX_TRANSCRIPT_BYTES)
+            return None
+        with open(resolved, encoding="utf-8-sig", errors="replace") as fh:
             return fh.read().strip()
     except OSError:
         return None
@@ -684,7 +712,7 @@ def _resolve_voice_transcript(config: AudiobookConfig, log: Callable[[str], None
     transcript = (getattr(config, "voice_transcript", "") or "").strip()
     if not transcript:
         return
-    from_file = _transcript_from_file(transcript)
+    from_file = _transcript_from_file(transcript, config.voice_file or "")
     if from_file is not None:
         log(
             f"[Pipeline] The voice transcript is a file path; using the text inside "
@@ -1041,7 +1069,14 @@ def run_pipeline(
         _log_run_summary(prog_path_out, tasks, log)
 
         # ── Single File Mode (Combine all chapters) ───────────────────────────────
-        if config.single_file_mode and len(output_files) > 1:
+        missing = _chapters_missing_output(status_by_num, tasks, output_order)
+        if config.single_file_mode and len(output_files) > 1 and missing:
+            logger.warning(
+                "[Pipeline] Not combining: chapter(s) %s did not finish; keeping the %d chapter file(s).",
+                missing, len(output_files),
+            )
+            log(f"[Pipeline] ⚠ Single-file output skipped: chapter(s) {missing} missing or failed. Chapter files kept.")
+        elif config.single_file_mode and len(output_files) > 1:
             log("\n[Pipeline] 📦 Combining chapters into a single file...")
             titles = {num: chapter.title for num, chapter in tasks}
             try:
@@ -1067,6 +1102,24 @@ def run_pipeline(
             _finalize_progress_file(p, chapters)
         _await_subtitle_futures(subtitle_futures, cancel)
         verifier.close()
+
+
+def _chapters_missing_output(
+    status_by_num: dict[int, str],
+    tasks: list[tuple[int, ExtractedChapter]],
+    output_order: dict[str, int],
+) -> list[int]:
+    """Chapters a combined book would silently lack.
+
+    Every chapter of this run must have an output file. A chapter outside
+    this run that is marked completed means this is a subset run of a larger
+    book, so combining would overwrite the whole book with part of it. Stale
+    pending entries from an earlier, different selection don't count.
+    """
+    produced = set(output_order.values())
+    run_nums = {num for num, _ in tasks}
+    finished_elsewhere = {n for n, status in status_by_num.items() if n not in run_nums and status == "completed"}
+    return sorted((run_nums - produced) | finished_elsewhere)
 
 
 def _clamp_speed(speed: Any) -> float:
