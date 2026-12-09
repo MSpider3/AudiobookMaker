@@ -1,0 +1,124 @@
+"""Pack and unpack the files a resumed AudiobookMaker run needs.
+
+Notebook sessions (Kaggle, Colab) lose their disk. Everything resume reads
+lives under the output root (default ``audiobook_output``): each book's
+``generation_progress.json``, finished chapter files and the ``.temp_chunks``
+chunk cache of unfinished chapters. This module zips that tree (minus model
+weights and the HF cache) and restores it safely.
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import stat
+import zipfile
+from datetime import datetime
+
+PROGRESS_FILE_NAME: str = "generation_progress.json"
+ARCHIVE_NAME: str = "abm_progress.zip"
+_EXCLUDED_DIRS: frozenset[str] = frozenset(
+    {"huggingface", ".cache", "__pycache__", "models", "hf_cache"}
+)
+_EXCLUDED_PATTERNS: tuple[str, ...] = (
+    "*.safetensors", "*.bin", "*.pt", "*.pth", "*.ckpt", "*.gguf", "*.onnx",
+)
+
+
+def _excluded(name: str, is_dir: bool) -> bool:
+    if is_dir:
+        return name in _EXCLUDED_DIRS
+    return any(fnmatch.fnmatch(name.lower(), p) for p in _EXCLUDED_PATTERNS)
+
+
+def pack(output_root: str, archive_path: str) -> int:
+    """Zip ``output_root`` into ``archive_path``; returns the archive size in bytes."""
+    root = os.path.abspath(output_root)
+    if not os.path.isdir(root):
+        raise FileNotFoundError(f"Nothing to save: {root} does not exist.")
+    archive_abs = os.path.abspath(archive_path)
+    os.makedirs(os.path.dirname(archive_abs), exist_ok=True)
+    tmp = archive_abs + ".part"
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if not _excluded(d, True)]
+            for fname in filenames:
+                full = os.path.join(dirpath, fname)
+                if full == archive_abs or full == tmp or _excluded(fname, False):
+                    continue
+                if os.path.islink(full):
+                    continue
+                zf.write(full, os.path.relpath(full, root))
+    os.replace(tmp, archive_abs)
+    return os.path.getsize(archive_abs)
+
+
+def validate_member_name(name: str) -> None:
+    """Raise ValueError for names that could escape the destination (zip-slip)."""
+    normalised = name.replace("\\", "/")
+    parts = normalised.split("/")
+    if (
+        not normalised
+        or normalised.startswith("/")
+        or (len(normalised) > 1 and normalised[1] == ":")
+        or ".." in parts
+        or "\x00" in normalised
+    ):
+        raise ValueError(f"Unsafe path in archive: {name!r}")
+
+
+def unpack(archive_path: str, output_root: str) -> dict[str, list[str]]:
+    """Extract into ``output_root``; never overwrites a file that is newer.
+
+    The whole archive is validated before anything is written. Returns
+    ``{"restored": [...], "skipped_newer": [...]}`` (relative names).
+    """
+    root = os.path.abspath(output_root)
+    restored: list[str] = []
+    skipped: list[str] = []
+    with zipfile.ZipFile(archive_path) as zf:
+        infos = zf.infolist()
+        for info in infos:
+            validate_member_name(info.filename)
+            mode = info.external_attr >> 16
+            if stat.S_ISLNK(mode):
+                raise ValueError(f"Symlink in archive refused: {info.filename!r}")
+            target = os.path.abspath(os.path.join(root, info.filename))
+            if os.path.commonpath([root, target]) != root:
+                raise ValueError(f"Unsafe path in archive: {info.filename!r}")
+        for info in infos:
+            if info.is_dir():
+                continue
+            target = os.path.join(root, info.filename)
+            archived_time = datetime(*info.date_time).timestamp()
+            if os.path.exists(target) and os.path.getmtime(target) > archived_time + 2:
+                skipped.append(info.filename)
+                continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with zf.open(info) as src, open(target, "wb") as dst:
+                dst.write(src.read())
+            os.utime(target, (archived_time, archived_time))
+            restored.append(info.filename)
+    return {"restored": restored, "skipped_newer": skipped}
+
+
+def summarize(output_root: str) -> list[str]:
+    """One line per book: chapters done / pending, from generation_progress.json."""
+    lines: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(output_root):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        if PROGRESS_FILE_NAME not in filenames:
+            continue
+        path = os.path.join(dirpath, PROGRESS_FILE_NAME)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                chapters = json.load(fh).get("chapters", [])
+        except (OSError, ValueError) as exc:
+            lines.append(f"{path}: unreadable ({exc})")
+            continue
+        done = sum(1 for c in chapters if c.get("status") == "completed")
+        lines.append(
+            f"{os.path.relpath(dirpath, output_root)}: "
+            f"{done} chapters done, {len(chapters) - done} pending"
+        )
+    return lines
