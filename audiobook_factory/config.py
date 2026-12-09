@@ -5,7 +5,9 @@ The run configuration shared by the pipeline, the UI, the CLI and the API.
 
 * ``AudiobookConfig`` — every setting of a run, with ``from_dict`` migration.
 * ``validate`` — rejects values the pipeline cannot use, with one clear
-  message.
+  message; every entry point calls it, so they all reject the same input.
+* ``coerce_option`` — casts an engine option (``tts_options``) value to the
+  kind its provider declares.
 * ``CancelToken`` — the flag a Cancel button sets to stop a run.
 
 ``audiobook_factory.pipeline`` re-exports these names for older imports.
@@ -13,8 +15,11 @@ The run configuration shared by the pipeline, the UI, the CLI and the API.
 from __future__ import annotations
 
 import logging
+import math
+import os
 import threading
 from dataclasses import MISSING, dataclass, field, fields
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +44,38 @@ _VALID_PARALLEL_MODES: tuple[str, ...] = ("chunks", "chapters", "auto")
 # Range of FFmpeg's atempo filter in a single stage.
 _MIN_SPEED: float = 0.5
 _MAX_SPEED: float = 2.0
+
+# Numeric fields and their accepted (low, high) range; None = unbounded.
+# Sources: speed = the atempo clamp above; lufs / true_peak = the ranges of
+# FFmpeg's loudnorm filter (I, TP); sample_rate / bitrate_kbps = what the
+# encoders accept; top_p is a probability; the rest only need to be >= 0
+# (or >= 1 for max_len, which the chunk planner floors at 1).
+_NUMERIC_RANGES: dict[str, tuple[float | None, float | None]] = {
+    "speed": (_MIN_SPEED, _MAX_SPEED),
+    "temperature": (0.0, None),
+    "top_p": (0.0, 1.0),
+    "top_k": (0, None),
+    "repetition_penalty": (0.0, None),
+    "max_len": (1, None),
+    "pause": (0.0, None),
+    "para_pause": (0.0, None),
+    "lufs": (-70, -5),
+    "true_peak": (-9.0, 0.0),
+    "bitrate_kbps": (8, 512),
+    "sample_rate": (8000, 192000),
+    "gpu_count": (0, None),
+    "batch_size": (0, None),
+    "vram_headroom_gb": (0.0, None),
+    "max_chapter_retries": (0, None),
+    "verify_max_retries": (0, None),
+    "verify_max_wer": (0.0, None),
+}
+_VALID_CHANNELS: tuple[int, ...] = (1, 2)
+
+# Words accepted for a boolean engine option (and CLI setting).
+_TRUE_WORDS: frozenset[str] = frozenset({"1", "true", "yes", "on", "y"})
+_FALSE_WORDS: frozenset[str] = frozenset({"0", "false", "no", "off", "n", ""})
+
 
 @dataclass
 class AudiobookConfig:
@@ -199,15 +236,29 @@ class AudiobookConfig:
         return "\n".join(lines)
 
 
+def _check_range(name: str, value: Any) -> None:
+    """Raises ValueError unless *value* is a finite number inside the field's range."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"Invalid {name} {value!r}: must be a number.")
+    low, high = _NUMERIC_RANGES[name]
+    if (low is not None and value < low) or (high is not None and value > high):
+        bounds = f"at least {low:g}" if high is None else f"between {low:g} and {high:g}"
+        raise ValueError(f"Invalid {name} {value!r}: must be {bounds}.")
+
+
 def validate(config: AudiobookConfig) -> None:
     """Rejects a config the pipeline cannot run.
+
+    Checks the choice fields (quantization, output_format, verify_chunks,
+    parallel_mode, channels) and the numeric ranges in ``_NUMERIC_RANGES``.
+    Fields a config object does not have are skipped.
 
     Raises
     ------
     ValueError
         Naming the first invalid field, its value and what is accepted.
     """
-    if config.quantization not in _VALID_QUANTIZATION_MODES:
+    if not isinstance(config.quantization, str) or config.quantization not in _VALID_QUANTIZATION_MODES:
         raise ValueError(
             f"Invalid quantization mode '{config.quantization}'. "
             f"Supported options: {sorted(_VALID_QUANTIZATION_MODES)}"
@@ -227,6 +278,70 @@ def validate(config: AudiobookConfig) -> None:
             f"Invalid parallel_mode '{config.parallel_mode}'. "
             f"Supported options: {sorted(_VALID_PARALLEL_MODES)}"
         )
+    channels = getattr(config, "channels", 1)
+    if isinstance(channels, bool) or channels not in _VALID_CHANNELS:
+        raise ValueError(f"Invalid channels {channels!r}: must be 1 (mono) or 2 (stereo).")
+    for name in _NUMERIC_RANGES:
+        if hasattr(config, name):
+            _check_range(name, getattr(config, name))
+
+
+def coerce_option(option: Any, value: Any, strict: bool = False) -> Any:
+    """Casts an engine option value to the kind its ``ProviderOption`` declares.
+
+    Parameters
+    ----------
+    option : ProviderOption
+        Declares ``key``, ``kind`` (bool | int | float | choice | file | text)
+        and ``choices``.
+    value : Any
+        The raw value (a string from the command line, or a UI value).
+    strict : bool
+        True (CLI): an unusable value raises ValueError, ints must be written
+        as ints and a file must exist. False (UI): an unusable value gives
+        None, an unknown boolean word is False and ``"2.7"`` is the int 2.
+
+    Returns
+    -------
+    Any
+        The typed value; None for None, or for an unusable value when not strict.
+    """
+    if value is None:
+        return None
+    kind = option.kind
+    text = value.strip() if isinstance(value, str) else value
+    try:
+        if kind == "bool":
+            if not isinstance(value, str):
+                return bool(value)
+            if text.lower() in _TRUE_WORDS:
+                return True
+            if text.lower() in _FALSE_WORDS or not strict:
+                return False
+            raise ValueError(f"{value!r} is not a boolean (use true or false).")
+        if kind == "int":
+            return int(text) if strict else int(float(text))
+        if kind == "float":
+            return float(text)
+    except (TypeError, ValueError, OverflowError):
+        if strict:
+            raise ValueError(f"{value!r} is not a valid {kind}.") from None
+        return None
+    if kind == "choice":
+        choices = [str(c) for c in (option.choices or ())]
+        if not choices or str(text) in choices:
+            return str(text)
+        if strict:
+            raise ValueError(f"{value!r} is not one of {', '.join(choices)}.")
+        return None
+    if kind == "file" and strict:
+        if not text:
+            return ""
+        path = os.path.abspath(os.path.expanduser(str(text)))
+        if not os.path.isfile(path):
+            raise ValueError(f"file not found: {path}")
+        return path
+    return str(value)
 
 
 class CancelToken:

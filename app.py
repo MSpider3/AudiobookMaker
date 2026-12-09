@@ -87,6 +87,7 @@ from audiobook_factory.voice_preprocessor import (  # noqa: E402
 from audiobook_factory.pipeline import (  # noqa: E402
     AudiobookConfig, CancelToken, run_pipeline, preview_tts, preview_chapters,
 )
+from audiobook_factory.config import coerce_option, validate  # noqa: E402
 from audiobook_factory import SOURCE_URL  # noqa: E402
 from audiobook_factory.utils import decode_done_message  # noqa: E402
 from audiobook_factory.progress_io import (  # noqa: E402
@@ -1076,25 +1077,9 @@ def _option_spec(option: Any) -> tuple[str, dict[str, Any]]:
 
 def _coerce_option(option: Any, value: Any) -> Any:
     """Casts an option value to its declared kind (None when unusable)."""
-    if value is None:
-        return None
-    kind = option.kind
-    try:
-        if kind == "bool":
-            if isinstance(value, str):
-                return value.strip().lower() in ("1", "true", "yes", "on")
-            return bool(value)
-        if kind == "int":
-            return int(float(value))
-        if kind == "float":
-            return float(value)
-        if kind == "file":
-            return _file_path(value)
-        if kind == "choice":
-            return str(value) if not option.choices or str(value) in option.choices else None
-        return str(value)
-    except (TypeError, ValueError):
-        return None
+    if option.kind == "file" and value is not None:
+        value = _file_path(value)   # a Gradio upload object becomes its path
+    return coerce_option(option, value, strict=False)
 
 
 def _clean_tts_options(provider: Any, values: Any) -> dict[str, Any]:
@@ -1237,7 +1222,7 @@ def _build_config(
     book_title = str(ui.get("book_title") or "").strip() or base.book_title
     verify = _one_of(ui.get("verify_chunks"), _VERIFY_CHOICES, base.verify_chunks)
 
-    return AudiobookConfig(
+    cfg = AudiobookConfig(
         book_title=book_title,
         author=str(ui.get("author") or "").strip() or base.author,
         language=str(ui.get("language") or "").strip() or base.language,
@@ -1294,6 +1279,8 @@ def _build_config(
         verify_max_wer=_num(ui.get("verify_max_wer"), base.verify_max_wer),
         pronunciation_map=_merge_pronunciation(ui.get("pronunciation_file"), ui.get("pronunciation_table")),
     )
+    validate(cfg)   # the same checks as the CLI and the API; the controls keep values in range
+    return cfg
 
 
 def _voice_problem(cfg: AudiobookConfig) -> str | None:
