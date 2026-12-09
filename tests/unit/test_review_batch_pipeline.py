@@ -122,7 +122,7 @@ class TestApplyPronunciation:
 
     def test_catastrophic_patterns_time_out_and_leave_text_unchanged(self):
         text = "a" * 40 + "!"
-        for pattern in ("(a+)+$", "(a?a?)+$", "(?x)(a+) +$", "(a|aa)+$"):
+        for pattern in ("(a+)+$", "(a?a?)+b", "(?x)(a+) +$", "(a|aa)+$"):
             start = time.monotonic()
             assert _apply_pronunciation(text, {pattern: "X"}) == text
             assert time.monotonic() - start < 3.0
