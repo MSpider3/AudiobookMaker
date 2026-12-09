@@ -93,7 +93,9 @@ class TestDryRunEstimate:
 
     def test_says_so_for_an_engine_without_a_number(self, capsys):
         out = self._dry_run(capsys, "mock", ["cuda:0", "cuda:1"])
-        assert f"Estimated run time: {NO_ESTIMATE}" in out
+        # The label is bold (ANSI codes), so check the label and the value separately.
+        assert "Estimated run time:" in out
+        assert NO_ESTIMATE in out
 
     def test_cpu_only_has_no_estimate(self, capsys):
         assert "no estimate without a GPU" in self._dry_run(capsys, "qwen", ["cpu"])
