@@ -958,13 +958,40 @@ class TestTokenBudget:
         expected = [len(t) * _SAMPLES_PER_FRAME / _SAMPLE_RATE for t in texts]
         assert [round(dur, 6) for _, dur in out] == [round(d, 6) for d in expected]
 
-    def test_persistent_runaway_fails_the_chunk(self, env, voice_bytes):
+    def test_persistent_runaway_keeps_the_other_rows(self, env, voice_bytes, caplog):
         FakeQwen3TTSModel.runaway = {"This one runs away.": 99}
         p = env.provider(voice_transcript="Ref.")
-        with pytest.raises(RuntimeError, match="runaway generation"):
-            p.synthesize_batch(["A normal chunk.", "This one runs away."], voice_bytes)
+        texts = ["A normal chunk.", "This one runs away.", "Another normal chunk."]
+        with caplog.at_level("WARNING"):
+            out = p.synthesize_batch(texts, voice_bytes)
         assert len(p._model.calls) == 2, "one batch pass and one retry, nothing more"
-        assert p._model is not None
+        assert len(out) == 3
+        assert round(out[0][1], 6) == round(len(texts[0]) * _SAMPLES_PER_FRAME / _SAMPLE_RATE, 6)
+        assert round(out[2][1], 6) == round(len(texts[2]) * _SAMPLES_PER_FRAME / _SAMPLE_RATE, 6)
+        assert out[1][1] > out[0][1], "the runaway row is returned truncated, not dropped"
+        assert "runaway" in caplog.text and "This one runs away." in caplog.text
+
+
+class TestFlashAttentionGate:
+
+    @staticmethod
+    def _select(monkeypatch, capability, available=True):
+        monkeypatch.setitem(sys.modules, "flash_attn", types.ModuleType("flash_attn"))
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: available)
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device=None: capability)
+        provider = QwenTTSProvider.__new__(QwenTTSProvider)
+        provider._device = "cuda:0"
+        return provider._attention_implementation({"dtype": torch.float16})
+
+    def test_t4_falls_back_to_sdpa(self, monkeypatch):
+        assert self._select(monkeypatch, (7, 5)) == "sdpa"
+
+    def test_ampere_uses_flash_attention_2(self, monkeypatch):
+        assert self._select(monkeypatch, (8, 0)) == "flash_attention_2"
+        assert self._select(monkeypatch, (9, 0)) == "flash_attention_2"
+
+    def test_no_cuda_falls_back_to_sdpa(self, monkeypatch):
+        assert self._select(monkeypatch, (8, 0), available=False) == "sdpa"
 
 
 # ── 7. Language ───────────────────────────────────────────────────────────────

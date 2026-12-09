@@ -1064,19 +1064,26 @@ class TestGeneration:
         provider.synthesize("word " * 10, env.voice, return_bytes=True)
         assert calls[2].jobs[0].budget < default, "the budget follows the text length"
 
-    def test_runaway_generation_is_bounded_then_raises(self, env):
+    def test_runaway_generation_is_bounded_then_returned_truncated(self, env, caplog):
         provider = env.make_provider(seed=5)
         provider.ensure_ready()
         FakeBackbone.instances[0].never_end = True
         calls = spy_groups(provider)
-        with pytest.raises(RuntimeError) as error:
-            provider.synthesize("Hello there.", env.voice, return_bytes=True)
-        assert "max_new_tokens" in str(error.value)
+        with caplog.at_level("WARNING"):
+            audio, duration = provider.synthesize("Hello there.", env.voice, return_bytes=True)
+        assert duration > 0 and audio
+        assert "truncated take" in caplog.text
         assert [call.attempt for call in calls] == [0, 1, 2], "re-sampled with a shifted seed before giving up"
         budget = calls[0].jobs[0].budget
         assert budget < 300
         assert len(FakeBackbone.instances[0].step_inputs) == 3 * (budget - 1), "each attempt stops at the budget"
-        assert FakeCodec.instances[0].decoded == [], "no audio is fabricated for an unfinished chunk"
+
+    def test_unfinished_chunks_in_a_batch_are_all_returned(self, env):
+        provider = env.make_provider()
+        provider.ensure_ready()
+        FakeBackbone.instances[0].never_end = True
+        results = provider.synthesize_batch(["Hello there.", "Another chunk of text."], env.voice)
+        assert len(results) == 2 and all(duration > 0 for _, duration in results)
 
     def test_a_retry_can_rescue_an_unfinished_chunk(self, env):
         provider = env.make_provider()
