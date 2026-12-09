@@ -612,10 +612,6 @@ def is_cuda_oom(exc: BaseException) -> bool:
     return False
 
 
-# Older name, kept for importers.
-is_out_of_memory = is_cuda_oom
-
-
 # ── Factory ───────────────────────────────────────────────────────────────────
 
 def get_tts_provider(

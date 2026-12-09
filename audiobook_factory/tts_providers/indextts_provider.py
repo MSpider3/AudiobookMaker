@@ -103,7 +103,6 @@ _INSTALL_COMMAND: str = (
 # ── Audio / generation constants ─────────────────────────────────────────────
 _NATIVE_SAMPLE_RATE: int = 22050
 _PCM16_MAX: float = 32767.0            # upstream returns int16-scaled samples
-_MEL_TOKEN_RATE_HZ: float = 50.0       # 22050 / 256 hop / 1.72 frames per token
 _MIN_MEL_TOKENS: int = 50
 _MIN_SEGMENT_TOKENS: int = 20
 # Ceiling for short chunks: floor + generous per-character allowance (about
