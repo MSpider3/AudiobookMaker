@@ -221,5 +221,31 @@ class TestDownloadAndUnpack:
             info = tarfile.TarInfo("../escape.txt")
             info.size = 1
             tar.addfile(info, io.BytesIO(b"x"))
-        with pytest.raises(RuntimeError, match="Unsafe entry"):
+        with pytest.raises(RuntimeError, match="Unsafe path"):
             vp._unpack(str(bad), str(tmp_path / "out2"))
+
+    def test_unpack_refuses_writing_through_chained_links(self, tmp_path):
+        bad = tmp_path / "chain.tar"
+        with tarfile.open(bad, "w") as tar:
+            for name, target in (("l1", "."), ("l1/l2", "..")):
+                info = tarfile.TarInfo(name)
+                info.type, info.linkname = tarfile.SYMTYPE, target
+                tar.addfile(info)
+            info = tarfile.TarInfo("l2/escaped.txt")
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+        with pytest.raises(RuntimeError, match="Unsafe path"):
+            vp._unpack(str(bad), str(tmp_path / "out3"))
+        assert not (tmp_path / "escaped.txt").exists()
+
+    def test_unpack_keeps_an_inside_library_link(self, tmp_path):
+        good = tmp_path / "libs.tar"
+        with tarfile.open(good, "w") as tar:
+            info = tarfile.TarInfo("lib/libfoo.so.1")
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+            link = tarfile.TarInfo("lib/libfoo.so")
+            link.type, link.linkname = tarfile.SYMTYPE, "libfoo.so.1"
+            tar.addfile(link)
+        vp._unpack(str(good), str(tmp_path / "out4"))
+        assert (tmp_path / "out4" / "lib" / "libfoo.so").read_bytes() == b"x"

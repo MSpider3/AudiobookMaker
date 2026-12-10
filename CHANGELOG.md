@@ -12,6 +12,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Redo only the flagged chunks** (`--redo-flagged`, UI button): chunks that failed verification are re-synthesized from the kept chunk cache, the rest of the chapter is reused.
 - **Save / restore a run** in the Kaggle and Colab notebooks (`scripts/progress_archive.py`).
 
+### ⚡ Added (PR #9)
+- **Chatterbox Multilingual v3 (`chatterbox`)**: clone a voice from a clip (no transcript) in 23 languages, MIT. Own Python 3.12 environment. On 1 × T4: 2.7% word errors, similarity 0.970, 0.68× real time, 4.6 GB.
+- **dots.tts (`dots`)**: clone in about 24 languages, 48 kHz, Apache-2.0, with an `optimize` option (upstream's KV-cache + `torch.compile` runtime). Below 20 GB of GPU memory it runs clip-only (no transcript). On a T4 chapter: 2.3% word errors, similarity 0.988, 0.42× real time, 14.3 GB.
+- **VoxCPM2 (`voxcpm`)**: clone in 30 languages, 48 kHz, Apache-2.0. On 1 × T4: 2.7% word errors, similarity 0.993, 0.53× real time, 11.6 GB (float32).
+- **Pocket TTS (`pocket`)**: 100M, CC-BY-4.0; cloning needs the gated `kyutai/pocket-tts` model, otherwise built-in voices. On 1 × T4: 2.7% word errors, 2.7× real time, 0.96 GB.
+- **Kitten TTS 2 (`kitten`)**: 1.7B, clone or 115 built-in voices; Stellon Labs Community License (commercial use below USD 1M). On 1 × T4: 2.5% word errors, similarity 0.939, 0.36× real time, 5.5 GB.
+- **Kokoro-82M (`kokoro`)**: built-in voices, no cloning; 49 voices, 7 languages, Apache-2.0, runs on CPU or GPU. 8.3% word errors on 35 s of text, 0.95× real time, 1.2 GB.
+- **MagpieTTS 357M (`magpie`)**: built-in voices, no cloning; 5 voices, 10 languages, NVIDIA's C++ runtime (NVIDIA Open Model License). 13.4% word errors on 35 s of text, 1.5× real time; reads digits and abbreviations as written.
+- **Phonon 31m (`phonon`)**: built-in voices, no cloning; English, 37 voices, Apache-2.0, CPU. 9.3% word errors on 35 s of text, 1.2× real time.
+- **Phonon 40m (`phonon40`)**: built-in voices, no cloning; 15 languages, 160 voices. Non-commercial use only (CC BY-NC 4.0); gated on Hugging Face (accept the terms, set `HF_TOKEN`). Not run in the trial.
+- **Silero TTS (`silero`)**: built-in voices, no cloning; 15 languages, CPU or GPU. Non-commercial use only (CC BY-NC-SA 4.0), except the MIT `v5_cis_base` models. 9.3% word errors on 35 s of text, 1.3× real time on a GPU.
+- **Voxtral TTS (`voxtral`)**: built-in voices, no cloning; 20 voices, 9 languages, run through CrispASR. Non-commercial use only (CC BY-NC 4.0); experimental. 6.2% word errors on 35 s of text; the trial ran on the CPU (0.10× real time).
+- **Drama 3 (`drama3`)**: a client for a Fish Audio Drama-3 server you run yourself (`ABM_DRAMA3_URL`, `/v1/audio/speech`, 48 GB+ GPU). Experimental: not run by the developer, may not work. Report issues and contribute.
+- **Qwen3-TTS CustomVoice speakers are labelled "built-in voices, no cloning"**, and a Qwen VoiceDesign clip is kept in the book's folder and reused on resume (no second design).
+- Kitten uses a language voice for non-English books; Chatterbox warns when a chunk hits upstream's 40 s limit.
+
+### 🐛 Fixed (PR #9)
+- **Security**: Drama 3 takes its server only from `ABM_DRAMA3_URL` and sends the re-encoded clip, never the raw bytes of `voice_file`; its HTTP errors no longer echo the reply body. Engine archives (Voxtral, Magpie) refuse links that leave the folder and entries written through a link; engine downloads time out after 60 s.
+- **Chatterbox failed to load** (`from_pretrained() got an unexpected keyword argument 't3_model'`): the v3 option is not in the PyPI release, so the requirement is pinned to a git commit of upstream master.
+- **dots.tts was 6–24× slower than real time on a T4, and its optimised runtime ran out of memory with a transcript.** It now uses upstream's optimised runtime, and on a GPU under 20 GB runs clip-only with a 256-patch cap. The chunk cache key records clip-only runs, so a later run on a bigger GPU does not reuse those chunks as transcript-mode audio.
+- **Engine workers outlived the app**: after the CLI was killed, a worker kept holding GPU memory. Workers now exit when their parent dies (checked with SIGKILL: no worker and no GPU memory 5 s later). The exit hook no longer raises if a worker cannot be reaped.
+- **Voxtral ran on the CPU on Kaggle** (about 10× slower): CrispASR's CUDA 12 build could not find `libcudart.so.12` (Kaggle has CUDA 13). The pip `nvidia` cu12 library folders are now on `LD_LIBRARY_PATH`, and a CPU fallback is logged as a warning.
+- **Silero downloads are checked**: `v3_en` and `v5_cis_base` against the sha256 recorded on Kaggle.
+- Speaker labels with spaces survive a reload; dots and VoxCPM stay in float32 under the pipeline's fp16 hint; VoxCPM's minimum memory is stated as 12 GB (11.6 GB measured).
+
 ### 🔧 Changed
 - **Whisper chunk check reads numbers either way**: "Chapter Two" heard as "Chapter 2" no longer counts as 50% wrong, so chapter titles are not re-synthesized twice and flagged for nothing.
 - **Whisper hears long audio in one long-form pass** (chunk check and Qwen reference transcription) instead of the pipeline's experimental 30 s windows, which can write the overlap of two windows twice.

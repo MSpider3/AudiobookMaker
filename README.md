@@ -14,7 +14,7 @@ An end-to-end AI audiobook generator with a **Gradio web UI** and a **Headless C
 ## ✨ Features
 
 - **Fail-Safe Chapter Retry System with Exponential Backoff (`pipeline.py`, `progress_io.py`)** — Configurable per-chapter retries (`max_chapter_retries: int = 2`) with CUDA cache clearing (`torch.cuda.empty_cache()` and `gc.collect()`), exponential backoff delay, thread-safe retry persistence (`update_chapter_retry`), and an automatic end-of-run retry pass (`retry_failed_at_end`).
-- **Six TTS engines behind one interface** — Qwen3-TTS (default), IndexTTS-2.5, MOSS-TTS, OmniVoice, Fish Audio S2 Pro, Higgs Audio v3 (plus F5-TTS). Every engine's own controls are exposed; see [TTS engines](#-tts-engines).
+- **22 TTS engines behind one interface** — Qwen3-TTS (default), IndexTTS-2.5, MOSS-TTS, OmniVoice, Fish Audio S2 Pro, Higgs Audio v3, F5-TTS, Breeze, Ming, Maya, Chatterbox, dots.tts, VoxCPM2, Pocket TTS, Kitten TTS 2, Kokoro, MagpieTTS, Phonon 31m/40m, Silero, Voxtral and Drama 3 (experimental, remote). Every engine's own controls are exposed; see [TTS engines](#-tts-engines).
 - **Natural pacing** — a paragraph's sentences are spoken together, paragraphs get their own pause, and dialogue tags stay with their quote; subtitles keep sentence-level timing.
 - **Chunk verification** — every chunk is checked for truncation, runaway generation and silence (optionally transcribed with Whisper) and re-synthesized when it fails.
 - **Spoken-form text** — numerals, currency, dates, roman numerals and abbreviations are rewritten the way a narrator would read them (English).
@@ -143,7 +143,7 @@ AudiobookMaker/
 
 | Engine (`tts_provider_name`) | Weights licence | Commercial use | Min. VRAM* | Batched | Reference transcript | Notes |
 |---|---|---|---|---|---|---|
-| Qwen3-TTS (`qwen`, default) | Apache-2.0 | yes | 6 GB | yes | optional (improves cloning) | Voice clone, preset speakers, designed voices, saved voice presets |
+| Qwen3-TTS (`qwen`, default) | Apache-2.0 | yes | 6 GB | yes | optional (improves cloning) | Voice clone, preset speakers, designed voices, saved voice presets; the CustomVoice speakers are built-in voices, no cloning |
 | IndexTTS-2.5 (`indextts`) | bilibili Model Use License | yes, below 100M MAU / RMB 1B revenue, with conditions | 7 GB | no | not used | Emotion controlled separately from timbre; 22 kHz |
 | MOSS-TTS (`moss`) | Apache-2.0 | yes | 11 GB | yes | optional | Duration control, pause tags; ~13 GB download |
 | OmniVoice (`omnivoice`) | CC-BY-NC | **no** | 4 GB | yes | optional | 600+ languages; style is attribute tags, not prose |
@@ -153,13 +153,25 @@ AudiobookMaker/
 | Breeze TTS 2 (`breeze`) | BreezeBlue Research and Non-Commercial | **no**, not even selling the audiobook | 9 GB | yes | **required** | English / Chinese, style instructions; the narrator clip must be in the book's language; shares the Qwen3-TTS environment |
 | Ming-3.0-TTS 0.5B (`ming`) | MIT | yes | 4 GB | no | **required** | 7 languages (zh, en, ja, ko, de, fr, es), 44.1 kHz; needs transformers 4.46.3 (own environment) |
 | Maya 2 Native (`maya`) | Apache-2.0 (Mimi codec CC-BY-4.0) | yes | 10 GB | no | **required** | English + 12 Indian languages (hi, bn, ta, te, mr, gu, kn, ml, pa, or, as); 24 kHz; narrator clip 0.1–30 s; own Python 3.12 environment |
+| Chatterbox Multilingual v3 (`chatterbox`) | MIT | yes | 6 GB | no | not used | Clone from a clip in 23 languages; 24 kHz; own Python 3.12 environment; upstream calls the project retired research (Aug 2026); upstream stops a chunk at 40 s of speech (the app warns when that happens) |
+| dots.tts (`dots`) | Apache-2.0 | yes | 12 GB | no | optional | Clone in about 24 languages, 48 kHz; own Python 3.12 environment; on a GPU under 20 GB it runs clip-only (see below) |
+| VoxCPM2 (`voxcpm`) | Apache-2.0 | yes | 12 GB | no | optional | Clone in 30 languages, 48 kHz; own Python 3.12 environment; float32 on a T4 |
+| Pocket TTS (`pocket`) | CC-BY-4.0 (attribution: Kyutai) | yes; the voices `cosette` and `jean` are CC BY-NC 4.0: **Non-commercial use only** | 0 GB (CPU or GPU) | no | not used | 100M; 7 languages; cloning needs the gated `kyutai/pocket-tts` model (accept its terms, set `HF_TOKEN`), otherwise only built-in voices work |
+| Kitten TTS 2 (`kitten`) | Stellon Labs Community License | yes, below USD 1M annual revenue or funding, attribution required | 8 GB | no | optional | 1.7B; clone from a 5-30 s clip or 115 built-in voices; 10 languages; the small mini/nano/pico models have a disputed licence (cards say Apache-2.0, README says Stellon Labs) |
+| Kokoro-82M (`kokoro`) | Apache-2.0 | yes | 0 GB (CPU or GPU) | no | not used | Built-in voices, no cloning; 49 voices in 7 languages; 24 kHz; needs `espeak-ng` for non-English text |
+| MagpieTTS 357M (`magpie`) | NVIDIA Open Model License | yes | 0 GB (CPU or GPU) | no | not used | Built-in voices, no cloning; 5 voices, 10 languages; NVIDIA's C++ runtime, no PyTorch; 22.05 kHz; reads digits and abbreviations as written |
+| Phonon 31m (`phonon`) | Apache-2.0 | yes | 0 GB (CPU) | no | not used | Built-in voices, no cloning; English only, 37 voices; no token needed |
+| Phonon 40m (`phonon40`) | CC BY-NC 4.0 | **no** | 0 GB (CPU) | no | not used | Non-commercial use only. Built-in voices, no cloning; 15 languages, 160 voices; gated on Hugging Face: accept the terms, set `HF_TOKEN` |
+| Silero TTS (`silero`) | CC BY-NC-SA 4.0; MIT for `v5_cis_base` and `v5_cis_base_nostress` | **no**, except those two Russian/CIS models | 0 GB (CPU or GPU) | no | not used | Non-commercial use only (see licence). Built-in voices, no cloning; 15 languages; downloads are checked against a sha256 |
+| Voxtral TTS (`voxtral`) | CC BY-NC 4.0 | **no** | 6 GB | no | not used | Non-commercial use only. Built-in voices, no cloning; 20 voices, 9 languages; 4-bit GGUF run by the community CrispASR program; Linux x86_64 only; experimental |
+| Drama 3 (`drama3`) | Fish Audio Community License v1.0 | yes, only below USD 500k annual revenue; "Built with Fish Audio" notice | 48 GB (on your own server) | no | **required** | Experimental: not run by the developer, may not work. Report issues and contribute. Talks HTTP to a server you run yourself |
 
-\* Estimated from weight sizes. Run `python cli.py --list-providers` for each engine's options and install command.
+\* Estimated from weight sizes. Run `python cli.py --list-providers` for each engine's options and install command. Drama 3 needs a server with that much memory; it uses none on the machine running the app.
 
 **Engines installed side by side.** The engines pin incompatible `transformers` versions (Ming 4.46, IndexTTS 4.52, Qwen and Breeze 4.57, MOSS exactly 5.0.0, OmniVoice and Higgs 5.3+), and one Python process can load only one. So each engine that needs other versions gets an environment of its own, and the app runs it in a worker process with that environment's Python. Install any number of them; switching engines needs no reinstall:
 
 ```bash
-python -m audiobook_factory.engine_envs install higgs moss   # indextts | moss | omnivoice | fish | higgs | breeze | ming | f5tts | maya
+python -m audiobook_factory.engine_envs install higgs moss   # indextts | moss | omnivoice | fish | higgs | breeze | ming | f5tts | maya | chatterbox | voxcpm | dots | pocket | kitten | silero | voxtral | kokoro | magpie | phonon | phonon40
 python -m audiobook_factory.engine_envs list
 ```
 
@@ -183,12 +195,47 @@ python -m audiobook_factory.engine_envs list
 
 One GPU or two, with or without a seed, chunks of 300 or 399 characters, the duration or the Whisper chunk check: all within that range. A 6-second clip costs a little voice similarity, not accuracy. Word error rates include spelling differences such as "Tomas" heard as "Thomas". (An earlier count of 5–11% for Maya was the scorer's fault: Whisper's 30-second-window pipeline sometimes wrote about 10 s of speech twice where two windows overlap. Scores now come from Whisper's own long-form pass.)
 
-**Planned, needs bigger hardware: Fish Audio Drama-3** ([fishaudio/drama-3](https://huggingface.co/fishaudio/drama-3)). A 35B mixture-of-experts model (3B active) with multi-speaker dialogue, about 80 languages and voice cloning. Not added yet because it cannot run on Kaggle or Colab:
-- it needs at least 48 GB of GPU memory with its FP8 weights, and FP8 needs an Ada/Hopper GPU (compute capability 8.9+); on older GPUs it falls back to fp16 weights of about 70 GB, a path upstream has not tested;
-- it needs `transformers==5.19.0` and fish-speech v3.0.0-beta (`1ff3c3e` or later), so it would be another engine with its own environment;
+**Fish Audio Drama-3 (`drama3`)** ([fishaudio/drama-3](https://huggingface.co/fishaudio/drama-3)). **Experimental: not run by the developer, may not work. Report issues and contribute.** A 35B mixture-of-experts model (3B active) with multi-speaker dialogue, about 80 languages and voice cloning (it needs the clip's exact transcript). It cannot run on Kaggle or Colab, so the provider does not load the model: it talks HTTP to a server you run yourself (SGLang-Omni, `/v1/audio/speech`). Point the app at it with the `ABM_DRAMA3_URL` environment variable (there is no setting for it, so a web or API user cannot send the narrator clip elsewhere). Only the decoded audio of the clip is sent.
+- the server needs at least 48 GB of GPU memory with the FP8 weights, and FP8 needs an Ada/Hopper GPU (compute capability 8.9+); on older GPUs it falls back to fp16 weights of about 70 GB, a path upstream has not tested;
+- a `L40S`/`A100 80GB`/`H100` class GPU fits; nothing is installed on the machine running the app;
 - licence: Fish Audio Community License v1.0 (commercial use only below USD 500k revenue, a "Built with Fish Audio" notice, no cloning without consent).
 
-To add it later: an `L40S`/`A100 80GB`/`H100` class GPU, a provider modelled on `fish_provider.py` driving `fish_speech/models/text2semantic/fish_omni`, and a test round like the Kaggle one. Read the licence of an engine before publishing audio made with it: the non-commercial ones do not allow selling the result.
+Read the licence of an engine before publishing audio made with it: the non-commercial ones do not allow selling the result.
+
+### Measured on Kaggle (T4), December 2026
+
+The newer engines (Phonon 40m and Drama 3 were not run). Speed below is audio seconds per wall second including model load, the README's "×" convention (1 / real-time factor); above 1× is faster than real time. English test book, Whisper word errors. Not every run used the same text:
+- *Chapter runs* (chapter 1, 155–211 s of audio, one 22-second narrator clip; 1 or 2 × T4): voxcpm, chatterbox, pocket, kitten, dots (optimised runtime).
+- *Short runs* (the first two paragraphs of chapter 1, about 35 s of speech, 1 × T4, default voice, no narrator clip): kokoro, phonon, silero, magpie, voxtral, Qwen CustomVoice / VoiceDesign, dots. **These are not a whole chapter**: a short text has a higher error rate (8–13% here against 2–3% on the chapter runs) and the model load weighs more in the speed.
+
+| Engine | Word errors | Voice similarity | Speed (incl. model load) | GPU memory |
+|---|---|---|---|---|
+| VoxCPM2, with transcript | 2.7% | 0.993 | 0.53× on 1 T4, 0.88× on 2 | 11.6 GB (11.4 + 11.4 GB on 2) |
+| VoxCPM2, no transcript | 2.7% | 0.986 | 0.65× on 1 T4 | 11.6 GB |
+| Chatterbox v3 | 2.7% (1 T4), 5.2% (2 T4, one chunk differed) | 0.970 / 0.974 | 0.68× on 1 T4, 1.15× on 2 | 4.6 GB (4.5 + 4.5 GB on 2) |
+| dots.tts, optimised runtime, clip-only (chapter, 174 s of audio) | 2.3% | 0.988 | 0.42× (414 s); per request 0.83–0.89× | 14.3 GB |
+| dots.tts, optimised, clip-only (35 s text) | 8.3% | 0.992 | 0.065× (558 s, of which 395 s first-run compile warm-up); per request 0.81–0.86× | 13.4 GB |
+| dots.tts, plain runtime (`optimize` off) | not measured (a chapter did not finish in 2400 s) | 0.995 (33 s sample, with transcript) | about 0.04× (about 23–24 times slower than real time) | 11–12 GB |
+| Pocket TTS | 2.7% (1 T4), 2.3% (2 T4) | preset voice (no `HF_TOKEN` in the trial: built-in voice; a clone scored 0.56–0.57) | 2.7× on 1 T4, 3.6× on 2 | 0.96 GB (0.8 + 0.8 GB on 2) |
+| Kitten TTS 2 | 2.5% (1 T4), 2.7% (2 T4) | 0.939 / 0.951 (clone, no transcript) | 0.36× on 1 T4, 0.35× on 2 (no gain from the second GPU) | 5.5 GB per GPU |
+| Kokoro-82M (35 s text) | 8.3% | preset voice | 0.95× (40 s wall, includes the weights download) | 1.2 GB |
+| Phonon 31m, CPU (35 s text) | 9.3% | preset voice | 1.2× | none (CPU) |
+| Silero `v3_en`, GPU (35 s text) | 9.3% | preset voice | 1.3× | 0.44 GB |
+| MagpieTTS, CUDA (35 s text) | 13.4% | preset voice | 1.5× | 1.6 GB |
+| MagpieTTS, digit-heavy sentence | 44.6% | preset voice | 1.5× | 1.6 GB |
+| MagpieTTS, CPU (35 s text) | 12.4% | preset voice | 0.25× | none (CPU) |
+| Voxtral, on the CPU (35 s text) | 6.2% | preset voice | 0.10–0.11× (51–58 s of audio took 464–542 s; each chunk starts a process and loads the whole model) | 0.1 GB (CPU) |
+| Qwen3-TTS CustomVoice 1.7B (Aiden) (35 s text) | 8.3% | preset voice | 0.40× | 7.4 GB |
+| Qwen3-TTS VoiceDesign, then Base clone (35 s text) | 8.3% | not measured | 0.40× (first run, with the design step), 0.60× and 0.68× with the designed voice reused | 9.2 GB |
+
+Notes on these runs:
+- **Phonon 40m** was not run: it is gated, so it stopped with a clear message (accept the terms at huggingface.co/gradium/phonon-40m-en, then set `HF_TOKEN` or run `hf auth login`).
+- **Voxtral ran on the CPU** in the trial because CrispASR's CUDA 12 build could not find `libcudart.so.12` on Kaggle (CUDA 13), so the 0.10× above is from before the fix. This branch now adds the pip `nvidia` cu12 library folders to `LD_LIBRARY_PATH` and logs a warning when it still falls back to the CPU. A manual run with those folders took 4.9 s for 6.0 s of audio (1.2×, model reload included). That GPU speed was not re-measured through the app.
+- **MagpieTTS** reads digits and abbreviations as written ("$4,500", "221B", "9:30 a.m."): 44.6% word errors on a digit-heavy line. Its release build has no text normaliser; Japanese and Mandarin are off.
+- **dots.tts on a T4** runs clip-only (the narrator clip's speaker embedding, no transcript) below 20 GB of GPU memory, with the optimised runtime. With a transcript the optimised runtime ran out of memory on every attempt (13.4 GB, 0 of 18 chunks). The chunk cache key records clip-only runs, so a later run on a bigger GPU does not reuse those chunks. The first run compiles for about 6.6 minutes (395 s); later runs with cached weights about 2.8 minutes.
+- **Qwen3-TTS CustomVoice and VoiceDesign** are built into the Qwen engine; no new install. The VoiceDesign designed-voice clip is kept in the book's folder and reused on resume (no second design).
+- **Pocket TTS** cloning is untested here: the trial had no Hugging Face token, so the built-in voice was used.
+- Engine workers now exit when the app is killed; before, a worker left behind held GPU memory. In a check with Kitten, no worker or GPU memory was left 5 s after killing the CLI.
 
 ### Measured on Kaggle (2 × Tesla T4)
 
@@ -212,12 +259,12 @@ Numbers from test runs of this code on two T4 GPUs with one 22-second English na
 
 ### Which engine should I use?
 
-> ⚠️ **How these recommendations were made.** The picks, speeds and error rates in this section come from **automated test runs carried out by an AI coding assistant (Claude)** on Kaggle (2 × Tesla T4) in October 2026, with one 22-second English narrator clip (plus a short Chinese clip) and short test texts. Quality was scored mostly by Whisper transcription (word error rate), not by people listening; only Hindi was judged by ear. Treat them as a starting point: listen to one test chapter before narrating a whole book.
+> ⚠️ **How these recommendations were made.** The picks, speeds and error rates in this section come from **automated test runs carried out by an AI coding assistant (Claude)** on Kaggle (2 × Tesla T4) in October 2026 (the newer engines: T4, December 2026, see above), with one 22-second English narrator clip (plus a short Chinese clip) and short test texts. Quality was scored mostly by Whisper transcription (word error rate), not by people listening; only Hindi was judged by ear. Treat them as a starting point: listen to one test chapter before narrating a whole book.
 
 **Three ways to give a book its voice**
-- **Voice cloning:** you supply a 5–30 second clip of the narrator (and, for some engines, the exact words spoken in it). Every engine can do this.
+- **Voice cloning:** you supply a 5–30 second clip of the narrator (and, for some engines, the exact words spoken in it). Most engines can; Kokoro, MagpieTTS, Phonon, Silero and Voxtral cannot (built-in voices only).
 - **Voice description:** no clip; you describe the voice in words. Qwen3-TTS (VoiceDesign model, plain prose such as "a calm, deep male voice") and OmniVoice (attribute tags such as `female, low pitch, british accent`).
-- **Built-in readers:** pick a ready-made speaker by name. Only Qwen3-TTS (CustomVoice model: Vivian, Serena, Uncle_Fu, Dylan, Eric, Ryan and three more).
+- **Built-in readers:** pick a ready-made speaker by name, no clip. Qwen3-TTS (CustomVoice model: Vivian, Serena, Uncle_Fu, Dylan, Eric, Ryan and three more), Kokoro, MagpieTTS, Phonon 31m/40m, Silero, Voxtral, Pocket TTS and Kitten TTS 2.
 
 Any engine marked "saved presets" can store a cloned or designed voice and reuse it later without the clip.
 
@@ -226,13 +273,15 @@ Any engine marked "saved presets" can store a cloned or designed voice and reuse
 | You want | Use |
 |---|---|
 | An English audiobook, fast | **Qwen3-TTS** (3.3× real time on two T4s; set Parallelism to `auto` for books with short chapters) |
-| To sell the audiobook | Qwen3-TTS, MOSS-TTS or Ming-3.0-TTS (Apache-2.0 / MIT); IndexTTS-2.5 with conditions; Higgs v3 allows monetised audiobooks under its Creator grant with attribution |
+| To sell the audiobook | Qwen3-TTS, MOSS-TTS, Ming-3.0-TTS, Chatterbox (MIT), dots.tts, VoxCPM2, Kokoro, Phonon 31m (Apache-2.0), MagpieTTS (NVIDIA Open Model License), Pocket TTS (CC-BY-4.0, attribution; two voices non-commercial), Kitten 1.7B (below USD 1M revenue), Drama 3 (below USD 500k); NOT Silero (except its two CIS models), Phonon 40m or Voxtral; IndexTTS-2.5 with conditions; Higgs v3 allows monetised audiobooks under its Creator grant with attribution |
 | Hindi (and other Indian languages) | **Higgs Audio v3**, the only engine with correct Hindi pronunciation by ear |
 | Chinese | Breeze TTS 2 with a Chinese narrator clip (word-perfect in tests), or Qwen3-TTS |
-| Many languages | Higgs Audio v3 (102), Fish Audio S2 Pro (83), OmniVoice (600+, weaker) |
+| Many languages | Higgs Audio v3 (102), Fish Audio S2 Pro (83), OmniVoice (600+, weaker); VoxCPM2 (30) and Chatterbox (23) with a clip |
 | No narrator clip | Qwen3-TTS: a built-in reader (CustomVoice) or a described voice (VoiceDesign); OmniVoice: attribute tags |
 | Emotion and delivery control | IndexTTS-2.5 (emotion set apart from the voice), Fish S2 Pro and Higgs v3 (inline tags such as `[whisper]`), Breeze (a style instruction) |
-| A small GPU (8 GB or less) | F5-TTS (1.5 GB), Ming-3.0-TTS (3.3 GB), OmniVoice (4.5 GB), Qwen3-TTS 0.6B |
+| A small GPU (8 GB or less) | F5-TTS (1.5 GB), Ming-3.0-TTS (3.3 GB), OmniVoice (4.5 GB), Qwen3-TTS 0.6B; Chatterbox (4.6 GB measured) |
+| CPU only, or a very small GPU, with a built-in voice | Kokoro-82M (1.2 GB on a T4), Phonon 31m (CPU, English), Silero (non-commercial), Pocket TTS (0.96 GB on a T4); MagpieTTS (1.6 GB) reads digits as written |
+| Clone a voice with a small model | Pocket TTS (needs the gated model and `HF_TOKEN`), Chatterbox (no transcript), VoxCPM2 (best similarity measured here, 0.993) |
 
 **Every engine**
 
@@ -248,6 +297,18 @@ Any engine marked "saved presets" can store a cloned or designed voice and reuse
 | Ming-3.0-TTS 0.5B (`ming`) | ✅ (transcript required) / ❌ / ❌ | 7 | 0.44× per GPU | MIT (commercial use); small; 44.1 kHz; word-perfect English and Chinese in tests | Needs its own environment (transformers 4.46.3); one chunk at a time; slow |
 | Maya 2 Native (`maya`) | ✅ (transcript required) / ❌ / ❌ | English + 12 Indian | ≈2.5× | Apache-2.0 (commercial use); Indian languages; calm ~150 words a minute; 9 GB VRAM | Narrator clip of 30 s at most, with its transcript; own Python 3.12 environment |
 | F5-TTS (`f5tts`) | ✅ / ❌ / ❌ | English, Chinese | 1.9× (short chapter) | Tiny (1.5 GB); fastest on a short chapter | Non-commercial; keeps only ~12 s of the narrator clip |
+| Chatterbox v3 (`chatterbox`) | ✅ (no transcript) / ❌ / ❌ | 23 | 0.68× on 1 T4, 1.15× on 2 | MIT (commercial use); 4.6 GB; no transcript needed; 2.7% word errors, similarity 0.970 | Own environment; one chunk at a time; a chunk over 40 s is cut off; upstream retired the project |
+| dots.tts (`dots`) | ✅ (transcript optional) / ❌ / ❌ | about 24 | 0.42× on a chapter, clip-only | Apache-2.0; 48 kHz; similarity 0.988 | Slow on a T4: clip-only mode only, 14.3 GB, a compile warm-up of minutes; the plain runtime is about 0.04× |
+| VoxCPM2 (`voxcpm`) | ✅ (transcript optional) / ❌ / ❌ | 30 | 0.53× on 1 T4, 0.88× on 2 | Apache-2.0; 48 kHz; similarity 0.993 | 11.6 GB on a T4 in float32; slower than real time |
+| Pocket TTS (`pocket`) | ✅ (gated model) / ❌ / ✅ | 7 | 2.7× on 1 T4, 3.6× on 2 | CC-BY-4.0; 0.96 GB; fast | Cloning needs a gated model and `HF_TOKEN`; two voices non-commercial |
+| Kitten TTS 2 (`kitten`) | ✅ (transcript optional) / ❌ / ✅ 115 | 10 | 0.36× on 1 T4 | Clone or built-in voices; similarity 0.94 | 5.5 GB on a T4; slower than real time; no gain from a second GPU; licence caps commercial use at USD 1M |
+| Kokoro-82M (`kokoro`) | ❌ / ❌ / ✅ 49 | 7 | 0.95× (35 s text) | Apache-2.0; 1.2 GB; runs on CPU | Built-in voices, no cloning; needs `espeak-ng` for non-English |
+| MagpieTTS (`magpie`) | ❌ / ❌ / ✅ 5 | 10 | 1.5× (35 s text) | NVIDIA licence allows commercial use; 1.6 GB; no PyTorch | Reads digits and abbreviations as written (44.6% word errors on a digit-heavy line); no Japanese or Mandarin |
+| Phonon 31m (`phonon`) | ❌ / ❌ / ✅ 37 | English | 1.2× on the CPU (35 s text) | Apache-2.0; CPU only; no token | English only; built-in voices, no cloning |
+| Phonon 40m (`phonon40`) | ❌ / ❌ / ✅ 160 | 15 | not measured | 15 languages on the CPU | Non-commercial; gated (`HF_TOKEN`); built-in voices, no cloning |
+| Silero TTS (`silero`) | ❌ / ❌ / ✅ | 15 | 1.3× on a GPU (35 s text) | 0.44 GB; fast | Non-commercial (except the MIT CIS models); built-in voices, no cloning; the v5 CIS models want stress marks |
+| Voxtral TTS (`voxtral`) | ❌ / ❌ / ✅ 20 | 9 | 0.10× on the CPU (before the CUDA 12 fix) | Lowest word errors of the short runs (6.2%) | Non-commercial; experimental; Linux x86_64 only; GPU speed not re-measured in the app |
+| Drama 3 (`drama3`) | ✅ (transcript required) / ❌ / ❌ | about 80 | not measured | Runs on your own big server; a client only | Experimental: not run by the developer; 48 GB+ GPU; licence caps commercial use at USD 500k |
 
 **Measured on one 3-minute chapter** (chapter 1 of the English test book, 13 chunks, 2 × T4, one 22-second English narrator clip, October 2026; each engine except Qwen and Breeze in its own environment). A short chapter fills only one batch per GPU, so batched engines run slower here than on long chapters, where the speeds in the table above were measured.
 
@@ -511,7 +572,7 @@ Click **▶ Preview Processed Audio** to hear the result, then **💾 Use as nar
 
 ### 4. ⚙️ Advanced Tab
 - **Max chunk length** — TTS input character limit per sentence chunk (default 399).
-- **TTS Provider** — Qwen3-TTS by default; IndexTTS-2.5, MOSS-TTS, OmniVoice, Fish Audio S2 Pro, Higgs Audio v3, Breeze TTS 2, Ming-3.0-TTS and F5-TTS once installed (see [TTS engines](#-tts-engines)).
+- **TTS Provider** — Qwen3-TTS by default; IndexTTS-2.5, MOSS-TTS, OmniVoice, Fish Audio S2 Pro, Higgs Audio v3, Breeze TTS 2, Ming-3.0-TTS, F5-TTS and the newer engines in the table above once installed (see [TTS engines](#-tts-engines)).
 - **Parallelism** — How several GPUs are used. `chunks`: every GPU shares one chapter (default). `chapters`: one chapter per GPU. `auto`: short chapters one per GPU, long ones shared.
 - **EasyOCR** — Enable to extract text from images embedded inside EPUB files.
 - **Force reprocess** — Re-extract text even if cached output exists.

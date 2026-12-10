@@ -48,7 +48,6 @@ EXPERIMENTAL_LABEL: str = "Experimental: not run by the developer, may not work.
 _MODEL: str = "fishaudio/drama-3"
 _ENDPOINT: str = "/v1/audio/speech"
 _DEFAULT_TIMEOUT_S: float = 600.0
-_ERROR_BODY_CHARS: int = 300
 
 
 def validate_server_url(url: str) -> str:
@@ -57,7 +56,7 @@ def validate_server_url(url: str) -> str:
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError(
             f"Drama 3 server URL must be http:// or https:// with a host, got {url!r}. "
-            f"Set {SERVER_URL_ENV} or the server_url option, e.g. http://127.0.0.1:8000."
+            f"Set {SERVER_URL_ENV}, e.g. http://127.0.0.1:8000."
         )
     return url.strip().rstrip("/")
 
@@ -69,7 +68,7 @@ class Drama3Provider(BaseTTSProvider):
         name="drama3",
         display_name="Drama 3 (remote, experimental)",
         description=f"{EXPERIMENTAL_LABEL} Clones a voice from a clip and its exact transcript on a server you run "
-                    f"(SGLang-Omni, 48 GB or more of VRAM). Set {SERVER_URL_ENV} or the server URL option.",
+                    f"(SGLang-Omni, 48 GB or more of VRAM). Set {SERVER_URL_ENV} to its address.",
         license="Fish Audio Community License v1.0 (commercial use only below USD 500k annual revenue; no "
                 "hosted service; show 'Built with Fish Audio')",
         commercial_use=True,   # below the USD 500k revenue cap; the licence text above states the limits
@@ -83,10 +82,6 @@ class Drama3Provider(BaseTTSProvider):
         transcript="required",
         supports_batch=False,
         options=(
-            ProviderOption(
-                key="server_url", label="Server URL", kind="str", default="",
-                help=f"http(s) address of the SGLang-Omni server. Empty uses ${SERVER_URL_ENV}.",
-            ),
             ProviderOption(
                 key="timeout_s", label="Request timeout (s)", kind="float", default=_DEFAULT_TIMEOUT_S,
                 minimum=10.0, maximum=3600.0, step=10.0,
@@ -113,7 +108,8 @@ class Drama3Provider(BaseTTSProvider):
         return True
 
     def _base_url(self) -> str:
-        return validate_server_url(str(self.option("server_url", "") or os.environ.get(SERVER_URL_ENV, "")))
+        # Only from the environment: a URL in the settings would let an API caller pick where the clip is sent.
+        return validate_server_url(os.environ.get(SERVER_URL_ENV, ""))
 
     def ensure_ready(self) -> None:
         self._base_url()   # fail fast on a missing or malformed URL
@@ -127,8 +123,16 @@ class Drama3Provider(BaseTTSProvider):
         transcript = self.reference_transcript(voice_path)
         if not transcript:
             raise ValueError("Drama 3 needs the exact words spoken in the reference clip (voice_transcript).")
-        with open(voice_path, "rb") as fh:
-            clip = base64.b64encode(fh.read()).decode("ascii")
+        import soundfile as sf
+
+        # Decode and re-encode: only audio leaves the machine, never the raw bytes of whatever voice_file names.
+        try:
+            samples, clip_rate = sf.read(voice_path, dtype="float32")
+        except Exception as exc:   # soundfile raises RuntimeError/LibsndfileError for non-audio files
+            raise ValueError(f"The reference clip is not a readable audio file ({exc}).") from exc
+        wav = io.BytesIO()
+        sf.write(wav, samples, int(clip_rate), format="WAV", subtype="PCM_16")
+        clip = base64.b64encode(wav.getvalue()).decode("ascii")
         payload = {
             "model": self.resolve_model_id() or _MODEL,
             "input": text,
@@ -144,15 +148,13 @@ class Drama3Provider(BaseTTSProvider):
             with urllib.request.urlopen(request, timeout=timeout) as reply:  # noqa: S310 - scheme checked above
                 body = reply.read()
         except urllib.error.HTTPError as exc:
-            detail = exc.read(_ERROR_BODY_CHARS).decode("utf-8", "replace")
-            raise RuntimeError(f"Drama 3 server at {url} answered HTTP {exc.code}: {detail}") from exc
+            # The body is left out: it could be another service's reply if the URL points somewhere else.
+            raise RuntimeError(f"Drama 3 server at {url} answered HTTP {exc.code} ({exc.reason}).") from exc
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
             raise RuntimeError(
                 f"Cannot reach the Drama 3 server at {url} ({exc}). Start it with "
                 f"'sgl-omni serve --model-path {_MODEL} --port 8000' and check {SERVER_URL_ENV}."
             ) from exc
-        import soundfile as sf
-
         try:
             audio, rate = sf.read(io.BytesIO(body), dtype="float32")
         except Exception as exc:   # soundfile raises RuntimeError/LibsndfileError for non-audio bodies

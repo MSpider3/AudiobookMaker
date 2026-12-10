@@ -252,12 +252,16 @@ def _find_executable(folder: str, name: str) -> str | None:
     return None
 
 
+_DOWNLOAD_TIMEOUT_S: float = 60.0
+
+
 def _download(url: str, destination: str, log: callable) -> None:
-    """Downloads *url* (HTTPS only) to *destination*."""
+    """Downloads *url* (HTTPS only) to *destination*; a stalled connection times out."""
     if not url.startswith("https://"):
         raise RuntimeError(f"Refusing a non-HTTPS download: {url}")
     log(f"$ download {url}")
-    urllib.request.urlretrieve(url, destination)
+    with urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT_S) as reply, open(destination, "wb") as out:
+        shutil.copyfileobj(reply, out, 1 << 20)
 
 
 def _sha256(path: str) -> str:
@@ -268,14 +272,29 @@ def _sha256(path: str) -> str:
     return digest.hexdigest()
 
 
-def _extract_tar(archive: str, folder: str) -> None:
-    """Unpacks a .tar.gz, refusing absolute paths and ``..``."""
-    with tarfile.open(archive, "r:gz") as tar:
-        for member in tar.getmembers():
-            parts = member.name.replace("\\", "/").split("/")
-            if member.name.startswith(("/", "\\")) or ".." in parts:
+def safe_extract_tar(archive: str, folder: str) -> None:
+    """Unpacks a tarball into *folder*, refusing anything that could land outside it.
+
+    Refused: absolute paths, ``..``, devices, links pointing out of the folder and any entry
+    written through a link (``l1 -> .`` then ``l1/l2 -> ..`` escapes a per-entry check).
+    Python's ``data`` filter checks again where it exists.
+    """
+    with tarfile.open(archive) as tar:
+        members = tar.getmembers()
+        links = {m.name.replace("\\", "/").rstrip("/") for m in members if m.issym() or m.islnk()}
+        for member in members:
+            name = member.name.replace("\\", "/")
+            parts = name.split("/")
+            through_link = any("/".join(parts[:i]) in links for i in range(1, len(parts)))
+            bad_link = False
+            if member.issym() or member.islnk():
+                linkname = member.linkname.replace("\\", "/")
+                base = os.path.dirname(name) if member.issym() else ""
+                bad_link = linkname.startswith("/") or os.path.normpath(
+                    os.path.join(base, linkname)).split(os.sep)[0] == ".."
+            if name.startswith("/") or ".." in parts or member.isdev() or through_link or bad_link:
                 raise RuntimeError(f"Unsafe path in the archive: {member.name}")
-        tar.extractall(folder, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+        tar.extractall(folder, members=members, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
 
 
 def _install_binary(spec: BinarySetup, folder: str, log: callable) -> dict[str, str]:
@@ -291,7 +310,7 @@ def _install_binary(spec: BinarySetup, folder: str, log: callable) -> dict[str, 
         try:
             if _sha256(archive) != digest:
                 raise RuntimeError(f"Checksum mismatch for {url}: expected SHA-256 {digest}")
-            _extract_tar(archive, target)
+            safe_extract_tar(archive, target)
         finally:
             if os.path.exists(archive):
                 os.remove(archive)

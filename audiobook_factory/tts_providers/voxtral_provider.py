@@ -33,7 +33,6 @@ import os
 import stat
 import subprocess
 import sys
-import tarfile
 import tempfile
 import threading
 import urllib.request
@@ -124,23 +123,9 @@ def _cuda_fallback_reason(stderr: str) -> str:
 
 def _unpack(archive: str, folder: str) -> None:
     """Extracts a tarball, refusing members and links that would land outside *folder*."""
-    root = os.path.realpath(folder)
+    from audiobook_factory.engine_envs import safe_extract_tar
 
-    def inside(path: str) -> bool:
-        real = os.path.realpath(path)
-        return real == root or real.startswith(root + os.sep)
-
-    with tarfile.open(archive) as tar:
-        members = tar.getmembers()
-        for member in members:
-            target = os.path.join(root, member.name)
-            link = os.path.join(os.path.dirname(target), member.linkname) if member.issym() else (
-                os.path.join(root, member.linkname) if member.islnk() else target)
-            if not (inside(target) and inside(link)) or member.isdev():
-                raise RuntimeError(f"Unsafe entry in {archive}: {member.name}")
-        # members were checked above; "filter" exists from Python 3.12 (and 3.10.12+), where it avoids a warning
-        extra = {"filter": "fully_trusted"} if hasattr(tarfile, "fully_trusted_filter") else {}
-        tar.extractall(folder, members=members, **extra)
+    safe_extract_tar(archive, folder)
 
 
 def _find_binary(folder: str) -> str | None:

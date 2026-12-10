@@ -1,6 +1,7 @@
 """Drama 3 remote provider against a fake local HTTP server (no GPU, no model, no real Drama 3)."""
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -63,10 +64,17 @@ def server():
     srv.close()
 
 
+@pytest.fixture(autouse=True)
+def _no_server_env(monkeypatch):
+    monkeypatch.delenv(SERVER_URL_ENV, raising=False)   # restored after each test, even when _provider sets it
+
+
 def _provider(url: str = "", **config) -> Drama3Provider:
+    if url:
+        os.environ[SERVER_URL_ENV] = url
     config.setdefault("voice_file", _VOICE)
     config.setdefault("voice_transcript", "The exact words of the clip.")
-    config["tts_options"] = {"server_url": url, "timeout_s": 5, **config.get("tts_options", {})}
+    config["tts_options"] = {"timeout_s": 5, **config.get("tts_options", {})}
     return Drama3Provider(AudiobookConfig(**config))
 
 
@@ -115,6 +123,22 @@ class TestSynthesize:
         ref = body["references"][0]
         assert ref["text"] == "The exact words of the clip."
         assert ref["audio_path"].startswith("data:audio/wav;base64,")
+        clip, rate = sf.read(io.BytesIO(base64.b64decode(ref["audio_path"].split(",", 1)[1])))
+        assert rate == sf.info(_VOICE).samplerate and len(clip) == sf.info(_VOICE).frames
+
+    def test_a_server_url_in_the_settings_is_ignored(self, server):
+        with pytest.raises(ValueError, match=SERVER_URL_ENV):
+            Drama3Provider(AudiobookConfig(voice_file=_VOICE, voice_transcript="Words.",
+                                           tts_options={"server_url": server.url})).synthesize(
+                "Hi.", _VOICE, return_bytes=True)
+        assert server.requests == []
+
+    def test_a_non_audio_voice_file_is_never_sent(self, server, tmp_path):
+        secret = tmp_path / "id_rsa"
+        secret.write_text("-----BEGIN PRIVATE KEY-----\n")
+        with pytest.raises(ValueError, match="not a readable audio file"):
+            _provider(server.url, voice_file=str(secret)).synthesize("Hi.", str(secret), return_bytes=True)
+        assert server.requests == []
 
     def test_writes_out_path_and_batch_keeps_order(self, server, tmp_path):
         p = _provider(server.url)
@@ -138,11 +162,12 @@ class TestSynthesize:
         with pytest.raises(RuntimeError, match="Cannot reach the Drama 3 server"):
             _provider(url).synthesize("Hi.", _VOICE, return_bytes=True)
 
-    def test_http_error_includes_status_and_body(self):
-        srv = _Server(status=500, body=b"model not loaded")
+    def test_http_error_gives_the_status_but_not_the_body(self):
+        srv = _Server(status=500, body=b"internal secret")
         try:
-            with pytest.raises(RuntimeError, match="HTTP 500: model not loaded"):
+            with pytest.raises(RuntimeError, match="HTTP 500") as caught:
                 _provider(srv.url).synthesize("Hi.", _VOICE, return_bytes=True)
+            assert "internal secret" not in str(caught.value)
         finally:
             srv.close()
 
