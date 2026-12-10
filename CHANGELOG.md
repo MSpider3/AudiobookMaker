@@ -40,6 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `speechbrain>=1.1.0` joins `requirements.txt`.
 
 ### 🐛 Fixed (PR #8)
+- Sampler and auto-tune keep only their latest temp folder (older leftovers are swept), chunk edits are capped at 4x the chunk limit (also when read from a progress file), and the speaker models are pinned to a Hub commit.
 - Numbers in JSON chapter lists are accepted only as ASCII digits.
 - A kept chunk cache keeps the voice-free cache key; unscored takes never rank in auto-tune; the voice check uses the GPU with the most free memory and skips short chunks; a short MP3's bitrate gets a tolerance in the retail check; the session stop message is given in minutes.
 

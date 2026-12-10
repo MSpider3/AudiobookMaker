@@ -195,3 +195,25 @@ def test_chapter_one_text_explains_what_is_missing():
     assert ui_sampler.chapter_one_text(_BookApp(problem="pick chapters"), _BOOK_VALS) == ("", "pick chapters")
     assert "extraction failed" in ui_sampler.chapter_one_text(_BookApp(boom=True), _BOOK_VALS)[1]
     assert "no text" in ui_sampler.chapter_one_text(_BookApp([NS(text="  ")]), _BOOK_VALS)[1]
+
+
+def test_a_new_sample_folder_replaces_the_previous_one_of_its_kind(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui_sampler.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(ui_sampler, "_LAST_DIR", {})
+    monkeypatch.setattr(ui_sampler, "_SWEPT", [True])
+    first = ui_sampler._fresh_dir("abm_sample_")
+    tune = ui_sampler._fresh_dir("abm_tune_")
+    second = ui_sampler._fresh_dir("abm_sample_")
+    assert not os.path.exists(first) and os.path.isdir(second) and os.path.isdir(tune)
+
+
+def test_sweep_removes_only_old_folders_with_the_exact_prefixes(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui_sampler.tempfile, "tempdir", str(tmp_path))
+    old, fresh, other = (tmp_path / n for n in ("abm_tune_old", "abm_sample_new", "abm_other_old"))
+    for folder in (old, fresh, other):
+        folder.mkdir()
+    long_ago = os.path.getmtime(old) - 2 * ui_sampler._STALE_DIR_SEC
+    os.utime(old, (long_ago, long_ago))
+    os.utime(other, (long_ago, long_ago))
+    ui_sampler._sweep_stale_dirs()
+    assert not old.exists() and fresh.exists() and other.exists()

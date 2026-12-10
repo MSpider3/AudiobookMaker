@@ -18,7 +18,9 @@ import dataclasses
 import logging
 import os
 import re
+import shutil
 import tempfile
+import threading
 import time
 from typing import Any, Callable
 
@@ -33,6 +35,38 @@ __all__ = ["MODE_BOOK", "MODE_ENGINES", "plan_sample", "run_sample", "preview_tr
 MODE_BOOK: str = "Start of the book, current settings"
 MODE_ENGINES: str = "One paragraph, several engines"
 _MAX_PLAYERS: int = 6
+_STALE_DIR_SEC: float = 86400.0
+_DIR_PREFIXES: tuple[str, ...] = ("abm_sample_", "abm_tune_")
+_DIR_LOCK = threading.Lock()
+_LAST_DIR: dict[str, str] = {}   # prefix -> the folder this process last made (its audio is still on a player)
+_SWEPT: list[bool] = []
+
+
+def _sweep_stale_dirs(now: float | None = None) -> None:
+    """Removes sample/tune folders a crashed earlier process left in the temp dir (older than a day)."""
+    root = tempfile.gettempdir()
+    cutoff = (time.time() if now is None else now) - _STALE_DIR_SEC
+    for name in os.listdir(root):
+        path = os.path.join(root, name)
+        if name.startswith(_DIR_PREFIXES) and os.path.isdir(path) and not os.path.islink(path):
+            try:
+                if os.path.getmtime(path) < cutoff:
+                    shutil.rmtree(path, ignore_errors=True)
+            except OSError:
+                logger.debug("Could not inspect %s", path, exc_info=True)
+
+
+def _fresh_dir(prefix: str) -> str:
+    """A new temp folder for *prefix*; the previous one of that kind is removed (at most one is kept)."""
+    with _DIR_LOCK:
+        if not _SWEPT:
+            _SWEPT.append(True)
+            _sweep_stale_dirs()
+        old = _LAST_DIR.get(prefix)
+        if old:
+            shutil.rmtree(old, ignore_errors=True)
+        _LAST_DIR[prefix] = tempfile.mkdtemp(prefix=prefix)
+        return _LAST_DIR[prefix]
 
 
 def _first_paragraph(text: str) -> str:
@@ -227,7 +261,7 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
         cfg, problem = prepare(vals)
         if cfg is None or problem:
             return [problem or "", *players([])]
-        out = tempfile.mkdtemp(prefix="abm_sample_")
+        out = _fresh_dir("abm_sample_")
         try:
             results = run_sample(mode, text, engines or [], _current_variant(cfg), cfg.voice_file,
                                  cfg.voice_transcript, out, cfg.language, **hooks(cfg))
@@ -247,7 +281,7 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
         text, problem = chapter_one_text(app, book_vals)
         if problem:
             return [problem, None, *players([])]
-        out = tempfile.mkdtemp(prefix="abm_tune_")
+        out = _fresh_dir("abm_tune_")
         base = {"temperature": cfg.temperature, "top_p": cfg.top_p, "speed": cfg.speed,
                 "tts_options": dict(cfg.tts_options or {})}
         try:

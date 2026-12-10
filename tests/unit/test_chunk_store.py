@@ -98,6 +98,22 @@ class TestEdits:
         with pytest.raises(ValueError, match="Too long"):
             chunk_store.save_edit(path, 1, 0, "A.", "word " * 200, max_len=100, pause=0.3)
 
+    def test_text_over_four_times_the_chunk_limit_is_rejected_before_any_split(self, tmp_path, monkeypatch):
+        import audiobook_factory.chapter_pipeline as cp
+        monkeypatch.setattr(cp, "_expand_chunks", lambda *a, **k: pytest.fail("split must not run"))
+        with pytest.raises(ValueError, match="at most 400"):
+            chunk_store.save_edit(_progress(tmp_path), 1, 0, "A.", "x" * 401, max_len=100, pause=0.3)
+
+    def test_edits_read_from_a_progress_file_skip_oversized_and_non_string_text(self, caplog):
+        entry = {"chunk_edits": {
+            "0": {"original": "a", "text": "ok"},
+            "1": {"original": "a", "text": "x" * 401},
+            "2": {"original": "a", "text": 5},
+        }}
+        with caplog.at_level("WARNING"):
+            assert chunk_store.edits_of(entry, 100) == {0: {"original": "a", "text": "ok"}}
+        assert any("too long" in r.message for r in caplog.records)
+
     def test_drop_stale_edits_keeps_the_current_ones(self, tmp_path):
         path = _progress(tmp_path, {"chunk_edits": {
             "0": {"original": "a", "text": "A"}, "1": {"original": "b", "text": "B"},

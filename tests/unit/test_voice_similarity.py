@@ -250,3 +250,54 @@ class TestShortChunks:
     def test_chunk_of_two_seconds_is_still_checked(self, fake_model, narrator):
         fake_model.sims = [0.1]
         assert not _verifier(narrator, mode="off").check(_TEXT, _wav(2.5), 2.5, device="cpu").ok
+
+
+class TestPinnedRevisions:
+    def test_wavlm_loads_the_pinned_commit(self, monkeypatch):
+        import sys
+        import types
+        calls = []
+
+        class _Loaded:
+            def to(self, _device):
+                return self
+
+            def eval(self):
+                return self
+
+        def loader(source, **kwargs):
+            calls.append((source, kwargs))
+            return _Loaded()
+
+        fake = types.SimpleNamespace(
+            AutoFeatureExtractor=types.SimpleNamespace(from_pretrained=loader),
+            WavLMForXVector=types.SimpleNamespace(from_pretrained=loader),
+        )
+        monkeypatch.setitem(sys.modules, "transformers", fake)
+        voice_similarity.VoiceSimilarity()._load_wavlm()
+        assert calls == [(voice_similarity._WAVLM_SOURCE, {"revision": voice_similarity._WAVLM_REVISION})] * 2
+
+    def test_ecapa_loads_the_pinned_commit(self, monkeypatch):
+        import sys
+        import types
+        seen = {}
+
+        class _Classifier:
+            @classmethod
+            def from_hparams(cls, **kwargs):
+                seen.update(kwargs)
+                return object()
+
+        speaker = types.ModuleType("speechbrain.inference.speaker")
+        speaker.EncoderClassifier = _Classifier
+        fetching = types.ModuleType("speechbrain.utils.fetching")
+        fetching.FetchConfig = lambda **kw: kw
+        for name, mod in {"speechbrain": types.ModuleType("speechbrain"),
+                          "speechbrain.inference": types.ModuleType("speechbrain.inference"),
+                          "speechbrain.inference.speaker": speaker,
+                          "speechbrain.utils": types.ModuleType("speechbrain.utils"),
+                          "speechbrain.utils.fetching": fetching}.items():
+            monkeypatch.setitem(sys.modules, name, mod)
+        voice_similarity.VoiceSimilarity()._load_ecapa()
+        assert seen["source"] == voice_similarity._ECAPA_SOURCE
+        assert seen["fetch_config"] == {"revision": voice_similarity._ECAPA_REVISION}
