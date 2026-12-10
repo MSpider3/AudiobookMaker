@@ -27,6 +27,9 @@ _WINDOW_SEC: int = 20
 _MAX_WINDOWS: int = 6
 _ECAPA_SOURCE: str = "speechbrain/spkrec-ecapa-voxceleb"
 _WAVLM_SOURCE: str = "microsoft/wavlm-base-plus-sv"
+# Hub commits the models are pinned to (checked 2026-12-11); update both on purpose, after a check.
+_ECAPA_REVISION: str = "0f99f2d0ebe89ac095bcc5903c4dd8f72b367286"
+_WAVLM_REVISION: str = "feb593a6c23c1cc3d9510425c29b0a14d2b07b1e"
 _LOAD_LOCK = threading.Lock()
 _ECAPA_BACKEND: str = "speechbrain-ecapa"
 _WAVLM_BACKEND: str = "wavlm-base-plus-sv"
@@ -119,8 +122,10 @@ class VoiceSimilarity:
             from speechbrain.inference.speaker import EncoderClassifier
         except ImportError:
             from speechbrain.pretrained import EncoderClassifier  # type: ignore
+        from speechbrain.utils.fetching import FetchConfig
         clf = EncoderClassifier.from_hparams(
             source=_ECAPA_SOURCE, savedir=None, run_opts={"device": self.device},
+            fetch_config=FetchConfig(revision=_ECAPA_REVISION),
         )
         self._model = clf
 
@@ -133,8 +138,8 @@ class VoiceSimilarity:
     def _load_wavlm(self) -> Any:
         import torch
         from transformers import AutoFeatureExtractor, WavLMForXVector
-        extractor = AutoFeatureExtractor.from_pretrained(_WAVLM_SOURCE)
-        model = WavLMForXVector.from_pretrained(_WAVLM_SOURCE).to(self.device).eval()
+        extractor = AutoFeatureExtractor.from_pretrained(_WAVLM_SOURCE, revision=_WAVLM_REVISION)
+        model = WavLMForXVector.from_pretrained(_WAVLM_SOURCE, revision=_WAVLM_REVISION).to(self.device).eval()
         self._model = model
 
         def fn(a: np.ndarray) -> np.ndarray:

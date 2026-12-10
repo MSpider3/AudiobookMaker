@@ -2354,7 +2354,7 @@ def _process_chapter(
         chunk_texts = _expand_chunks(tts_jobs, config.max_len, float(config.pause))[0]
         # Edits from the chunk editor apply after planning: the cache key above hashed the plan only.
         overrides, stale = chunk_store.resolve_overrides(
-            chunk_store.edits_of(_progress_entry(prog_path_out, idx)), chunk_texts,
+            chunk_store.edits_of(_progress_entry(prog_path_out, idx), config.max_len), chunk_texts,
         )
         if stale:
             log(f"  [Ch{idx}] Dropping edit(s) of chunk(s) {stale}: the chapter text changed since they were made.")

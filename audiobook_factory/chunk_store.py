@@ -31,6 +31,7 @@ _CHAPTER_DIR_RE = re.compile(r"^abm_ch(\d+)$", re.ASCII)
 _PREFERRED_EXT: str = ".flac"
 _CHUNK_EXTS: tuple[str, ...] = (".flac", ".wav")
 _EDITS_KEY: str = "chunk_edits"
+_MAX_EDIT_FACTOR: int = 4   # an edit may be at most this many times the chunk limit
 # Edits are a read-modify-write of one progress key; two UI clicks must not lose one.
 _EDITS_LOCK = threading.Lock()
 
@@ -190,8 +191,11 @@ def normalize_redo(raw: Any) -> dict[int, list[int]]:
     return out
 
 
-def edits_of(entry: Any) -> dict[int, dict[str, str]]:
-    """The valid ``chunk_edits`` of a progress entry, keyed by chunk index."""
+def edits_of(entry: Any, max_len: int | None = None) -> dict[int, dict[str, str]]:
+    """The valid ``chunk_edits`` of a progress entry, keyed by chunk index.
+
+    With *max_len*, an edit longer than ``max_len * 4`` characters is ignored (and logged).
+    """
     raw = entry.get(_EDITS_KEY) if isinstance(entry, dict) else None
     edits: dict[int, dict[str, str]] = {}
     if not isinstance(raw, dict):
@@ -202,6 +206,9 @@ def edits_of(entry: Any) -> dict[int, dict[str, str]]:
             and isinstance(value.get("original"), str) and isinstance(value.get("text"), str)
             and value["text"].strip()
         ):
+            if max_len and len(value["text"]) > max_len * _MAX_EDIT_FACTOR:
+                logger.warning("Ignoring chunk edit %s: %d characters is too long.", key, len(value["text"]))
+                continue
             edits[int(key)] = {"original": value["original"], "text": value["text"]}
     return edits
 
@@ -265,10 +272,12 @@ def save_edit(
     text = (text or "").strip()
     if not text:
         raise ValueError("A chunk can't be empty.")
+    if len(text) > max_len * _MAX_EDIT_FACTOR:
+        raise ValueError(f"Too long: a chunk edit may have at most {max_len * _MAX_EDIT_FACTOR} characters.")
     if text != original and len(_expand_chunks([text], max_len, pause)[0]) != 1:
         raise ValueError(f"Too long for one chunk (the limit is {max_len} characters); shorten it.")
     with _EDITS_LOCK:
-        edits = {str(i): e for i, e in edits_of(_entry(prog_path, chapter)).items()}
+        edits = {str(i): e for i, e in edits_of(_entry(prog_path, chapter), max_len).items()}
         if text == original:
             edits.pop(str(index), None)
         else:
@@ -309,7 +318,7 @@ def list_chunks(
         text=str(entry.get("text") or ""), sentences=list(entry.get("sentences") or []),
     )
     planned = (planner or planned_chunk_texts)(config, chapter)
-    overrides, _stale = resolve_overrides(edits_of(entry), planned)
+    overrides, _stale = resolve_overrides(edits_of(entry, config.max_len), planned)
     flags = {int(f["chunk"]): str(f.get("reason", "")) for f in (entry.get("flagged_chunks") or [])
              if isinstance(f, dict) and is_index(f.get("chunk", ""))}
     temp_dir = os.path.join(config.output_dir, CHUNK_DIR_NAME, f"abm_ch{num:03d}")
