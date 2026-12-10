@@ -111,6 +111,10 @@ def _edge_silence(windows: list[float], from_end: bool) -> tuple[float, float]:
     return quiet * _WINDOW_SECONDS, level
 
 
+_SHORT_FILE_SECONDS: float = 10.0
+_SHORT_FILE_TOLERANCE_KBPS: int = 2
+
+
 def _range_check(name: str, seconds: float, level_db: float, limits: tuple[float, float]) -> CheckResult:
     low, high = limits
     digital = level_db < _DIGITAL_SILENCE_DB
@@ -149,10 +153,17 @@ def check_audio(blocks: Iterable[np.ndarray] | np.ndarray, sr: int) -> list[Chec
     ]
 
 
-def check_mp3_params(bitrate_bps: int, sample_rate: int, is_cbr: bool) -> list[CheckResult]:
-    """The MP3 encoding rules, from values read out of the file."""
+def check_mp3_params(
+    bitrate_bps: int, sample_rate: int, is_cbr: bool, duration_s: float = math.inf,
+) -> list[CheckResult]:
+    """The MP3 encoding rules, from values read out of the file.
+
+    The bitrate of a file under ``_SHORT_FILE_SECONDS`` is an estimate (191 for
+    a 192 kbps encode), so it gets ``_SHORT_FILE_TOLERANCE_KBPS`` of slack.
+    """
+    slack = _SHORT_FILE_TOLERANCE_KBPS if duration_s < _SHORT_FILE_SECONDS else 0
     return [
-        CheckResult("MP3 bitrate", is_cbr and bitrate_bps >= _MP3_MIN_KBPS * 1000,
+        CheckResult("MP3 bitrate", is_cbr and bitrate_bps >= (_MP3_MIN_KBPS - slack) * 1000,
                     f"{bitrate_bps // 1000} kbps {'CBR' if is_cbr else 'not CBR'}",
                     f"CBR, at least {_MP3_MIN_KBPS} kbps"),
         CheckResult("MP3 sample rate", sample_rate == _MP3_SAMPLE_RATE,
@@ -165,7 +176,9 @@ def _read_mp3(path: str) -> tuple[list[CheckResult], int]:
     from mutagen.mp3 import MP3, BitrateMode
 
     info = MP3(path).info
-    results = check_mp3_params(int(info.bitrate), int(info.sample_rate), info.bitrate_mode == BitrateMode.CBR)
+    results = check_mp3_params(
+        int(info.bitrate), int(info.sample_rate), info.bitrate_mode == BitrateMode.CBR, float(info.length or 0),
+    )
     return results, int(info.channels)
 
 

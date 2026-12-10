@@ -154,3 +154,10 @@ def test_report_says_which_bitrate_setting_to_change(tmp_path, monkeypatch):
     rc.run_retail_check(cfg, [str(tmp_path / "a.mp3")], lambda m: None)
     report = (tmp_path / "Book - retail check.txt").read_text(encoding="utf-8")
     assert "64 kbps" in report and "--bitrate 192" in report
+
+
+def test_short_mp3_estimate_of_191_kbps_passes_but_a_long_one_does_not():
+    short = rc.check_mp3_params(191_000, 44100, True, duration_s=3.0)
+    long = rc.check_mp3_params(191_000, 44100, True, duration_s=600.0)
+    assert short[0].passed and not long[0].passed
+    assert not rc.check_mp3_params(128_000, 44100, True, duration_s=3.0)[0].passed

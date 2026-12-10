@@ -185,3 +185,10 @@ def test_single_book_archive_restores_into_the_book_folder_in_a_fresh_session(tm
     progress_archive.unpack(archive, str(fresh))
     assert (fresh / "My Book" / "generation_progress.json").is_file()
     assert json.loads(zipfile.ZipFile(archive).read(".abm_archive.json"))["output_root"] == str(out.parent)
+
+
+def test_stop_message_shows_minutes_below_an_hour_and_hours_above():
+    assert session_guard._format_span(60) == "1 min"
+    assert session_guard._format_span(10) == "1 min"
+    assert session_guard._format_span(45 * 60) == "45 min"
+    assert session_guard._format_span(11.25 * _HOUR) == "11.2 h"

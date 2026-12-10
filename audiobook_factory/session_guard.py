@@ -78,6 +78,11 @@ def _float_env(env: Mapping[str, str], name: str) -> float | None:
         return None
 
 
+def _format_span(seconds: float) -> str:
+    """"45 min" below one hour, "11.2 h" from one hour up."""
+    return f"{max(1, round(seconds / 60))} min" if seconds < 3600 else f"{seconds / 3600:.1f} h"
+
+
 class SessionGuard:
     """Cancels a run at the session deadline and saves progress afterwards."""
 
@@ -123,7 +128,7 @@ class SessionGuard:
             self.fired = True
             self._log(
                 f"[SessionGuard] {self.kind} session is near its time limit "
-                f"({self.deadline_s / 3600:.1f} h): stopping after the current chunk."
+                f"({_format_span(self.deadline_s)}): stopping after the current chunk."
             )
             self._cancel.reason = STOP_REASON
             self._cancel.cancel()
