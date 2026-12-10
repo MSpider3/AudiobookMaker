@@ -1,0 +1,191 @@
+"""
+ui_sampler.py
+=============
+The "Sampler" tab: hear a book's start, or one paragraph in several engines,
+before a full run; and auto-tune the sampling settings on chapter 1.
+
+The logic (``plan_sample``, ``run_sample``) is plain Python so it is tested
+without Gradio; ``build_tab`` only wires it to the app's own helpers, which
+are passed in as the ``app`` module (no import cycle). Trials hold the GPU
+(``engine_trial.gpu_exclusive``) and are refused while a book generates.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+import tempfile
+from typing import Any, Callable
+
+from audiobook_factory import auto_tune
+from audiobook_factory.engine_trial import TrialRefused, TrialResult, TrialVariant, gpu_exclusive, try_engines
+
+logger = logging.getLogger(__name__)
+
+__all__ = ["MODE_BOOK", "MODE_ENGINES", "plan_sample", "run_sample", "build_tab"]
+
+MODE_BOOK: str = "Start of the book, current settings"
+MODE_ENGINES: str = "One paragraph, several engines"
+_MAX_PLAYERS: int = 6
+
+
+def _first_paragraph(text: str) -> str:
+    for block in re.split(r"\n\s*\n", text or ""):
+        if block.strip():
+            return " ".join(block.split())
+    return ""
+
+
+def plan_sample(mode: str, text: str, engines: list[str], current: TrialVariant) -> tuple[str, list]:
+    """The text to read and what to read it with.
+
+    Book start: about two minutes of *text* with the current settings.
+    Engines: the first paragraph in each chosen engine (the old list form).
+    """
+    if mode == MODE_ENGINES:
+        chosen = list(dict.fromkeys(engines))[:_MAX_PLAYERS]
+        if not chosen:
+            raise ValueError("Choose at least one engine.")
+        return _first_paragraph(text), chosen
+    return auto_tune.slice_text(text), [current]
+
+
+def run_sample(
+    mode: str, text: str, engines: list[str], current: TrialVariant, voice: str, transcript: str,
+    out_dir: str, language: str = "English", device: str = "cuda:0", *,
+    trial: Callable[..., list[TrialResult]] = try_engines,
+    guard: Callable[[], Any] = gpu_exclusive,
+) -> list[TrialResult]:
+    """Makes the sample(s); raises ``TrialRefused`` while a book generates."""
+    sample, items = plan_sample(mode, text, engines, current)
+    if not sample.strip():
+        raise ValueError("There is no text to read.")
+    with guard():
+        return trial(items, voice, transcript, sample, out_dir, language, device, log=logger.info)
+
+
+def _current_variant(cfg: Any) -> TrialVariant:
+    return TrialVariant(cfg.tts_provider_name, "current", {
+        "temperature": cfg.temperature, "top_p": cfg.top_p, "speed": cfg.speed,
+        "tts_options": dict(cfg.tts_options or {}),
+    })
+
+
+def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
+    """Adds the Sampler tab. Call inside ``with gr.Tabs():``.
+
+    ``app`` is the app module (for ``_build_config``, ``_voice_problem``,
+    ``_active_local_run``, ``is_api_healthy`` and the provider list).
+    """
+    import gradio as gr
+    from audiobook_factory.tts_providers import list_providers
+
+    cfg_inputs = [C[key] for key in cfg_keys]
+
+    def prepare(vals: tuple[Any, ...]) -> tuple[Any, str]:
+        """The config, or a message why a trial cannot run."""
+        try:
+            cfg = app._build_config(app._ui_values(vals))
+        except ValueError as exc:
+            return None, f"⚠️ {exc}"
+        active = app._active_local_run()
+        if active is not None:
+            return None, f"⚠️ '{active.book_title}' is being generated. Try again after it finishes."
+        if app.is_api_healthy():
+            return None, "⚠️ The backend is running and holds the GPU. Stop it, or use Test Voice."
+        return cfg, app._voice_problem(cfg) or ""
+
+    def players(results: list[TrialResult]) -> list[Any]:
+        files = [r.wav_path if r.ok else None for r in results][:_MAX_PLAYERS]
+        files += [None] * (_MAX_PLAYERS - len(files))
+        return [gr.update(value=f, visible=f is not None) for f in files]
+
+    def on_sample(mode, text, engines, *vals):
+        cfg, problem = prepare(vals)
+        if cfg is None or problem:
+            return [problem or "", *players([])]
+        out = tempfile.mkdtemp(prefix="abm_sample_")
+        try:
+            results = run_sample(mode, text, engines or [], _current_variant(cfg), cfg.voice_file,
+                                 cfg.voice_transcript, out, cfg.language)
+        except (TrialRefused, ValueError) as exc:
+            return [f"⚠️ {exc}", *players([])]
+        except Exception as exc:
+            logger.exception("Sampler failed")
+            return [f"❌ Sampler failed: {exc}", *players([])]
+        from audiobook_factory.engine_trial import table
+        return [table(results), *players(results)]
+
+    def on_tune(text, *vals):
+        cfg, problem = prepare(vals)
+        if cfg is None or problem:
+            return [problem or "", None, *players([])]
+        out = tempfile.mkdtemp(prefix="abm_tune_")
+        base = {"temperature": cfg.temperature, "top_p": cfg.top_p, "speed": cfg.speed,
+                "tts_options": dict(cfg.tts_options or {})}
+        try:
+            report = auto_tune.run_auto_tune(
+                text, cfg.tts_provider_name, base, cfg.voice_file, cfg.voice_transcript, out,
+                language=cfg.language, info=app._provider_info(cfg.tts_provider_name),
+                floor=cfg.verify_min_voice_similarity,
+            )
+        except (TrialRefused, ValueError) as exc:
+            return [f"⚠️ {exc}", None, *players([])]
+        except Exception as exc:
+            logger.exception("Auto-tune failed")
+            return [f"❌ Auto-tune failed: {exc}", None, *players([])]
+        shown = [TrialResult(engine=t.label, ok=t.ok, wav_path=t.wav_path) for t in report.takes]
+        message = report.table + (f"\n\n⚠️ {report.warning}" if report.warning else "")
+        best = {"overrides": report.best.overrides, "engine": cfg.tts_provider_name} if report.best else None
+        return [message, best, *players(shown)]
+
+    def on_use(best, options_state):
+        """Applies the chosen take to the sliders (and the engine's options)."""
+        if not best:
+            return gr.update(), gr.update(), gr.update(), options_state, "⚠️ Run Auto-tune first."
+        o = best["overrides"]
+        state = options_state
+        if "tts_options" in o:
+            state = {**(options_state or {}), best["engine"]: dict(o["tts_options"])}
+        return (o.get("temperature", gr.update()), o.get("top_p", gr.update()),
+                o.get("speed", gr.update()), state,
+                "✅ Applied. Engine-specific options show their new value after you reselect the engine.")
+
+    def fill_text(*vals):
+        """First chapters of the book as the sample text."""
+        file_obj, scan, ranges, ocr, cache, choices, selected, language = vals
+        path = app._file_path(file_obj)
+        if not path:
+            return gr.update(), "⚠️ Upload a book on the Book tab first."
+        selection, page_ranges, problem = app._selection_inputs(scan, ranges, choices, selected)
+        if problem:
+            return gr.update(), problem
+        try:
+            chapters, _cache, _reused = app._extract_chapters(path, selection, page_ranges, ocr, cache, language=language)
+        except Exception as exc:
+            return gr.update(), app._extraction_message(exc)
+        body = "\n\n".join(c.text for c in (chapters or [])[:3] if c.text)
+        return auto_tune.slice_text(body), "📖 Text taken from the start of the book."
+
+    with gr.Tab("🎚️ Sampler"):
+        gr.Markdown("Hear the start of the book, or one paragraph in several engines, before a full run. "
+                    "Not available while a book is generating.")
+        text = gr.Textbox(label="Text", lines=6)
+        fill = gr.Button("Fill from the start of the book")
+        mode = gr.Radio([MODE_BOOK, MODE_ENGINES], value=MODE_BOOK, label="Sample")
+        engines = gr.CheckboxGroup(label="Engines (for the several-engines sample)",
+                                   choices=[i.name for i in list_providers()])
+        run = gr.Button("Make sample", variant="primary")
+        tune = gr.Button("Auto-tune on chapter 1 (about 4 settings)")
+        status = gr.Markdown()
+        slots = [gr.Audio(label=f"Take {i + 1}", visible=False) for i in range(_MAX_PLAYERS)]
+        best_state = gr.State(None)
+        use = gr.Button("Use this")
+        use_note = gr.Markdown()
+        book_inputs = [C["book_file"], C["scan_state"], C["page_ranges"], C["epub_ocr"],
+                       C["chapters_cache"], C["all_choices"], C["selected_chapters"], C["language"]]
+        fill.click(fill_text, inputs=book_inputs, outputs=[text, status])
+        run.click(on_sample, inputs=[mode, text, engines, *cfg_inputs], outputs=[status, *slots])
+        tune.click(on_tune, inputs=[text, *cfg_inputs], outputs=[status, best_state, *slots])
+        use.click(on_use, inputs=[best_state, C["tts_options"]],
+                  outputs=[C["temperature"], C["top_p"], C["speed"], C["tts_options"], use_note])

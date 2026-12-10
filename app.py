@@ -4494,6 +4494,8 @@ def build_app() -> gr.Blocks:
                 gr.Markdown(_AUDIOBOOKSHELF_GUIDE)
 
             ui_queue.mount(sys.modules[__name__], C, client_token)   # local only; hidden elsewhere
+            import ui_sampler  # noqa: E402  (the Sampler and Auto-tune tab)
+            ui_sampler.build_tab(sys.modules[__name__], C, _UI_KEYS)
 
         # ══════════════════════════════════════════════════════════════════
         # EVENT WIRING
