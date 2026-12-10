@@ -88,6 +88,7 @@ from audiobook_factory.pipeline import (  # noqa: E402
     AudiobookConfig, CancelToken, run_pipeline, preview_tts, preview_chapters,
 )
 from audiobook_factory.config import QUALITY_PRESETS, coerce_option, validate  # noqa: E402
+from audiobook_factory.book_metadata import read_epub_metadata  # noqa: E402
 from audiobook_factory.estimate import estimate_audio_seconds, format_estimate  # noqa: E402
 from audiobook_factory import SOURCE_URL  # noqa: E402
 from audiobook_factory.utils import (  # noqa: E402
@@ -1113,10 +1114,13 @@ def set_provider_option(value: Any, state: Any, provider: Any, key: str) -> dict
 
 # Order of the settings every config-building handler receives. build_app()
 # maps each key to its component and fails at start-up if one is missing.
+_BOOK_TAG_KEYS: tuple[str, ...] = (
+    "narrator", "series", "series_index", "year", "description", "abs_library_dir",
+)
 _UI_KEYS: tuple[str, ...] = (
     # Book
     "book_title", "author", "language", "cover_image", "output_format", "lufs",
-    "selected_chapters",
+    "selected_chapters", *_BOOK_TAG_KEYS,
     # Voice
     "tts_provider_name", "tts_model_name", "tts_timbre", "tts_instruct",
     "voice_file", "voice_transcript", "voice_preset", "tts_options",
@@ -1214,6 +1218,7 @@ def _build_config(
     cfg = AudiobookConfig(
         book_title=book_title,
         author=str(ui.get("author") or "").strip() or base.author,
+        **{key: str(ui.get(key) or "").strip() for key in _BOOK_TAG_KEYS},
         language=str(ui.get("language") or "").strip() or base.language,
         # The backend rejects a path that does not exist; "no cover" is None.
         cover_image=cover_image if os.path.isfile(cover_image) else None,
@@ -2493,6 +2498,7 @@ _MODEL_SLOTS: tuple[str, ...] = (
 _BOOK_SLOTS: tuple[str, ...] = (
     "chapter_panel", "page_panel", "book_note", "scan_status", "selected_chapters",
     "book_title", "author", "scan_state", "total_pages", "cover_image",
+    "narrator", "series", "series_index", "year", "description",
     "all_choices", "json_selected", "chapters_cache",
 )
 _TITLE_SLOTS: tuple[str, ...] = (
@@ -2720,6 +2726,7 @@ def on_book_upload(file_obj: Any, json_sel: Any) -> tuple[Any, ...]:
         "selected_chapters": gr.update(choices=choices, value=selected),
         "book_title": result.title or gr.update(),
         "author": result.author or gr.update(),
+        **read_epub_metadata(path),
         "scan_state": result,
         "total_pages": f"**Total pages:** {result.page_count}" if pages and result.page_count else "",
         "cover_image": cover_update,
@@ -3918,6 +3925,16 @@ def build_app() -> gr.Blocks:
                         )
                         C["book_title"] = gr.Textbox(label="Book title", interactive=True)
                         C["author"] = gr.Textbox(label="Author", interactive=True)
+                        C["narrator"] = gr.Textbox(label="Narrator", interactive=True)
+                        with gr.Row():
+                            C["series"] = gr.Textbox(label="Series", interactive=True)
+                            C["series_index"] = gr.Textbox(label="Series number", interactive=True)
+                            C["year"] = gr.Textbox(label="Year", interactive=True)
+                        C["description"] = gr.Textbox(label="Description", lines=2, interactive=True)
+                        C["abs_library_dir"] = gr.Textbox(
+                            label="Audiobookshelf library folder (optional)", interactive=True,
+                            info="When set, the finished book is also placed here as Author/Series/Title.",
+                        )
                         C["existing_progress"] = gr.Markdown("")
 
                 with gr.Group(visible=False) as chapter_panel:

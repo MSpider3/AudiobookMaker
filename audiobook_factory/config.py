@@ -129,6 +129,12 @@ class AudiobookConfig:
     language:            str   = "English"
     cover_image:         str | None = None
     book_path:           str   = ""
+    narrator:            str   = ""
+    series:              str   = ""
+    series_index:        str   = ""       # a string so "1.5" works
+    year:                str   = ""
+    description:         str   = ""
+    abs_library_dir:     str   = ""       # Audiobookshelf library folder; empty = no export
 
     # ── Output ────────────────────────────────────────────────────────────────
     output_dir:          str   = "./output"

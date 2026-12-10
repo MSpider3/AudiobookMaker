@@ -58,6 +58,8 @@ def _non_default_ui(tmp_path, **overrides) -> dict:
     ui = {
         "book_title": "My Book", "author": "Ann Author", "language": "German",
         "cover_image": str(cover), "output_format": "m4b", "lufs": -20,
+        "narrator": "Nora Reader", "series": "Saga", "series_index": "1.5", "year": "1999",
+        "description": "A tale.", "abs_library_dir": "/srv/abs",
         "selected_chapters": ["2. Chapter Two  (~10 words)"],
         "tts_provider_name": "qwen", "tts_model_name": _QWEN_BASE,
         "tts_timbre": "Ryan", "tts_instruct": "calm and warm",

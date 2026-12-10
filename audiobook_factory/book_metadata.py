@@ -1,0 +1,185 @@
+"""
+audiobook_factory/book_metadata.py
+==================================
+Book tags beyond title and author: EPUB metadata pre-fill, the extra audio
+tags, and the Audiobookshelf folder export.
+
+Audiobookshelf reads these audio tags (advplyr/audiobookshelf,
+server/utils/prober.js and server/scanner/AudioFileScanner.js):
+composer = narrator, series / series-part, date = year, description.
+Its ``metadata.json`` keys are in server/utils/abmetadataGenerator.js.
+"""
+from __future__ import annotations
+
+import html
+import json
+import logging
+import os
+import re
+import shutil
+import xml.etree.ElementTree as ET
+import zipfile
+from typing import Callable
+
+from audiobook_factory.filename_sanitizer import _sanitize_base_name
+
+logger = logging.getLogger(__name__)
+
+_NS: dict[str, str] = {
+    "dc": "http://purl.org/dc/elements/1.1/",
+    "opf": "http://www.idpf.org/2007/opf",
+    "cnt": "urn:oasis:names:tc:opendocument:xmlns:container",
+}
+_NARRATOR_ROLE: str = "nrt"
+_MP4_FORMATS: frozenset[str] = frozenset({"m4b", "m4a", "mp4", "mov"})
+_MAX_OPF_BYTES: int = 5_000_000
+
+
+def _text(el: ET.Element | None) -> str:
+    return " ".join("".join(el.itertext()).split()) if el is not None else ""
+
+
+def _clean_index(raw: str) -> str:
+    """'2.0' -> '2'; '1.5' stays."""
+    raw = raw.strip()
+    return raw[:-2] if re.fullmatch(r"\d+\.0+", raw) else raw
+
+
+def read_epub_metadata(path: str) -> dict[str, str]:
+    """Reads narrator, series, series_index, year and description from an EPUB.
+
+    Returns only the keys that are present; any problem gives ``{}``.
+    Understands calibre ``<meta name>`` series, EPUB3 ``belongs-to-collection``
+    with ``group-position``, ``dc:date``, ``dc:description`` and the ``nrt``
+    role on ``dc:contributor``/``dc:creator`` (``opf:role`` or a refinement).
+    """
+    try:
+        with zipfile.ZipFile(path) as zf:
+            container = ET.fromstring(zf.read("META-INF/container.xml"))
+            rootfile = container.find(".//cnt:rootfile", _NS)
+            if rootfile is None:
+                return {}
+            info = zf.getinfo(rootfile.get("full-path", ""))
+            if info.file_size > _MAX_OPF_BYTES:
+                return {}
+            root = ET.fromstring(zf.read(info))
+    except (OSError, KeyError, ET.ParseError, zipfile.BadZipFile) as exc:
+        logger.debug("No EPUB metadata in %s: %s", path, exc)
+        return {}
+
+    out: dict[str, str] = {}
+    metas = root.findall(".//opf:meta", _NS)
+    refines: dict[str, dict[str, str]] = {}
+    for m in metas:
+        target = (m.get("refines") or "").lstrip("#")
+        if target and m.get("property"):
+            refines.setdefault(target, {})[m.get("property")] = _text(m)
+
+    for m in metas:
+        name = (m.get("name") or "").lower()
+        if name == "calibre:series" and m.get("content"):
+            out["series"] = m.get("content", "").strip()
+        elif name == "calibre:series_index" and m.get("content"):
+            out["series_index"] = _clean_index(m.get("content", ""))
+        elif m.get("property") == "belongs-to-collection" and "series" not in out:
+            ref = refines.get(m.get("id") or "", {})
+            if ref.get("collection-type", "series") == "series":
+                out["series"] = _text(m)
+                if ref.get("group-position"):
+                    out["series_index"] = _clean_index(ref["group-position"])
+
+    date = _text(root.find(".//dc:date", _NS))
+    if re.match(r"\d{4}", date):
+        out["year"] = date[:4]
+    desc = re.sub(r"<[^>]+>", " ", html.unescape(_text(root.find(".//dc:description", _NS))))
+    if desc.strip():
+        out["description"] = " ".join(html.unescape(desc).split())
+
+    for tag in ("contributor", "creator"):
+        for el in root.findall(f".//dc:{tag}", _NS):
+            role = el.get(f"{{{_NS['opf']}}}role") or refines.get(el.get("id") or "", {}).get("role", "")
+            if role.strip().lower() == _NARRATOR_ROLE and _text(el):
+                out["narrator"] = _text(el)
+                break
+        if "narrator" in out:
+            break
+    return {k: v for k, v in out.items() if v}
+
+
+def extra_tags(config) -> list[tuple[str, str]]:
+    """Audio tags for narrator, series, year and description; empty ones are left out."""
+    pairs = [
+        ("composer", config.narrator),
+        ("series", config.series),
+        ("series-part", config.series_index if config.series else ""),
+        ("date", config.year),
+        ("description", config.description),
+    ]
+    return [(k, " ".join(str(v).split())) for k, v in pairs if str(v or "").strip()]
+
+
+def movflags_args(config, fmt: str) -> list[str]:
+    """ffmpeg's mp4 muxer drops unknown keys such as 'series' unless asked to keep them."""
+    if fmt in _MP4_FORMATS and config.series.strip():
+        return ["-movflags", "use_metadata_tags"]
+    return []
+
+
+def _series_label(config) -> str:
+    name = " ".join(config.series.split())
+    index = config.series_index.strip()
+    return f"{name} #{index}" if name and index else name
+
+
+def _place(src: str, dst: str) -> None:
+    """Hard-links ``src`` to ``dst``, or copies when linking is impossible."""
+    if os.path.lexists(dst):
+        os.remove(dst)
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def export_to_audiobookshelf(config, files: list[str], log: Callable[[str], None] = logger.info) -> str:
+    """Lays the finished book out as <library>/<Author>/<Series>/<Title>/.
+
+    Writes the audio files, the cover and an Audiobookshelf ``metadata.json``.
+    The originals stay where they are. A failure is logged, never raised.
+
+    Returns:
+        The book folder, or "" when the export is off or failed.
+    """
+    library = (config.abs_library_dir or "").strip()
+    if not library:
+        return ""
+    try:
+        parts = [_sanitize_base_name(config.author or "Unknown Author")]
+        if config.series.strip():
+            parts.append(_sanitize_base_name(config.series))
+        parts.append(_sanitize_base_name(config.book_title))
+        book_dir = os.path.join(os.path.abspath(os.path.expanduser(library)), *parts)
+        os.makedirs(book_dir, exist_ok=True)
+        for src in files:
+            _place(src, os.path.join(book_dir, os.path.basename(src)))
+        cover = config.cover_image
+        if cover and os.path.isfile(cover):
+            ext = os.path.splitext(cover)[1].lower() or ".jpg"
+            shutil.copyfile(cover, os.path.join(book_dir, "cover" + ext))
+        meta = {
+            "title": config.book_title,
+            "authors": [config.author] if config.author else [],
+            "narrators": [config.narrator] if config.narrator.strip() else [],
+            "series": [_series_label(config)] if config.series.strip() else [],
+            "publishedYear": config.year.strip(),
+            "description": config.description.strip(),
+            "language": config.language,
+        }
+        meta = {k: v for k, v in meta.items() if v}
+        with open(os.path.join(book_dir, "metadata.json"), "w", encoding="utf-8") as fh:
+            json.dump(meta, fh, ensure_ascii=False, indent=2)
+        log(f"[Pipeline] 📚 Audiobookshelf export: {book_dir}")
+        return book_dir
+    except Exception as exc:  # the book is done; the export must not undo that
+        log(f"[Pipeline] ⚠ Audiobookshelf export failed: {exc}")
+        return ""
