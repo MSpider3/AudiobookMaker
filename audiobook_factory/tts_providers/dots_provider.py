@@ -14,11 +14,24 @@ Two cloning modes, both from ``DotsTtsRuntime.generate``:
 * clip alone (x-vector only) when no transcript is set. The mode used is logged.
 
 The checkpoint ships in bf16; upstream's own default is bf16, which a T4 only
-emulates, so this provider defaults to float32 (``precision`` option).
+emulates, so this provider defaults to float32 (``precision`` option). Upstream
+documents and benchmarks only bf16 (README "Efficiency": H800, ``--optimize``); fp16 is
+accepted by its dtype table but has no stability claim, so it stays opt-in.
+
+Speed: ``DotsTtsRuntime(optimize=False)`` (upstream's default) runs the DiT with no
+KV cache, so every ODE step of every patch recomputes the whole sequence, prompt
+patches included (dit_inference.py, ``EagerDiTRunner``: "No KV cache, no bucketing").
+That is why a clip + transcript prompt (~138 patches) measured ~24x real time on a T4
+against 6-9x without one. ``optimize=True`` switches to the cached, torch.compile'd
+runner (upstream's 0.2x RTF numbers) at the price of a compile warm-up at load, so the
+``optimize`` option is on by default and the provider falls back to eager if it fails.
+The KV-cache attention backend defaults to flex attention on CUDA; below Ampere
+``DOTS_TTS_DELAYED_DIT_BACKEND=sdpa`` (an upstream-supported value) is set instead.
 """
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -41,6 +54,7 @@ _PRECISIONS: tuple[str, ...] = ("float32", "float16", "bfloat16")
 # MeanFlow checkpoints carry their own step count and fused guidance.
 _FIXED_SAMPLING_MODELS: frozenset[str] = frozenset({_MF_ID})
 _LONG_REFERENCE_SECONDS: float = 15.0   # upstream: ~10 s is enough, longer does not help
+_BACKEND_ENV: str = "DOTS_TTS_DELAYED_DIT_BACKEND"
 
 
 class DotsTTSProvider(BaseTTSProvider):
@@ -50,7 +64,8 @@ class DotsTTSProvider(BaseTTSProvider):
         name="dots",
         display_name="dots.tts",
         description="Voice cloning from a clip (with its transcript for best similarity, or without) in about "
-                    "24 languages, 48 kHz. Apache-2.0 (commercial use).",
+                    "24 languages, 48 kHz. Apache-2.0 (commercial use). "
+                    "Slow on a T4 (about 6-24x real time without the optimize option); needs a newer GPU.",
         license="Apache-2.0",
         commercial_use=True,
         homepage="https://github.com/studio-dots-ai/dots.tts",
@@ -71,6 +86,11 @@ class DotsTTSProvider(BaseTTSProvider):
             ProviderOption(
                 "precision", "Precision", kind="choice", default="float32", choices=_PRECISIONS,
                 help="float32 is safe on a T4. bfloat16 is upstream's default but is emulated (slow) before Ampere.",
+            ),
+            ProviderOption(
+                "optimize", "Optimised runtime (KV cache + torch.compile)", kind="bool", default=True,
+                help="Upstream's fast path; without it every step recomputes the whole prompt (6-24x real time "
+                     "on a T4). Adds a compile warm-up of several minutes at load; falls back if it fails.",
             ),
             ProviderOption(
                 "num_steps", "Sampling steps", kind="int", default=10, minimum=4, maximum=32, step=1,
@@ -94,7 +114,8 @@ class DotsTTSProvider(BaseTTSProvider):
             "Own environment on Python 3.12 (built with uv): python -m audiobook_factory.engine_envs install dots. "
             "Needs an NVIDIA GPU with ~12 GB free in float32; weights download on first use. A reference clip of "
             "about 10 s; its exact transcript gives the best clone, without one the voice comes from the speaker "
-            "embedding alone."
+            "embedding alone, and a reference of about 10 s is enough (longer only slows it). Slow on a T4 "
+            "(about 6-24x real time without the optimize option); needs a newer GPU."
         ),
     )
 
@@ -108,6 +129,7 @@ class DotsTTSProvider(BaseTTSProvider):
         self._device = device or getattr(config, "device", "cuda")
         self._runtime: Any = None
         self._loaded_key: tuple[str, str] | None = None
+        self._eager_only = False   # set when the optimised runtime failed once
         self._lock = threading.RLock()
 
     @property
@@ -123,6 +145,19 @@ class DotsTTSProvider(BaseTTSProvider):
         # Upstream refuses half precision on CPU.
         return value if value in _PRECISIONS and self._is_cuda() else "float32"
 
+    def _use_optimize(self) -> bool:
+        return bool(self.option("optimize", True)) and self._is_cuda() and not self._eager_only
+
+    def _select_kv_backend(self) -> None:
+        """flex attention is untested below Ampere (T4); use upstream's sdpa backend there."""
+        try:
+            import torch
+            if torch.cuda.get_device_capability(self._cuda_index())[0] >= 8:
+                return
+        except Exception as exc:
+            logger.debug("Could not read the CUDA capability: %s", exc)
+        os.environ.setdefault(_BACKEND_ENV, "sdpa")
+
     def _ensure_initialised(self) -> None:
         model_id, precision = self.resolve_model_id(), self._precision()
         with self._lock:
@@ -136,8 +171,21 @@ class DotsTTSProvider(BaseTTSProvider):
                     f"dots.tts is not installed ({exc}). Run: python -m audiobook_factory.engine_envs install dots"
                 ) from exc
             self.bind_device()   # upstream uses the current CUDA device
-            logger.info("[dots] Loading %s (%s) on %s...", model_id, precision, self._device)
-            self._runtime = DotsTtsRuntime.from_pretrained(model_id, precision=precision)
+            load: dict[str, Any] = {"precision": precision}
+            if self._use_optimize():
+                self._select_kv_backend()
+                load["optimize"] = True
+            logger.info("[dots] Loading %s (%s%s) on %s...", model_id, precision,
+                        ", optimised" if load.get("optimize") else "", self._device)
+            try:
+                self._runtime = DotsTtsRuntime.from_pretrained(model_id, **load)
+            except Exception as exc:
+                if not load.get("optimize"):
+                    raise
+                logger.warning("[dots] The optimised runtime failed to load (%s); using the plain one.", exc)
+                self._eager_only = True
+                self.cleanup()
+                self._runtime = DotsTtsRuntime.from_pretrained(model_id, precision=precision)
             self._loaded_key = (model_id, precision)
             logger.info("[dots] Ready on %s.", self._device)
 
@@ -152,6 +200,21 @@ class DotsTTSProvider(BaseTTSProvider):
                 torch.cuda.empty_cache()
         except Exception as exc:
             logger.debug("Could not empty the CUDA cache: %s", exc)
+
+    def _ensure_initialised_again(self) -> None:
+        self.cleanup()
+        self._ensure_initialised()
+
+    def _warn_long_reference(self, voice_path: str) -> None:
+        try:
+            import soundfile as sf
+            seconds = sf.info(voice_path).duration
+        except Exception as exc:
+            logger.debug("Could not read the reference length: %s", exc)
+            return
+        if seconds > _LONG_REFERENCE_SECONDS:
+            self._warn_once("long-ref", "[dots] The reference clip is %.0f s; upstream says ~10 s is enough and "
+                            "a longer prompt makes every chunk slower.", seconds)
 
     def _generate_kwargs(self, model_id: str) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
@@ -177,14 +240,22 @@ class DotsTTSProvider(BaseTTSProvider):
         transcript = self.reference_transcript(voice_path)
         mode = "continuation (clip + transcript)" if transcript else "x-vector only (no transcript)"
         self._warn_once("mode:" + mode, "[dots] Cloning mode: %s.", mode)
+        self._warn_long_reference(voice_path)
         kwargs = self._generate_kwargs(self.resolve_model_id())
         with self._lock:
             self._ensure_initialised()   # under the lock: a cleanup() cannot slip in between
             self.bind_device()
             self.seed_everything()
-            result = self._runtime.generate(
-                text=text, prompt_audio_path=voice_path, prompt_text=transcript or None, **kwargs,
-            )
+            request = dict(text=text, prompt_audio_path=voice_path, prompt_text=transcript or None, **kwargs)
+            try:
+                result = self._runtime.generate(**request)
+            except Exception as exc:
+                if not self._use_optimize() or "out of memory" in str(exc).lower():
+                    raise   # OOM drives the pipeline's batch split; do not mask it
+                logger.warning("[dots] The optimised runtime failed (%s); reloading the plain one.", exc)
+                self._eager_only = True
+                self._ensure_initialised_again()
+                result = self._runtime.generate(**request)
         return self.finish(
             result["audio"], int(result.get("sample_rate") or _SAMPLE_RATE),
             out_path=out_path, return_bytes=return_bytes or not out_path,
