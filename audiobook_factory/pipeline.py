@@ -98,6 +98,7 @@ _CANCELLED_ERRORS: tuple[type[BaseException], ...] = (CancelledError, asyncio.Ca
 # ThreadPoolExecutor raises concurrent.futures.CancelledError. Both mean "stop".
 
 _CHUNK_CACHE_KEY_FILE: str = "chunk_cache.key"
+_VOICE_DIR_NAME: str = "voice"
 # Sidecar in each chapter temp dir recording what its cached chunk WAVs were
 # synthesized from, so a resume never splices in audio made from other
 # text, another voice, or different TTS settings.
@@ -592,10 +593,11 @@ def _run_pipeline(
     from audiobook_factory.preflight import run_preflight_checks, PreflightError
 
     recommended_dtype = "float16"
+    rebuild_only = _is_rebuild_only(config)  # re-mastering kept chunks: no clip, no model
     try:
         preflight = run_preflight_checks(
-            voice_ref=config.voice_file if config.voice_file else None,
-            check_voice_ref=bool(config.voice_file),
+            voice_ref=config.voice_file if config.voice_file and not rebuild_only else None,
+            check_voice_ref=bool(config.voice_file) and not rebuild_only,
         )
         recommended_dtype = preflight.recommended_dtype
     except PreflightError as exc:
@@ -625,6 +627,8 @@ def _run_pipeline(
 
     from audiobook_factory.tts_providers import get_tts_provider, provider_info
 
+    if not rebuild_only:
+        config = _stash_voice_clip(config, log)
     engine = provider_info(config.tts_provider_name)
     # Providers that change speed themselves get config.speed; for the rest
     # the finished chapter is time-stretched while it is encoded.
@@ -791,7 +795,7 @@ def _run_pipeline(
     # a leftover preview model from a different engine can otherwise
     # starve the pool warmup of VRAM.
     _cleanup_preview_provider()
-    pool = GPUPoolManager.instance().get_pool(
+    pool = None if rebuild_only else GPUPoolManager.instance().get_pool(
         provider_name=config.tts_provider_name,
         provider_factory=lambda dev: get_tts_provider(
             config.tts_provider_name, config, device=dev, dtype_override=recommended_dtype
@@ -803,7 +807,10 @@ def _run_pipeline(
         # A second book on the same engine with another model/precision must reload.
         load_key=_pool_load_key(config, recommended_dtype),
     )
-    log(f"[Pipeline] Devices : {', '.join(pool.devices)}")
+    if pool is not None:
+        log(f"[Pipeline] Devices : {', '.join(pool.devices)}")
+    else:
+        log("[Pipeline] Rebuild only: the TTS engine is not loaded.")
 
     verifier: Any = None
     subtitle_futures: list[tuple[int, concurrent.futures.Future]] = []
@@ -817,7 +824,7 @@ def _run_pipeline(
             asr_model=getattr(config, "verify_asr_model", "openai/whisper-large-v3-turbo"),
             max_error_rate=getattr(config, "verify_max_wer", 0.3),
             # Preset-only engines don't clone the clip, so comparing with it would flag every chunk.
-            voice_file=(config.voice_file or None) if engine.supports_voice_clone else None,
+            voice_file=(config.voice_file or None) if engine.supports_voice_clone and not rebuild_only else None,
             check_voice=bool(getattr(config, "verify_voice", False)),
             min_voice_similarity=getattr(config, "verify_min_voice_similarity", 0.5),
         )
@@ -1036,7 +1043,8 @@ def _run_pipeline(
         return output_files
 
     finally:
-        pool.end_job()
+        if pool is not None:
+            pool.end_job()
         for p in [prog_path_out, prog_path_tmp]:
             _finalize_progress_file(p, chapters)
         _await_subtitle_futures(subtitle_futures, cancel)
@@ -1753,6 +1761,41 @@ def _chapter_has_text(chapter: ExtractedChapter) -> bool:
     return bool((chapter.text or "").strip())
 
 
+def _is_rebuild_only(config: AudiobookConfig) -> bool:
+    """True when the run only re-masters chapters from kept chunks (every ``redo_chunks`` list is empty): no TTS needed."""
+    redo = chunk_store.normalize_redo(getattr(config, "redo_chunks", None))
+    return bool(redo) and not any(redo.values()) and not (
+        config.force_reprocess or getattr(config, "redo_chapters", None) or getattr(config, "redo_flagged", False)
+    )
+
+
+def _voice_gone(config: AudiobookConfig) -> bool:
+    """A narrator clip is set but its file no longer exists."""
+    return bool(config.voice_file) and not os.path.isfile(config.voice_file)
+
+
+def _stash_voice_clip(config: AudiobookConfig, log: Callable[[str], None]) -> AudiobookConfig:
+    """Copies the narrator clip into ``<book>/voice/`` and points the config at the copy.
+
+    Uploads and queue copies live in temp folders that a reboot wipes, which would
+    make Remake of an older book impossible. The original stays if the copy fails.
+    """
+    source = config.voice_file
+    if not source or not os.path.isfile(source):
+        return config
+    target = os.path.join(config.output_dir, _VOICE_DIR_NAME, os.path.basename(source))
+    if os.path.abspath(source) == os.path.abspath(target):
+        return config
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copyfile(source, target)
+    except OSError as exc:
+        logger.warning("Could not copy the voice clip into the book folder: %s", exc)
+        log(f"[Pipeline] ⚠ Could not keep a copy of the voice clip in the book folder ({exc}); Remake may need the original.")
+        return config
+    return dataclasses.replace(config, voice_file=target)
+
+
 def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str]) -> str:
     """Hashes everything that determines what a chapter's chunk WAVs sound like.
 
@@ -1780,6 +1823,15 @@ def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str]) -> st
         ensure_ascii=False,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _cache_key_stale(
+    config: AudiobookConfig, tts_jobs: list[str], stored_key: str, redo_chunks: list[int] | None, key: str = "",
+) -> bool:
+    """True when the cached chunks no longer match. A rebuild without its clip can't hash the voice, so it trusts them."""
+    if redo_chunks == [] and _voice_gone(config):
+        return False
+    return stored_key != (key or _chunk_cache_fingerprint(config, tts_jobs))
 
 
 def _pool_load_key(config: AudiobookConfig, dtype: str) -> tuple:
@@ -1877,7 +1929,7 @@ def _flagged_redo_problem(
     tts_jobs = [c.text for c in _plan_chapter_chunks(config, chapter)[2]]
     # Chunk files and flag indices are numbered after the chapter pipeline's own split.
     chunk_count = len(_expand_chunks(tts_jobs, config.max_len, float(config.pause))[0])
-    if stored_key != _chunk_cache_fingerprint(config, tts_jobs) or (redo_chunks and max(redo_chunks) >= chunk_count):
+    if _cache_key_stale(config, tts_jobs, stored_key, redo_chunks) or (redo_chunks and max(redo_chunks) >= chunk_count):
         return "its text, voice or TTS settings changed since the chunks were cached"
     wanted = set(redo_chunks)
     missing = [
@@ -2154,9 +2206,6 @@ def _process_chapter(
     """
     from audiobook_factory.chapter_pipeline import _expand_chunks, run_chapter_pipeline
 
-    if pool is None:
-        raise RuntimeError("A TTS provider pool is required to synthesize a chapter.")
-
     temp_dir = _chapter_temp_dir(config, idx)
     os.makedirs(temp_dir, exist_ok=True)
     resume = redo_chunks is not None or (
@@ -2208,7 +2257,7 @@ def _process_chapter(
                 stored_key = kf.read().strip()
         except OSError:
             pass
-        if stored_key != cache_key:
+        if _cache_key_stale(config, tts_jobs, stored_key, redo_chunks, cache_key):
             removed = _clear_chunk_cache()
             if removed and resume:
                 log(

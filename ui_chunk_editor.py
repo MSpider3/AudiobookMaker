@@ -73,7 +73,7 @@ def load_book(hooks: Hooks, book: str) -> tuple[AudiobookConfig, list[dict[str, 
     cfg = AudiobookConfig.from_dict({**(data.get("settings") or {}), "output_dir": book_dir})
     entries = [
         c for c in data.get("chapters", [])
-        if isinstance(c, dict) and str(c.get("num", "")).isdigit() and str(c.get("text") or "").strip()
+        if isinstance(c, dict) and chunk_store.is_index(c.get("num", "")) and str(c.get("text") or "").strip()
     ]
     return cfg, entries
 
@@ -108,12 +108,22 @@ def chunk_detail(hooks: Hooks, book: str, chapter: int, index: int) -> tuple[str
     return info.text, _playable_copy(info.audio), info.flag
 
 
+_PREVIEW_DIR: str = ""
+
+
+def _preview_dir() -> str:
+    """Private (mode 0700) per-process folder for preview copies, created once."""
+    global _PREVIEW_DIR
+    if not _PREVIEW_DIR or not os.path.isdir(_PREVIEW_DIR):
+        _PREVIEW_DIR = tempfile.mkdtemp(prefix="abm_chunk_preview_")
+    return _PREVIEW_DIR
+
+
 def _playable_copy(path: str) -> str:
     """A copy of *path* in the temp folder: Gradio may refuse to serve files under a hidden folder (.temp_chunks)."""
     if not path or not os.path.isfile(path):
         return ""
-    folder = os.path.join(tempfile.gettempdir(), "abm_chunk_preview")
-    os.makedirs(folder, exist_ok=True)
+    folder = _preview_dir()
     target = os.path.join(folder, f"{os.path.basename(os.path.dirname(path))}_{os.path.basename(path)}")
     shutil.copyfile(path, target)
     return target
@@ -155,7 +165,7 @@ def finish_book(hooks: Hooks, book: str) -> str:
     """Deletes the kept chunks. The book, chapter files and progress file stay."""
     book_dir = _book_dir(hooks, book)
     removed = chunk_store.finish_book(book_dir, running=hooks.running(book_dir))
-    return f"Deleted the chunks of {removed} chapter(s). The book itself is untouched; chunks can no longer be edited."
+    return f"Deleted the chunks of {removed} chapter(s). The book itself is untouched; chunks can no longer be edited. Unfinished chapters keep theirs so they can resume."
 
 
 def _safe(fn: Callable[..., str]) -> Callable[..., str]:

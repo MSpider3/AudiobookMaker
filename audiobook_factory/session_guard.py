@@ -165,8 +165,8 @@ class SessionGuard:
         notify("session", "Audiobook session ending", f"Session ending, progress {where}. Resume in a new session.")
         return saved
 
-    def _pack_root(self) -> str:
-        """The book folder, or the output root once a sibling book was packed in this process.
+    def _pack_root(self) -> tuple[str, bool]:
+        """(folder, is_book_dir): the book folder, or the output root once a sibling book was packed in this process.
 
         The archive name is fixed, so a second book would otherwise replace the
         first one's archive. Caller holds ``_SAVE_LOCK``.
@@ -175,7 +175,7 @@ class SessionGuard:
         _PACKED_DIRS.add(own)
         parent = os.path.dirname(own)
         siblings = [d for d in _PACKED_DIRS if d != own and os.path.dirname(d) == parent]
-        return parent if siblings else own
+        return (parent, False) if siblings else (own, True)
 
     def _save(self) -> tuple[str, str]:
         if _SCRIPTS_DIR not in sys.path:
@@ -183,7 +183,8 @@ class SessionGuard:
         import progress_archive
 
         archive = os.path.join(self._archive_dir, progress_archive.ARCHIVE_NAME)
-        progress_archive.pack(self._pack_root(), archive)
+        root, book_dir = self._pack_root()
+        progress_archive.pack(root, archive, book_dir=book_dir)
         if self.kind == "kaggle":
             return archive, f"saved to {archive} (becomes notebook output on Save Version)"
         if os.path.isdir(self._drive_root):

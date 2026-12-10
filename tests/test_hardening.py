@@ -673,3 +673,23 @@ if __name__ == "__main__":
 
 
 
+
+
+class TestFlacChunkValidation(unittest.TestCase):
+    def test_tiny_silent_flac_is_valid_but_empty_or_garbage_is_not(self):
+        import tempfile
+        import numpy as np
+        import soundfile as sf
+        from audiobook_factory.chapter_pipeline import _validate_chunk_file
+        with tempfile.TemporaryDirectory() as tmp:
+            silent = os.path.join(tmp, "silent.flac")
+            sf.write(silent, np.zeros(2400, dtype="float32"), 24000, format="FLAC")
+            self.assertLess(os.path.getsize(silent), 1000)
+            self.assertTrue(_validate_chunk_file(silent))
+            empty = os.path.join(tmp, "empty.flac")
+            sf.write(empty, np.zeros(0, dtype="float32"), 24000, format="FLAC")
+            self.assertFalse(_validate_chunk_file(empty))
+            junk = os.path.join(tmp, "junk.flac")
+            with open(junk, "wb") as fh:
+                fh.write(b"\x00" * 5000)
+            self.assertFalse(_validate_chunk_file(junk))

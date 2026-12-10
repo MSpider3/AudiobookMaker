@@ -30,6 +30,12 @@ def _excluded(name: str) -> bool:
     return name in _EXCLUDED_FILES or any(fnmatch.fnmatch(name.lower(), p) for p in _EXCLUDED_PATTERNS)
 
 
+def _ascii_int(value: object) -> int | None:
+    """``int(value)`` for plain ASCII digits only; None for anything else (e.g. '\u00b2')."""
+    text = str(value)
+    return int(text) if text.isascii() and text.isdecimal() else None
+
+
 def _finished_chunk_dirs(root: str) -> list[str]:
     """Chunk folders (``.temp_chunks/abm_chNNN``) of chapters whose progress status is completed."""
     finished: list[str] = []
@@ -43,18 +49,22 @@ def _finished_chunk_dirs(root: str) -> list[str]:
         except (OSError, ValueError):
             continue  # unreadable progress: keep every chunk
         for entry in chapters:
-            if isinstance(entry, dict) and entry.get("status") == "completed" and str(entry.get("num", "")).isdigit():
-                finished.append(os.path.join(dirpath, ".temp_chunks", f"abm_ch{int(entry['num']):03d}"))
+            num = _ascii_int(entry.get("num")) if isinstance(entry, dict) and entry.get("status") == "completed" else None
+            if num is not None:
+                finished.append(os.path.join(dirpath, ".temp_chunks", f"abm_ch{num:03d}"))
     return finished
 
 
-def pack(output_root: str, archive_path: str, include_chunks: bool = True) -> int:
+def pack(output_root: str, archive_path: str, include_chunks: bool = True, book_dir: bool = False) -> int:
     """Zip ``output_root`` into ``archive_path``; returns the archive size in bytes.
 
     Args:
         include_chunks: False leaves out the chunks of finished chapters (they
             can no longer be edited after a restore); the chunk cache of
             unfinished chapters is always packed so they still resume.
+        book_dir: ``output_root`` is one book folder. Members are stored under
+            its folder name and the manifest records its parent, so a fresh
+            session restores into ``<out>/<Book>`` (not into ``<out>``).
     """
     root = os.path.abspath(output_root)
     if not os.path.isdir(root):
@@ -64,7 +74,9 @@ def pack(output_root: str, archive_path: str, include_chunks: bool = True) -> in
     tmp = archive_abs + ".part"
     skip_dirs = () if include_chunks else tuple(d + os.sep for d in _finished_chunk_dirs(root))
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(MANIFEST_NAME, json.dumps({"output_root": root}))
+        prefix = os.path.basename(root) if book_dir else ""
+        manifest_root = os.path.dirname(root) if book_dir else root
+        zf.writestr(MANIFEST_NAME, json.dumps({"output_root": manifest_root}))
         for dirpath, dirnames, filenames in os.walk(root):
             for fname in filenames:
                 full = os.path.join(dirpath, fname)
@@ -72,7 +84,7 @@ def pack(output_root: str, archive_path: str, include_chunks: bool = True) -> in
                     continue
                 if os.path.islink(full) or full.startswith(skip_dirs):
                     continue
-                zf.write(full, os.path.relpath(full, root))
+                zf.write(full, os.path.join(prefix, os.path.relpath(full, root)))
     os.replace(tmp, archive_abs)
     return os.path.getsize(archive_abs)
 
