@@ -29,6 +29,7 @@ _PROVIDERS: dict[str, tuple[str, str]] = {
     "f5tts":     ("audiobook_factory.tts_providers.f5tts_provider", "F5TTSProvider"),
     "breeze":    ("audiobook_factory.tts_providers.breeze_provider", "BreezeTTSProvider"),
     "ming":      ("audiobook_factory.tts_providers.ming_provider", "MingTTSProvider"),
+    "maya":      ("audiobook_factory.tts_providers.maya_provider", "MayaTTSProvider"),
     "mock":      ("tests.fixtures.mock_provider", "MockTTSProvider"),
 }
 
@@ -43,7 +44,30 @@ _ALIASES: dict[str, str] = {
     "f5-tts": "f5tts", "f5_tts": "f5tts",
     "breeze-tts": "breeze", "breeze-tts-2": "breeze",
     "ming-tts": "ming", "ming-3.0-tts": "ming", "ming3": "ming",
+    "maya2": "maya", "maya-2": "maya", "maya2-native": "maya", "maya-2-native": "maya", "maya3": "maya",
     "dummy": "mock", "test": "mock",
+}
+
+# Measured speed on Kaggle T4 GPUs, for the run-time estimate (estimate.py):
+# engine -> (audio seconds per synthesis second on 2 T4s, gain from the 2nd GPU).
+# Source: README.md "Measured on Kaggle (2 x Tesla T4)" table (long chapters),
+# the Ming line under it (0.44x per T4, 0.61x on two) and the "Every engine"
+# table for Breeze (about 0.9x) and F5 (1.9x, a short chapter). Gain None =
+# not measured, so only the two-GPU figure can be used. Engines absent here
+# have no estimate.
+ENGINE_SPEED_T4: dict[str, tuple[float, float | None]] = {
+    "qwen":      (3.3, 1.6),
+    "higgs":     (3.1, 1.6),
+    "omnivoice": (0.6, 1.95),
+    "indextts":  (0.6, 1.85),
+    "moss":      (0.6, 1.85),
+    "fish":      (0.5, 1.45),
+    "ming":      (0.61, 0.61 / 0.44),
+    "breeze":    (0.9, None),
+    "f5tts":     (1.9, None),
+    # Maya: Kaggle 2026-12, one 3-chapter book: 368 s on two T4s, 444 s on one, for ~615 s of
+    # audio; minus an assumed 120-150 s model load (not logged separately).
+    "maya":      (2.5, 1.3),
 }
 
 # Not offered in the UI or CLI help.

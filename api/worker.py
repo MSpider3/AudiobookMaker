@@ -17,7 +17,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from audiobook_factory.config import QUALITY_PRESETS, apply_preset, validate
 from audiobook_factory.pipeline import AudiobookConfig, CancelToken, run_pipeline
+from audiobook_factory.utils import is_inside as _is_inside
 from audiobook_factory.text_extractor import ExtractedChapter
 
 logger = logging.getLogger(__name__)
@@ -78,11 +80,6 @@ def get_output_base() -> str:
     )
 
 
-def _is_inside(path: str, base: str) -> bool:
-    """True when the resolved *path* is *base* or lies beneath it."""
-    return path == base or path.startswith(base + os.sep)
-
-
 def _require_regular_file(value: Any, field_name: str) -> None:
     """Raises ConfigError unless *value* is empty or names an existing regular file.
 
@@ -113,6 +110,10 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
     * ``voice_file``, ``cover_image``, ``voice_preset`` and every provider
       option of kind ``"file"`` must be empty or an existing regular file.
     * ``tts_options`` must be a flat ``{str: scalar}`` mapping.
+    * ``preset`` (optional) names a ``QUALITY_PRESETS`` entry; it fills only
+      the keys the request did not send.
+    * Everything else passes ``audiobook_factory.config.validate`` (choice
+      fields and numeric ranges), the same check the UI and the CLI apply.
 
     ``tts_model_name`` is deliberately not checked here: each provider only
     loads ids listed in its ``ProviderInfo.models`` and falls back to its
@@ -151,6 +152,15 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
                 "tts_options",
             )
 
+    preset = config_dict.get("preset")
+    if preset is not None:
+        # Like the CLI: fills what the request did not set itself.
+        if not isinstance(preset, str) or preset not in QUALITY_PRESETS:
+            raise ConfigError(
+                "invalid_preset", f"Unknown preset {preset!r}. Supported options: {sorted(QUALITY_PRESETS)}", "preset",
+            )
+        config_dict = apply_preset(preset, dict(config_dict), explicit=set(config_dict))
+
     try:
         cfg = AudiobookConfig.from_dict(config_dict)
     except Exception as exc:
@@ -164,6 +174,10 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
             "tts_provider_name",
         )
     cfg.tts_provider_name = canonical_name(cfg.tts_provider_name)
+    try:
+        validate(cfg)
+    except ValueError as exc:
+        raise ConfigError("invalid_config", str(exc)) from exc
 
     if contain_output_dir:
         base = get_output_base()

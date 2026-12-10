@@ -1,13 +1,15 @@
 """
-audiobook_factory/extractor_engine.py  —  5-Phase Hybrid AI Extraction Engine
-==============================================================================
-Production extraction engine: DocumentIngestor, MLClassifier, TextNormalizer.
-Imported by audiobook_factory/text_extractor.py as the public API backend.
+audiobook_factory/extractor_engine.py  —  EPUB / Docling extraction backend
+==========================================================================
+DocumentIngestor, MLClassifier and TextNormalizer, used by
+audiobook_factory/text_extractor.py (the public API).
 
-  Phase 1: DocumentIngestor  — TOC baseline + drop-cap pre-processing
-  Phase 2: DocumentIngestor  — Docling ingestion with explicit format routing
-  Phase 3: MLClassifier      — XGBoost feature extraction + stub classifier
-  Phase 4: TextNormalizer    — LLM OCR repair stub + broken-line heuristic + noise filtering
+  DocumentIngestor  — TOC baseline, drop-cap pre-processing, Docling or
+                      BeautifulSoup conversion, OCR of image text
+  MLClassifier      — heuristic chapter classifier (keyword, font size, bold,
+                      length); uses an XGBoost model only if
+                      chapter_classifier.json exists, which the repo does not ship
+  TextNormalizer    — broken-line repair and noise filtering for TTS
 """
 
 from __future__ import annotations
@@ -15,17 +17,12 @@ from __future__ import annotations
 import gc
 import html as html_lib
 import inspect
-import json
 import logging
 import os
 import posixpath
 import re
-import shutil
-import statistics
 import sys
 import tempfile
-import time
-import traceback
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,20 +59,9 @@ except ImportError:
     DOCLING_AVAILABLE = False
     logger.info("Docling not installed — using the BeautifulSoup/PyMuPDF extraction paths.")
 
-# ── PyMuPDF (optional, for PDF TOC) ──────────────────────────────────────────
-try:
-    try:
-        import pymupdf as fitz  # PyMuPDF (new name)
-    except ImportError:
-        import fitz  # PyMuPDF (legacy)
-    PYMUPDF_AVAILABLE = True
-except ImportError:
-    PYMUPDF_AVAILABLE = False
-
 # ══════════════════════════════════════════════════════════════════════════════
 # Config
 # ══════════════════════════════════════════════════════════════════════════════
-SUPPORTED_EXT    = {".epub", ".mobi", ".azw", ".azw3", ".pdf", ".docx", ".odt", ".txt"}
 MAX_SENTENCE_LEN = 399   # matches config.py
 
 # Chapter keywords for heuristic scoring
@@ -304,15 +290,16 @@ class EpubSection:
         return self.kind != "chapter"
 
 # ══════════════════════════════════════════════════════════════════════════════
-# PHASE 3  —  MLClassifier
+# PHASE 3  —  MLClassifier (heuristic)
 # ══════════════════════════════════════════════════════════════════════════════
 
 class MLClassifier:
     """
-    Feature-based classifier for EPUB/PDF document items.
-    Currently uses a hand-tuned heuristic stub in place of a real XGBoost model.
-    Swap predict_is_chapter() body with xgb.Booster inference when
-    chapter_classifier.json is available.
+    Heuristic classifier for EPUB/PDF document items.
+
+    Despite the name there is no trained model: the score comes from
+    hand-tuned weights in predict_is_chapter(). An XGBoost model is used
+    instead only when chapter_classifier.json exists in the project root.
     """
 
     XGB_MODEL_PATH = os.path.join(PROJECT_ROOT, "chapter_classifier.json")
@@ -363,15 +350,6 @@ class MLClassifier:
                 "label":            label,
             })
         return features
-
-    def avg_body_font(self, doc_texts: list) -> float:
-        """Median font size of all body text blocks (robust to outlier headings)."""
-        sizes = [
-            getattr(b, "font_size", None)
-            for b in doc_texts
-            if getattr(b, "font_size", None)
-        ]
-        return statistics.median(sizes) if sizes else 12.0
 
     # ── XGBoost inference stub ────────────────────────────────────────────────
 
@@ -995,7 +973,6 @@ class DocumentIngestor:
         # Docling loads layout models when a converter is built, so that only
         # happens the first time a document is actually converted.
         self._docling_converter = None
-        self._pdf_converter = None   # kept for backward compatibility; never used
 
     @property
     def _converter(self):
@@ -1053,27 +1030,6 @@ class DocumentIngestor:
             _add(getattr(item, "title", "") or "", href or "", False)
 
         return chapter_hrefs, skip_hrefs, entries
-
-    def _extract_pdf_toc(self, pdf_path: str) -> tuple[set[int], list[TocEntry]]:
-        """Returns (chapter_pages, entries) from a PDF TOC via PyMuPDF."""
-        chapter_pages: set[int] = set()
-        entries: list[TocEntry] = []
-        if not PYMUPDF_AVAILABLE:
-            return chapter_pages, entries
-        doc = None
-        try:
-            doc = fitz.open(pdf_path)
-            for level, title, page in doc.get_toc():
-                cls = "skip" if _SKIP_TOC_TITLE.match((title or "").strip()) else "chapter"
-                if cls == "chapter":
-                    chapter_pages.add(page)
-                entries.append(TocEntry(title or "", str(page), cls))
-        except Exception as e:
-            print(f"    [PDF TOC] extraction failed: {e}")
-        finally:
-            if doc is not None:
-                doc.close()
-        return chapter_pages, entries
 
     # ── OCR reader lifecycle ──────────────────────────────────────────────────
 
@@ -1355,14 +1311,6 @@ class DocumentIngestor:
                     os.unlink(tmp_path)
                 except Exception:
                     pass
-
-    def _docling_html(self, html_content: str, epub_book=None, epub_item_name: str = "") -> tuple[str, dict, list[str]]:
-        """
-        Run Docling on preprocessed HTML.
-        Returns (raw_markdown, ir_dict, ocr_block_texts).
-        """
-        soup, tokens = self._preprocess_soup(html_content, epub_book, epub_item_name)
-        return self._docling_convert(str(soup), tokens)
 
     @classmethod
     def _soup_to_text(cls, soup: BeautifulSoup, tokens: dict[str, str] | None = None) -> str:
@@ -1904,303 +1852,3 @@ class DocumentIngestor:
             chosen, normalizer, ocr_book=book if enable_ocr else None, language=language,
         )
         return chapters, skipped + unconverted, toc_entries
-
-    # ── Public PDF ingestion ──────────────────────────────────────────────────
-
-    def ingest_pdf(
-        self,
-        pdf_path: str,
-        normalizer: TextNormalizer,
-    ) -> tuple[list[ChapterItem], list[SkippedItem], list[TocEntry]]:
-
-        if not DOCLING_AVAILABLE:
-            print("    [WARNING] Docling not available — cannot extract PDF.")
-            return [], [], []
-
-        print("    Running Docling on PDF (may take several minutes)…")
-        skipped: list[SkippedItem] = []
-
-        _, toc_entries = self._extract_pdf_toc(pdf_path)
-
-        try:
-            result  = self._converter.convert(pdf_path)
-            doc     = result.document
-            raw_md  = self._export_markdown(doc)
-
-            try:
-                ir_dict = doc.export_to_dict()
-            except Exception:
-                ir_dict = {}
-
-            ocr_texts = self._docling_ocr_blocks(doc)
-
-            title   = os.path.splitext(os.path.basename(pdf_path))[0]
-            # Pass is_pdf=True so header/footer noise stripping is enabled
-            demarkdown = getattr(normalizer, "strip_markdown_structure", None)
-            norm    = normalizer.normalize(
-                demarkdown(raw_md) if demarkdown else raw_md, title, ocr_texts, is_pdf=True,
-            )
-            sents   = normalizer.split_sentences(norm)
-
-            chapter = ChapterItem(
-                num=1, title=title,
-                raw_md=raw_md, normalized=norm,
-                sentences=sents, method="docling",
-                ir_json=ir_dict,
-            )
-            return [chapter], skipped, toc_entries
-
-        except Exception as e:
-            print(f"    [ERROR] Docling PDF extraction failed: {e}")
-            traceback.print_exc()
-            return [], [], toc_entries
-
-    # ── Public TXT ingestion ──────────────────────────────────────────────────
-
-    def ingest_txt(
-        self,
-        txt_path: str,
-        normalizer: TextNormalizer,
-    ) -> tuple[list[ChapterItem], list[SkippedItem], list[TocEntry]]:
-        try:
-            from audiobook_factory.text_extractor import read_text_file  # type: ignore
-            raw = read_text_file(txt_path)
-            title = os.path.splitext(os.path.basename(txt_path))[0]
-            norm  = normalizer.normalize(raw, title, [])
-            sents = normalizer.split_sentences(norm)
-            return ([ChapterItem(
-                num=1, title=title, raw_md=raw, normalized=norm,
-                sentences=sents, method="plain_text", ir_json={},
-            )], [], [])
-        except Exception as e:
-            print(f"    [ERROR] TXT read failed: {e}")
-            return [], [], []
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# PHASE 5  —  OutputWriter
-# ══════════════════════════════════════════════════════════════════════════════
-
-class OutputWriter:
-    """Writes all debug output files for a single book."""
-
-    MAX_IR_SIZE = 5 * 1024 * 1024  # 5 MB cap on IR JSON to avoid huge files
-
-    def __init__(self, out_dir: str):
-        self.out_dir = out_dir
-        os.makedirs(out_dir, exist_ok=True)
-
-    @staticmethod
-    def _safe_name(text: str, maxlen: int = 60) -> str:
-        return "".join(c if c.isalnum() or c in " _-" else "_" for c in text)[:maxlen]
-
-    def write_chapter(self, ch: ChapterItem):
-        folder = os.path.join(
-            self.out_dir,
-            f"ch{ch.num:03d} - {self._safe_name(ch.title)}"
-        )
-        os.makedirs(folder, exist_ok=True)
-
-        # 0_docling_ir.json
-        ir_str = json.dumps(ch.ir_json, indent=2, ensure_ascii=False)
-        if len(ir_str) > self.MAX_IR_SIZE:
-            ir_str = json.dumps({"note": "IR too large; truncated", "preview": ir_str[:2000]})
-        with open(os.path.join(folder, "0_docling_ir.json"), "w", encoding="utf-8") as f:
-            f.write(ir_str)
-
-        # 1_docling_raw.md
-        with open(os.path.join(folder, "1_docling_raw.md"), "w", encoding="utf-8") as f:
-            f.write(f"<!-- extraction method: {ch.method} | xgb_score: {ch.xgb_score:.3f} -->\n\n")
-            f.write(ch.raw_md)
-
-        # 2_normalized.md
-        with open(os.path.join(folder, "2_normalized.md"), "w", encoding="utf-8") as f:
-            f.write(f"<!-- Phase 4 normalized — ready for TTS -->\n\n")
-            f.write(ch.normalized)
-
-        # 3_sentences.md
-        with open(os.path.join(folder, "3_sentences.md"), "w", encoding="utf-8") as f:
-            f.write(f"<!-- {len(ch.sentences)} TTS chunks (max_len={MAX_SENTENCE_LEN}) -->\n\n")
-            for i, sent in enumerate(ch.sentences, 1):
-                f.write(f"[{i:04d}] ({len(sent):3d} chars)  {sent}\n")
-
-    def write_skipped(self, skipped: list[SkippedItem]):
-        path = os.path.join(self.out_dir, "_skipped_items.md")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("# Skipped Items\n\n")
-            f.write("Items classified as non-chapter and excluded from the audiobook.\n\n")
-            f.write("| # | Item Name | Title | Classification Reason | XGB Score |\n")
-            f.write("|---|-----------|-------|----------------------|----------|\n")
-            for i, s in enumerate(skipped, 1):
-                f.write(f"| {i} | `{s.name}` | {s.title} | {s.reason} | {s.xgb_score:.3f} |\n")
-
-    def write_toc_map(self, toc_entries: list[TocEntry]):
-        path = os.path.join(self.out_dir, "_toc_map.md")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("# TOC Map — Original vs Classification\n\n")
-            f.write("| TOC Title | Href | Classification |\n")
-            f.write("|-----------|------|----------------|\n")
-            for e in toc_entries:
-                icon = "✅" if e.classification == "chapter" else "❌"
-                f.write(f"| {e.title} | `{e.href}` | {icon} {e.classification} |\n")
-
-    def write_all_chapters(self, chapters: list[ChapterItem]):
-        path = os.path.join(self.out_dir, "_all_chapters.md")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("# Full Book — Normalized Text\n\n")
-            for ch in chapters:
-                f.write(f"\n\n---\n\n## Chapter {ch.num}: {ch.title}\n\n")
-                f.write(ch.normalized)
-        return path
-
-    def write_summary(self, file_info: dict):
-        path = os.path.join(self.out_dir, "summary.json")
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(file_info, f, indent=2, ensure_ascii=False)
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Main
-# ══════════════════════════════════════════════════════════════════════════════
-
-def main():
-    import argparse
-    parser = argparse.ArgumentParser(description="5-Phase Hybrid AI Extraction Engine")
-    parser.add_argument("input_path", nargs="?", default=os.path.join(PROJECT_ROOT, "LOTM"), help="Path to book file or folder containing book files")
-    parser.add_argument("--output", "-o", default=os.path.join(PROJECT_ROOT, "output"), help="Output directory")
-    args = parser.parse_args()
-
-    input_path = os.path.abspath(args.input_path)
-    output_folder = os.path.abspath(args.output)
-    os.makedirs(output_folder, exist_ok=True)
-
-    print("=" * 70)
-    print("  5-PHASE HYBRID EXTRACTION PIPELINE")
-    print("  AudiobookMaker — Debug Text Extraction")
-    print("=" * 70)
-    print(f"  Input : {input_path}")
-    print(f"  Output: {output_folder}")
-    print()
-
-    if os.path.isfile(input_path):
-        input_folder = os.path.dirname(input_path)
-        files = [os.path.basename(input_path)]
-    elif os.path.isdir(input_path):
-        input_folder = input_path
-        files = [
-            f for f in sorted(os.listdir(input_folder))
-            if Path(f).suffix.lower() in SUPPORTED_EXT
-        ]
-    else:
-        print(f"[ERROR] Input path not found: {input_path}")
-        sys.exit(1)
-
-    if not files:
-        print("[ERROR] No supported files (.epub .pdf .txt .docx .odt) found.")
-        sys.exit(1)
-
-    print(f"Files to process ({len(files)}):\n")
-    for f in files:
-        size = os.path.getsize(os.path.join(input_folder, f)) / 1024 / 1024
-        print(f"  • {f}  ({size:.1f} MB)")
-    print()
-
-    # Initialise the pipeline once (expensive models/converters)
-    ingestor   = DocumentIngestor()
-    classifier = MLClassifier()
-    normalizer = TextNormalizer()
-
-    all_summary: dict[str, Any] = {}
-
-    for filename in files:
-        filepath = os.path.join(input_folder, filename)
-        stem     = Path(filename).stem
-        ext      = Path(filename).suffix.lower()
-
-        print("-" * 70)
-        print(f"▶  {filename}")
-        t0 = time.time()
-
-        # Clear previous output for this book
-        safe_stem = OutputWriter._safe_name(stem, 80)
-        out_dir   = os.path.join(output_folder, safe_stem)
-        if os.path.exists(out_dir):
-            shutil.rmtree(out_dir)
-
-        writer = OutputWriter(out_dir)
-
-        try:
-            if ext == ".epub":
-                chapters, skipped, toc_entries = ingestor.ingest_epub(
-                    filepath, classifier, normalizer
-                )
-            elif ext == ".pdf":
-                chapters, skipped, toc_entries = ingestor.ingest_pdf(
-                    filepath, normalizer
-                )
-            elif ext == ".txt":
-                chapters, skipped, toc_entries = ingestor.ingest_txt(
-                    filepath, normalizer
-                )
-            else:
-                print("  [SKIP] Unknown extension.")
-                continue
-        except Exception as e:
-            print(f"  [FATAL] Pipeline crashed: {e}")
-            traceback.print_exc()
-            continue
-
-        elapsed = time.time() - t0
-        print(f"  Extracted {len(chapters)} chapter(s), {len(skipped)} skipped  [{elapsed:.1f}s]")
-
-        # Write outputs
-        for ch in chapters:
-            print(f"    ch{ch.num:03d}: {ch.title[:60]}  ({ch.method})")
-            writer.write_chapter(ch)
-
-        writer.write_skipped(skipped)
-        writer.write_toc_map(toc_entries)
-        all_chapters_path = writer.write_all_chapters(chapters)
-
-        chapter_stats = [
-            {
-                "num":              ch.num,
-                "title":            ch.title,
-                "method":           ch.method,
-                "xgb_score":        round(ch.xgb_score, 3),
-                "raw_chars":        len(ch.raw_md),
-                "normalized_chars": len(ch.normalized),
-                "sentence_count":   len(ch.sentences),
-                "avg_sentence_len": round(
-                    sum(len(s) for s in ch.sentences) / max(1, len(ch.sentences)), 1
-                ),
-                "max_sentence_len": max((len(s) for s in ch.sentences), default=0),
-            }
-            for ch in chapters
-        ]
-        summary = {
-            "file":             filename,
-            "chapters":         len(chapters),
-            "skipped":          len(skipped),
-            "elapsed_seconds":  round(elapsed, 2),
-            "chapter_details":  chapter_stats,
-        }
-        writer.write_summary(summary)
-        all_summary[filename] = summary
-
-        print(f"  ✓ Output → {out_dir}")
-
-    # Master summary
-    master_path = os.path.join(output_folder, "_master_summary.json")
-    with open(master_path, "w", encoding="utf-8") as f:
-        json.dump(all_summary, f, indent=2, ensure_ascii=False)
-
-    print()
-    print("=" * 70)
-    print(f"  DONE.  Master summary: {master_path}")
-    print(f"  Inspect output in:    {output_folder}")
-    print("=" * 70)
-
-
-if __name__ == "__main__":
-    main()

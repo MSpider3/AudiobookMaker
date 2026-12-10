@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import concurrent.futures
+import dataclasses
 import hashlib
 import json
 import logging
@@ -30,7 +31,6 @@ import time
 from pathlib import Path
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed, CancelledError
-from dataclasses import dataclass, field, fields, MISSING
 from typing import Callable, Any, TYPE_CHECKING
 
 import regex  # third-party; unlike `re` it supports a match timeout
@@ -41,11 +41,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_VALID_QUANTIZATION_MODES: frozenset[str] = frozenset({"none", "int8"})
-
-_RETIRED_PROVIDERS: frozenset[str] = frozenset({"vibevoice", "vibe-voice", "vibevoice-1.5b"})
-# Providers that existed in earlier releases; configs naming them still load.
-
 _subtitle_executor: concurrent.futures.ThreadPoolExecutor = (
     concurrent.futures.ThreadPoolExecutor(
         max_workers=2,
@@ -55,25 +50,26 @@ _subtitle_executor: concurrent.futures.ThreadPoolExecutor = (
 atexit.register(_subtitle_executor.shutdown, wait=True)
 
 # ── project root & temp folder ────────────────────────────────────────────────
-# NOTE: _has_rust is checked lazily at call time (not import time).
-# This is important for environments like Kaggle/Colab where the Rust
-# extension may be compiled *after* this module is first imported.
-# Calling _check_rust() on each chapter ensures the freshly-compiled
-# .so is found without needing a kernel restart.
-def _check_rust() -> bool:
-    """Return True if audiobook_rust.master_audio is importable right now."""
-    try:
-        import importlib
-        importlib.invalidate_caches()
-        import audiobook_rust
-        return hasattr(audiobook_rust, "master_audio")
-    except ImportError:
-        return False
-
 _ROOT = Path(__file__).resolve().parent.parent
 _TEMP_DIR = _ROOT / "temp"
 _TEMP_DIR.mkdir(parents=True, exist_ok=True)
 
+# Re-exported: older code and tests import these names from this module.
+from audiobook_factory.config import (  # noqa: F401
+    AudiobookConfig,
+    CancelToken,
+    _CONFIG_SCHEMA_VERSION,
+    _MAX_SPEED,
+    _MIN_SPEED,
+    _RETIRED_PROVIDERS,
+    _VALID_OUTPUT_FORMATS,
+    _VALID_PARALLEL_MODES,
+    _VALID_QUANTIZATION_MODES,
+    _VALID_VERIFY_MODES,
+    validate as _validate_config,
+)
+from audiobook_factory.chunk_planner import _chunk  # noqa: F401
+from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hms as _format_hms  # noqa: F401
 from audiobook_factory.text_extractor import ExtractedChapter
 from audiobook_factory.text_processing import smart_sentence_splitter
 from audiobook_factory.filename_sanitizer import make_safe_filename
@@ -107,24 +103,15 @@ _CHAPTER_MARKER_FORMATS: tuple[str, ...] = ("m4b", "m4a", "mp4", "mov", "mp3", "
 _COVER_FORMATS: tuple[str, ...] = ("m4b", "m4a", "mp4", "mp3", "flac")
 # Containers a cover image can be attached to when combining.
 
-_MIN_SPEED: float = 0.5
-_MAX_SPEED: float = 2.0
 _MAX_PRONUNCIATION_PATTERN_CHARS: int = 200
 # Per pattern per call: generous for normal rules on a chapter, short enough that a ReDoS pattern cannot stall a worker.
 _PRONUNCIATION_REGEX_TIMEOUT_SEC: float = 1.0
 _MAX_TRANSCRIPT_BYTES: int = 64 * 1024
-# Range of FFmpeg's atempo filter in a single stage.
 
 _ETA_REPORT_INTERVAL_SEC: float = 60.0
 _ETA_MIN_SHARE: float = 0.02
 # Below this share of the work the extrapolation is too noisy to print.
 _SUMMARY_MAX_FLAGGED_PER_CHAPTER: int = 5
-
-_VALID_VERIFY_MODES: tuple[str, ...] = ("off", "duration", "asr")
-# chunks: one chapter at a time, every GPU shares its chunks (default).
-# chapters: one chapter per GPU.
-# auto: each chapter gets as many GPUs as it has batches to fill.
-_VALID_PARALLEL_MODES: tuple[str, ...] = ("chunks", "chapters", "auto")
 
 # A transcript this short may be a file path typed where the words belong.
 _MAX_PATH_LIKE_TRANSCRIPT_CHARS: int = 1024
@@ -251,222 +238,6 @@ def _get_chapter_parallelism(
         pool.device_count,
     )
     return 1
-
-
-_CONFIG_SCHEMA_VERSION: int = 7
-# Increment this integer whenever AudiobookConfig fields are added,
-# removed, or renamed. Used to detect stale generation_progress.json
-# files from older versions.
-
-
-@dataclass
-class AudiobookConfig:
-    # ── Config version ────────────────────────────────────────────────────────
-    config_version:      int   = _CONFIG_SCHEMA_VERSION
-
-    # ── Book metadata ─────────────────────────────────────────────────────────
-    book_title:          str   = "Audiobook"
-    author:              str   = "Unknown Author"
-    language:            str   = "English"
-    cover_image:         str | None = None
-    book_path:           str   = ""
-
-    # ── Output ────────────────────────────────────────────────────────────────
-    output_dir:          str   = "./output"
-    output_format:       str   = "mp3"    # mp3 | flac | wav | m4b
-
-    # ── Voice ─────────────────────────────────────────────────────────────────
-    voice_file:          str   = ""       # path to cloning WAV
-    voice_transcript:    str   = ""       # optional text transcript of reference voice for prompt-based cloning
-
-    # ── TTS ───────────────────────────────────────────────────────────────────
-    tts_provider_name:   str   = "qwen"   # "qwen" (Qwen3-TTS)
-    temperature:         float = 0.3
-    top_p:               float = 0.8
-    max_len:             int   = 399      # max chars per TTS chunk
-
-    # ── Pacing ────────────────────────────────────────────────────────────────
-    pause:               float = 0.5     # seconds between sentences
-    para_pause:          float = 1.2     # seconds between paragraphs
-
-    # ── Audio mastering & Encoding ────────────────────────────────────────────
-    lufs:                int   = -18
-    true_peak:           float = -1.5
-    bitrate_kbps:        int   = 64       # Audio encoding bitrate (kbps)
-    channels:            int   = 1        # Audio channels (1 = mono, 2 = stereo)
-
-    # ── Parallelism & Hardware Optimization ───────────────────────────────────
-    parallel_mode:       str   = "auto"   # "chunks" | "chapters" | "auto"
-    gpu_count:           int   = 0       # 0 = auto-detect at runtime
-    vram_headroom_gb:    float = 2.0     # GB reserved VRAM headroom for dynamic batching
-
-    # ── Multi-Model Qwen3 ─────────────────────────────────────────────────────
-    device:              str   = "cuda"
-    tts_model_name:      str   = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
-    tts_instruct:        str   = ""       # Natural-language style / voice-design prompt
-    tts_timbre:          str   = ""       # Built-in preset speaker (providers with preset voices)
-    voice_preset:        str   = ""       # Saved provider voice preset file; replaces voice_file when set
-    # Provider-specific settings, keyed by ProviderOption.key (see tts_providers/).
-    tts_options:         dict  = field(default_factory=dict)
-
-    # ── Modes ─────────────────────────────────────────────────────────────────
-    preview_mode:        bool  = False   # show stats, no TTS
-    export_text:         bool  = False   # write .txt per chapter
-    export_lrc:          bool  = True    # write .lrc timed lyrics
-    export_srt:          bool  = False   # write .srt subtitles
-    export_vtt:          bool  = False   # write .webvtt subtitles
-    single_file_mode:    bool  = False   # combine all into one big file
-
-    # ── Retries & Resilience ──────────────────────────────────────────────────
-    max_chapter_retries: int   = 2       # Max retry attempts per chapter on failure
-    retry_failed_at_end: bool  = True    # Run a final pass for remaining failed chapters at end of pipeline
-
-    # ── Misc ──────────────────────────────────────────────────────────────────
-    force_reprocess:          bool  = False  # When True, forces re-extraction & re-synthesis of all chunks from scratch
-    resume_incomplete_chunks: bool  = True   # When True, resumes mid-chapter from last completed chunk using disk cache
-    regen_missing:            bool  = True   # When True, regenerates missing/failed chapter audio
-    sample_rate:              int   = 24000
-    repetition_penalty:       float = 1.05
-    top_k:                    int   = 50
-    speed:                    float = 1.0
-    nfe_step:                 int   = 32
-    seed:                     int   = -1
-    torch_compile:            bool  = False
-    quantization:             str   = "none"   # "none" | "int8"
-    selected_chapters:        list  = field(default_factory=list) # Selected chapter titles/labels
-    redo_chapters:            list  = field(default_factory=list) # Chapter numbers to regenerate even if completed
-    batch_size:               int   = 0        # TTS chunks per forward pass; 0 = size from free VRAM
-
-    # ── Narration quality ─────────────────────────────────────────────────────
-    pack_sentences:           bool  = True     # Speak a paragraph's sentences together (up to max_len) for natural prosody
-    normalize_speech_text:    bool  = True     # Rewrite numerals, currency, dates, abbreviations into speakable form
-    verify_chunks:            str   = "duration"  # "off" | "duration" | "asr" — check each chunk and re-synthesize failures
-    verify_max_retries:       int   = 2        # Re-synthesis attempts for a chunk that fails verification
-    verify_asr_model:         str   = "openai/whisper-large-v3-turbo"  # Whisper model for verify_chunks="asr"
-    verify_max_wer:           float = 0.3      # Transcript error rate above which a chunk is rejected
-
-    # ── Pronunciation fixes ───────────────────────────────────────────────────
-    # { regex_pattern: replacement }  applied before TTS
-    pronunciation_map:   dict  = field(default_factory=dict)
-
-    @classmethod
-    def from_dict(cls, data: dict) -> "AudiobookConfig":
-        """Constructs AudiobookConfig from a dict, tolerating unknown and
-        missing keys.
-
-        Unknown keys are silently dropped. Missing keys use the field's
-        default value. A version mismatch logs a warning but does not raise.
-
-        Migration notes: every field added since schema version 1 has a
-        default, so older files load unchanged. Version 7 added
-        ``voice_preset``, ``tts_options``, ``redo_chapters``, ``batch_size``,
-        ``pack_sentences``, ``normalize_speech_text`` and the ``verify_*``
-        fields, and retired the ``vibevoice`` provider, which is mapped back
-        to the default engine here.
-
-        Args:
-            data: Dict from generation_progress.json settings section.
-
-        Returns:
-            Populated AudiobookConfig instance.
-        """
-        known_fields = {f.name for f in fields(cls)}
-        filtered = {k: v for k, v in data.items() if k in known_fields}
-
-        if str(filtered.get("tts_provider_name", "")).lower().strip() in _RETIRED_PROVIDERS:
-            logger.warning(
-                "TTS provider '%s' was removed; falling back to the default engine.",
-                filtered["tts_provider_name"],
-            )
-            filtered["tts_provider_name"] = "qwen"
-            filtered.pop("tts_model_name", None)
-        if not isinstance(filtered.get("tts_options", {}), dict):
-            filtered["tts_options"] = {}
-
-        # Version check
-        incoming_version = data.get("config_version", 0)
-        if incoming_version < _CONFIG_SCHEMA_VERSION:
-            logger.warning(
-                "generation_progress.json was created with config schema "
-                "version %d, current version is %d. Some settings may use "
-                "defaults. Re-export config JSON to update.",
-                incoming_version,
-                _CONFIG_SCHEMA_VERSION,
-            )
-
-        return cls(**filtered)
-
-    @classmethod
-    def field_summary(cls) -> str:
-        """Returns a human-readable summary of all config fields and defaults.
-
-        Used in --dry-run output and error messages to show users what
-        settings are available and what their current defaults are.
-
-        Returns:
-            Multi-line string, one field per line: "field_name: default_value"
-        """
-        lines = []
-        for f in fields(cls):
-            if f.name.startswith("_"):
-                continue
-            default = f.default if f.default is not MISSING else (
-                f.default_factory() if f.default_factory is not MISSING
-                else "<required>"
-            )
-            lines.append(f"  {f.name}: {default!r}")
-        return "\n".join(lines)
-
-
-_VALID_OUTPUT_FORMATS: tuple[str, ...] = (
-    "mp3", "wav", "flac", "m4b", "m4a", "aac", "ogg", "webm", "mp4", "mov"
-)
-
-
-def _validate_config(config: AudiobookConfig) -> None:
-    """Validate AudiobookConfig options before running the pipeline.
-
-    Raises:
-        ValueError: If configuration values are invalid.
-    """
-    if config.quantization not in _VALID_QUANTIZATION_MODES:
-        raise ValueError(
-            f"Invalid quantization mode '{config.quantization}'. "
-            f"Supported options: {sorted(_VALID_QUANTIZATION_MODES)}"
-        )
-    if config.output_format not in _VALID_OUTPUT_FORMATS:
-        raise ValueError(
-            f"Invalid output_format '{config.output_format}'. "
-            f"Supported options: {sorted(_VALID_OUTPUT_FORMATS)}"
-        )
-    if str(getattr(config, "verify_chunks", "duration")).lower() not in _VALID_VERIFY_MODES:
-        raise ValueError(
-            f"Invalid verify_chunks '{config.verify_chunks}'. "
-            f"Supported options: {list(_VALID_VERIFY_MODES)}"
-        )
-    if config.parallel_mode not in _VALID_PARALLEL_MODES:
-        raise ValueError(
-            f"Invalid parallel_mode '{config.parallel_mode}'. "
-            f"Supported options: {sorted(_VALID_PARALLEL_MODES)}"
-        )
-
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Cancellation token
-# ══════════════════════════════════════════════════════════════════════════════
-
-class CancelToken:
-    """Shared flag — the UI Cancel button sets this to stop mid-pipeline."""
-    def __init__(self):
-        self._cancelled = threading.Event()
-
-    def cancel(self):
-        self._cancelled.set()
-
-    @property
-    def is_cancelled(self) -> bool:
-        return self._cancelled.is_set()
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -849,7 +620,7 @@ def run_pipeline(
         settings_dict = dict(asdict(config))
         # One-shot instructions describe this run, not the book: saved back
         # they would wipe or redo finished chapters on every later resume.
-        settings_dict.update(force_reprocess=False, redo_chapters=[], preview_mode=False)
+        settings_dict.update(force_reprocess=False, redo_chapters=[], redo_flagged=False, preview_mode=False)
     except Exception as e:
         logger.warning("Error serializing config: %s", e)
 
@@ -881,14 +652,50 @@ def run_pipeline(
         if str(entry.get("num", "")).isdigit()
     }
 
+    # Chapter number → flagged chunk indices to re-synthesize in this run.
+    redo_flagged: dict[int, list[int]] = {}
+    if getattr(config, "redo_flagged", False) and not config.force_reprocess:
+        run_nums = {num for num, _ in tasks} - redo
+        for entry in progress_data["chapters"]:
+            indices = _flagged_chunk_indices(entry)
+            if indices and entry.get("num") in run_nums and entry.get("status") == "completed":
+                redo_flagged[int(entry["num"])] = indices
+        if redo_flagged:
+            log("[Pipeline] 🩹 Redoing flagged chunks: " + ", ".join(
+                f"chapter {num} ({len(indices)})" for num, indices in sorted(redo_flagged.items())
+            ))
+        else:
+            log("[Pipeline] No flagged chunks to redo in the chapters of this run.")
+
     # A finished single-file book has no per-chapter files left (they are
     # removed once combined); without this check a re-run would see every
     # chapter as "completed but missing" and synthesize the whole book again.
+    # Chapter files kept for a later flagged-chunk redo don't count while the
+    # book is newer than all of them; a newer chapter file means a stale book.
     if config.single_file_mode and not config.force_reprocess and not redo:
         combined_path = _combined_book_path(config)
+        newest_chapter = _newest_chapter_file_mtime(config, tasks)
         if os.path.exists(combined_path) and all(
             status_by_num.get(num) == "completed" for num, _ in tasks
-        ) and not _chapter_files_on_disk(config, tasks):
+        ) and (
+            newest_chapter is None
+            or (not redo_flagged and newest_chapter <= os.path.getmtime(combined_path))
+        ):
+            if redo_flagged:
+                log(
+                    "[Pipeline] ⚠ Can't redo flagged chunks: the chapter files of the combined book are "
+                    "gone, so it can't be rebuilt from them. Redo the whole chapter(s) instead: "
+                    + ", ".join(str(num) for num in sorted(redo_flagged))
+                )
+            elif newest_chapter is not None:
+                run_nums = {num for num, _ in tasks}
+                flagged_count = sum(
+                    len(_flagged_chunk_indices(e)) for e in progress_data["chapters"] if e.get("num") in run_nums
+                )
+                log(
+                    f"[Pipeline] Chapter files are kept because {flagged_count} chunk(s) are flagged; "
+                    "--redo-flagged (or 'Redo flagged chunks') retries them."
+                )
             log(f"[Pipeline] ⏩ Already complete: {os.path.basename(combined_path)}")
             progress(total, total)
             return [combined_path]
@@ -947,6 +754,7 @@ def run_pipeline(
                 num: max(1, len(chapter.text or "") or sum(len(s) for s in (chapter.sentences or [])))
                 for num, chapter in tasks
                 if status_by_num.get(num) != "completed" or config.force_reprocess or num in redo
+                or num in redo_flagged
             },
             log,
         )
@@ -966,8 +774,17 @@ def run_pipeline(
 
             ch_status = status_by_num.get(num, "pending")
             forced = config.force_reprocess or num in redo
+            redo_chunks = redo_flagged.get(num) if ch_status == "completed" and not forced else None
+            if redo_chunks:
+                problem = _flagged_redo_problem(config, chapter, num, redo_chunks)
+                if problem:
+                    log(
+                        f"  [Ch{num}] ⚠ Can't redo flagged chunk(s) {redo_chunks}: {problem}. "
+                        f"Redo the whole chapter instead (CLI: --redo {num})."
+                    )
+                    redo_chunks = None
 
-            if ch_status == "completed" and not forced:
+            if ch_status == "completed" and not forced and not redo_chunks:
                 log(f"[Chapter {position}/{total}] ⏩ Already completed. Skipping.")
                 _update_chapter_prog(num, 1.0)
                 # Find the existing file to return its path
@@ -985,6 +802,8 @@ def run_pipeline(
                 log(f"  [Ch{num}] ⚠ Warning: Marked 'completed' but file not found. Re-generating.")
 
             log(f"\n[Chapter {position}/{total}] '{chapter.title}'")
+            if redo_chunks:
+                log(f"  [Ch{num}] 🩹 Re-synthesizing flagged chunk(s) {redo_chunks}; the rest comes from the cache.")
             if forced and ch_status == "completed":
                 for p in [prog_path_out, prog_path_tmp]:
                     update_chapter_status(p, num, "pending", reset_chunks=True)
@@ -1006,6 +825,7 @@ def run_pipeline(
                     verifier=verifier,
                     post_speed=post_speed,
                     discard_cache=forced,
+                    redo_chunks=redo_chunks,
                 )
                 if path:
                     with _lock:
@@ -1106,7 +926,14 @@ def run_pipeline(
                     config, output_files, [titles.get(output_order.get(p, 0), "") for p in output_files]
                 )
                 log(f"[Pipeline] 📦 Combined file created: {os.path.basename(full_path)}")
-                for p in output_files:
+                still_flagged = _chapters_with_flags(prog_path_out, tasks)
+                if still_flagged:
+                    # "Redo flagged chunks" rebuilds the book from these files.
+                    log(
+                        f"[Pipeline] Chapter files kept: chapter(s) {still_flagged} have flagged chunks "
+                        "that can be redone on their own."
+                    )
+                for p in output_files if not still_flagged else []:
                     try:
                         os.remove(p)
                     except OSError as exc:
@@ -1132,11 +959,20 @@ def run_pipeline(
 
 def _chapter_files_on_disk(config: AudiobookConfig, tasks: list[tuple[int, ExtractedChapter]]) -> bool:
     """True when any per-chapter output file of *tasks* still exists (a partial single-file run left it)."""
+    return _newest_chapter_file_mtime(config, tasks) is not None
+
+
+def _newest_chapter_file_mtime(
+    config: AudiobookConfig, tasks: list[tuple[int, ExtractedChapter]],
+) -> float | None:
+    """Modification time of the newest per-chapter output file of *tasks*; None when there is none."""
+    newest: float | None = None
     for num, chapter in tasks:
         name = make_safe_filename(chapter.title, num, config.output_dir, f".{config.output_format}")
-        if os.path.exists(os.path.join(config.output_dir, name)):
-            return True
-    return False
+        path = os.path.join(config.output_dir, name)
+        if os.path.exists(path):
+            newest = max(newest or 0.0, os.path.getmtime(path))
+    return newest
 
 
 def _chapters_missing_output(
@@ -1276,12 +1112,6 @@ class _EtaTracker:
             f"[Pipeline] ⏱ {share * 100:.1f}% of remaining text done — "
             f"elapsed {_format_hms(elapsed)}, about {_format_hms(remaining)} left."
         )
-
-
-def _format_hms(seconds: float) -> str:
-    """Formats a duration as H:MM:SS."""
-    seconds = int(max(0, seconds))
-    return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
 
 
 def _log_run_summary(
@@ -1590,11 +1420,14 @@ def _process_chapter_with_retry(
     verifier: Any = None,
     post_speed: float = 1.0,
     discard_cache: bool = False,
+    redo_chunks: list[int] | None = None,
 ) -> str | None:
     """Wraps _process_chapter with automatic retry logic and backoff.
 
     Retries up to config.max_chapter_retries times. Clears CUDA cache before retrying.
     Updates progress JSON with retry count and error messages on failure.
+    With ``redo_chunks`` only those chunks are re-synthesized, on every
+    attempt; the cache is never discarded, so it never becomes a whole-chapter redo.
     """
     max_attempts = max(1, config.max_chapter_retries + 1)
     last_error: Exception | None = None
@@ -1622,6 +1455,8 @@ def _process_chapter_with_retry(
         # left in the chunk cache; the last retry starts clean in case a
         # cached chunk is the problem.
         fresh = discard_cache if attempt == 1 else attempt == max_attempts
+        if redo_chunks:
+            fresh = False
 
         try:
             path = _process_chapter(
@@ -1633,6 +1468,7 @@ def _process_chapter_with_retry(
                 fresh=fresh,
                 verifier=verifier,
                 post_speed=post_speed,
+                redo_chunks=redo_chunks,
             )
 
             if path and os.path.exists(path) and os.path.getsize(path) >= _MINIMUM_CHAPTER_WAV_BYTES:
@@ -1709,6 +1545,86 @@ def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str]) -> st
         ensure_ascii=False,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _chapter_temp_dir(config: AudiobookConfig, idx: int) -> str:
+    """The chapter's chunk cache directory."""
+    return os.path.join(config.output_dir, ".temp_chunks", f"abm_ch{idx:03d}")
+
+
+def _plan_chapter_chunks(config: AudiobookConfig, chapter: ExtractedChapter) -> tuple[str, list[str] | None, list]:
+    """Speech text of a chapter and its TTS chunk plan.
+
+    Returns:
+        ``(text, sentences, chunks)``: the prepared chapter text, the
+        prepared sentence list (only when the chapter has no text) and the
+        planned chunks.
+    """
+    from audiobook_factory.chunk_planner import plan_chunks
+
+    text = _prepare_speech_text(chapter.text or "", config)
+    sentences = None
+    if not text.strip() and chapter.sentences:
+        sentences = [_prepare_speech_text(s, config) for s in chapter.sentences if s and s.strip()]
+    chunks = plan_chunks(
+        text, sentences, config.max_len,
+        pause=float(config.pause),
+        para_pause=float(getattr(config, "para_pause", config.pause)),
+        pack_sentences=bool(getattr(config, "pack_sentences", True)),
+    )
+    return text, sentences, chunks
+
+
+def _flagged_chunk_indices(entry: Any) -> list[int]:
+    """Chunk indices listed in a progress entry's ``flagged_chunks``."""
+    if not isinstance(entry, dict):
+        return []
+    return sorted({
+        int(item["chunk"]) for item in (entry.get("flagged_chunks") or [])
+        if isinstance(item, dict) and str(item.get("chunk", "")).isdigit()
+    })
+
+
+def _chapters_with_flags(progress_path: str, tasks: list[tuple[int, ExtractedChapter]]) -> list[int]:
+    """Numbers of this run's chapters whose progress entry lists flagged chunks."""
+    try:
+        entries = read_progress_file(progress_path).get("chapters", [])
+    except (FileNotFoundError, ValueError):
+        return []
+    run_nums = {num for num, _ in tasks}
+    return sorted(int(e["num"]) for e in entries if e.get("num") in run_nums and _flagged_chunk_indices(e))
+
+
+def _flagged_redo_problem(
+    config: AudiobookConfig, chapter: ExtractedChapter, idx: int, redo_chunks: list[int],
+) -> str | None:
+    """Why the flagged chunks of a chapter can't be redone alone, or None when they can.
+
+    The chunk texts are not stored: they are planned again from the chapter
+    text, and the cache key proves the cached chunks were made from that same
+    plan, voice and TTS settings. Every chunk that is not redone must be cached.
+    """
+    from audiobook_factory.chapter_pipeline import _expand_chunks, _validate_chunk_file
+
+    temp_dir = _chapter_temp_dir(config, idx)
+    try:
+        with open(os.path.join(temp_dir, _CHUNK_CACHE_KEY_FILE), encoding="utf-8") as kf:
+            stored_key = kf.read().strip()
+    except OSError:
+        return "its chunk cache is gone"
+    tts_jobs = [c.text for c in _plan_chapter_chunks(config, chapter)[2]]
+    # Chunk files and flag indices are numbered after the chapter pipeline's own split.
+    chunk_count = len(_expand_chunks(tts_jobs, config.max_len, float(config.pause))[0])
+    if stored_key != _chunk_cache_fingerprint(config, tts_jobs) or max(redo_chunks) >= chunk_count:
+        return "its text, voice or TTS settings changed since the chunks were cached"
+    wanted = set(redo_chunks)
+    missing = [
+        i for i in range(chunk_count)
+        if i not in wanted and not _validate_chunk_file(os.path.join(temp_dir, f"chunk_ch_{idx}_{i}.wav"))
+    ]
+    if missing:
+        return f"{len(missing)} cached chunk(s) are missing"
+    return None
 
 
 def _prune_chapter_temp_dir(temp_dir: str, idx: int, keep_chunks: bool) -> None:
@@ -1942,6 +1858,7 @@ def _process_chapter(
     fresh: bool = False,
     verifier: Any = None,
     post_speed: float = 1.0,
+    redo_chunks: list[int] | None = None,
 ) -> str | None:
     """Generate audio for one chapter. Returns output file path.
 
@@ -1962,17 +1879,20 @@ def _process_chapter(
         fresh: Discard cached chunks and synthesize the whole chapter.
         verifier: Optional ChunkVerifier.
         post_speed: Time-stretch applied while encoding (1.0 = none).
+        redo_chunks: Re-synthesize only these chunks and take the rest from
+            the chunk cache (see ``_flagged_redo_problem``).
     """
-    from audiobook_factory.chapter_pipeline import run_chapter_pipeline
-    from audiobook_factory.chunk_planner import plan_chunks
+    from audiobook_factory.chapter_pipeline import _expand_chunks, run_chapter_pipeline
 
     if pool is None:
         raise RuntimeError("A TTS provider pool is required to synthesize a chapter.")
 
-    temp_dir = os.path.join(config.output_dir, ".temp_chunks", f"abm_ch{idx:03d}")
+    temp_dir = _chapter_temp_dir(config, idx)
     os.makedirs(temp_dir, exist_ok=True)
     chunk_prefix = f"chunk_ch_{idx}_"
-    resume = getattr(config, "resume_incomplete_chunks", True) and not config.force_reprocess and not fresh
+    resume = bool(redo_chunks) or (
+        getattr(config, "resume_incomplete_chunks", True) and not config.force_reprocess and not fresh
+    )
 
     def _clear_chunk_cache() -> int:
         removed = 0
@@ -1998,11 +1918,7 @@ def _process_chapter(
     chapter_done = False
 
     try:
-        # ── Pronunciation fixes + written-form → spoken-form ──────────────────
-        text = _prepare_speech_text(chapter.text or "", config)
-        sentences = None
-        if not text.strip() and chapter.sentences:
-            sentences = [_prepare_speech_text(s, config) for s in chapter.sentences if s and s.strip()]
+        text, sentences, chunks = _plan_chapter_chunks(config, chapter)
 
         # ── Export text if requested ──────────────────────────────────────────
         if config.export_text:
@@ -2015,13 +1931,6 @@ def _process_chapter(
             except OSError as e:
                 log(f"  [Ch{idx}] Text export failed: {e}")
 
-        # ── Plan the TTS chunks ───────────────────────────────────────────────
-        chunks = plan_chunks(
-            text, sentences, config.max_len,
-            pause=float(config.pause),
-            para_pause=float(getattr(config, "para_pause", config.pause)),
-            pack_sentences=bool(getattr(config, "pack_sentences", True)),
-        )
         if not chunks:
             log(f"  [Ch{idx}] No text to synthesise — skipping.")
             return None
@@ -2050,6 +1959,8 @@ def _process_chapter(
                     kf.write(cache_key)
             except OSError as exc:
                 logger.warning("[Ch%d] Could not write chunk cache key: %s", idx, exc)
+        elif redo_chunks:
+            _cleanup_chunk_files([os.path.join(temp_dir, f"{chunk_prefix}{i}.wav") for i in redo_chunks])
 
         # ── Synthesis ─────────────────────────────────────────────────────────
         voice_bytes = b""
@@ -2063,9 +1974,11 @@ def _process_chapter(
         def _chunks_done(indices: list[int]) -> None:
             update_chapter_chunks(prog_path_out, idx, indices)
 
+        chunk_texts = _expand_chunks(tts_jobs, config.max_len, float(config.pause))[0]
+
         def _chunk_flagged(chunk_index: int, reason: str) -> None:
             with flagged_lock:
-                flagged.append({"chunk": chunk_index, "reason": reason, "text": tts_jobs[chunk_index][:120]})
+                flagged.append({"chunk": chunk_index, "reason": reason, "text": chunk_texts[chunk_index][:120]})
             log(f"  [Ch{idx}] ⚠ Chunk {chunk_index} kept despite failing verification: {reason}")
 
         chapter_wav_path = os.path.join(temp_dir, "chapter_mastered.wav")
@@ -2076,7 +1989,8 @@ def _process_chapter(
             out_wav_path=chapter_wav_path,
             out_dir=temp_dir,
             chapter_index=idx,
-            config=config,
+            # A redo always resumes from the cache, whatever resume_incomplete_chunks says.
+            config=dataclasses.replace(config, resume_incomplete_chunks=True) if redo_chunks else config,
             pool=pool,
             cancel_token=cancel,
             log_callback=log,
@@ -2135,54 +2049,13 @@ def _process_chapter(
             except Exception as exc:
                 logger.warning("[Ch%d] Subtitle future failed: %s", idx, exc)
         # An unfinished chapter keeps its chunk WAVs so the next attempt or
-        # run resumes from them instead of re-synthesizing the whole chapter.
-        keep_chunks = (
-            not chapter_done
-            and not config.force_reprocess
+        # run resumes from them instead of re-synthesizing the whole chapter;
+        # a finished one keeps them while it has flagged chunks to redo.
+        keep_chunks = bool(flagged) if chapter_done else (
+            not config.force_reprocess
             and getattr(config, "resume_incomplete_chunks", True)
         )
         _prune_chapter_temp_dir(temp_dir, idx, keep_chunks)
-
-
-def _cleanup_chunk_files(paths: list[str | None]) -> None:
-    """Removes temporary chunk WAV files. Logs warnings for failures.
-
-    Thread-safe. Safe to call with an empty list or paths that no longer exist.
-    """
-    for path in paths:
-        if not path:
-            continue
-        try:
-            if os.path.exists(path):
-                os.remove(path)
-        except OSError as exc:
-            import logging
-            logging.getLogger(__name__).warning("Failed to remove temp chunk file %s: %s", path, exc)
-
-def _get_wav_duration(path: str) -> float:
-    """Return the duration of a WAV file in seconds."""
-    if not os.path.exists(path):
-        return 0.0
-    with sf.SoundFile(path) as f:
-        return f.frames / f.samplerate
-
-def _chunk(text: str, max_len: int) -> list[str]:
-    """Split a long string at sentence boundaries to stay under max_len.
-
-    ``max_len`` counts Latin characters; the limit is lowered for scripts
-    that take longer to say per character (Chinese, Japanese, Korean).
-    """
-    from audiobook_factory.chunk_planner import char_limit
-
-    limit = char_limit(text, max_len)
-    if len(text) <= limit:
-        return [text]
-    return smart_sentence_splitter(text, limit)
-
-
-class _ImmediateQueue(queue.Queue):
-    """Queue subclass kept for backward compat with old callers."""
-    pass
 
 
 # ── Voice Studio preview provider cache ─────────────────────────────────────

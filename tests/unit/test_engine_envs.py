@@ -134,6 +134,30 @@ class TestOwnEnvironment:
         finally:
             pool.cleanup()
 
+    def test_an_engine_on_another_python_gets_an_isolated_uv_environment(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(engine_envs, "ENVS_DIR", str(tmp_path / "engines"))
+        monkeypatch.setitem(engine_envs.SETUPS, "mock", engine_envs.EngineSetup(
+            requirements="requirements/tts-maya.txt", python="3.12"))
+        commands = []
+
+        def _run(command, log, env=None):
+            commands.append(command)
+            if command[2:4] == ["uv", "venv"]:      # stand in for the new interpreter
+                python = engine_envs._venv_python(command[-1])
+                os.makedirs(os.path.dirname(python))
+                os.symlink(sys.executable, python)
+
+        monkeypatch.setattr(engine_envs, "_run", _run)
+        manifest = engine_envs.install("mock", log=lambda line: None)
+        python = manifest["python"]
+        venv = os.path.join(str(tmp_path / "engines"), "mock", "venv")
+        assert [sys.executable, "-m", "uv", "venv", "--python", "3.12", venv] in commands
+        assert [sys.executable, "-m", "uv", "pip", "install", "--python", python,
+                "--index-strategy", "unsafe-best-match", "-r", "requirements/tts-maya.txt"] in commands
+        # Nothing falls back to the main environment: its packages are for another Python.
+        assert not any(name.endswith(".pth") for _, _, files in os.walk(venv) for name in files)
+        assert engine_envs.is_installed("mock") and engine_envs.env_python("mock") == python
+
     def test_factory_uses_the_worker_only_for_engines_in_their_own_environment(self, monkeypatch, tmp_path):
         monkeypatch.setattr(engine_envs, "ENVS_DIR", str(tmp_path / "engines"))
         config = AudiobookConfig()
@@ -205,6 +229,41 @@ class TestWorkerSeesOnlyItsGpu:
         RemoteProvider("mock", sys.executable, {}, AudiobookConfig(), device=device)._start()
         assert seen["env"]["CUDA_VISIBLE_DEVICES"] == expected
         assert seen["args"][4] == "cuda:0"     # the worker's only GPU
+
+
+class TestWorkerThreads:
+
+    @staticmethod
+    def _env(monkeypatch, device, env_vars=None):
+        import audiobook_factory.tts_providers.remote_provider as remote_mod
+
+        seen = {}
+
+        class _Popen:
+            def __init__(self, args, env=None, **kwargs):
+                seen["env"] = env
+
+            def poll(self):
+                return None
+
+        monkeypatch.setattr(remote_mod.subprocess, "Popen", _Popen)
+        RemoteProvider("mock", sys.executable, env_vars or {}, AudiobookConfig(), device=device)._start()
+        return seen["env"]
+
+    def test_gpu_worker_gets_one_cpu_thread(self, monkeypatch):
+        monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+        monkeypatch.delenv("MKL_NUM_THREADS", raising=False)
+        env = self._env(monkeypatch, "cuda:0")
+        assert env["OMP_NUM_THREADS"] == "1" and env["MKL_NUM_THREADS"] == "1"
+
+    def test_a_value_the_user_set_is_kept(self, monkeypatch):
+        monkeypatch.setenv("OMP_NUM_THREADS", "3")
+        assert self._env(monkeypatch, "cuda:0")["OMP_NUM_THREADS"] == "3"
+        assert self._env(monkeypatch, "cuda:0", {"OMP_NUM_THREADS": "2"})["OMP_NUM_THREADS"] == "2"
+
+    def test_cpu_worker_keeps_all_threads(self, monkeypatch):
+        monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+        assert "OMP_NUM_THREADS" not in self._env(monkeypatch, "cpu")
 
 
 class TestF5ReferenceTranscript:

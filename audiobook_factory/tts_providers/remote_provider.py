@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _ROOT: str = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_THREAD_VARS: tuple[str, ...] = ("OMP_NUM_THREADS", "MKL_NUM_THREADS")
 WORKER_ENV_FLAG: str = "ABM_ENGINE_WORKER"
 
 
@@ -74,6 +75,9 @@ class RemoteProvider(BaseTTSProvider):
             visible = [d for d in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if d.strip()]
             env["CUDA_VISIBLE_DEVICES"] = visible[index] if index < len(visible) else str(index)
             worker_device = "cuda:0"
+            # Two GPU workers on Kaggle's 4 vCPUs oversubscribe; one thread each measured ~5% faster (T4 x2).
+            for var in _THREAD_VARS:
+                env.setdefault(var, "1")
         logger.info("[remote] Starting %s worker on %s (%s).", self._engine, self._device, self._python)
         self._process = subprocess.Popen(
             [self._python, "-m", "audiobook_factory.engine_worker", self._engine, worker_device, self._dtype],

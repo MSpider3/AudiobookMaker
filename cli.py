@@ -34,6 +34,9 @@ Usage examples
     python cli.py generation_progress.json --chapters 1-12
     python cli.py generation_progress.json --redo 3,7-9
 
+# Re-synthesize only the chunks that failed verification (--dry-run lists them):
+    python cli.py generation_progress.json --redo-flagged
+
 # Regenerate everything, ignoring saved progress:
     python cli.py generation_progress.json --force-reprocess
 
@@ -78,10 +81,16 @@ _ROOT = os.path.dirname(os.path.abspath(__file__))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from audiobook_factory.pipeline import AudiobookConfig
+from audiobook_factory.config import (
+    _FALSE_WORDS, _TRUE_WORDS, QUALITY_PRESETS, AudiobookConfig, apply_preset, coerce_option, validate,
+)
+from audiobook_factory.estimate import (
+    CHARS_PER_SECOND, estimate_audio_seconds as _estimate_audio_seconds, format_estimate,
+)
+from audiobook_factory.pipeline import _chapter_has_text
 from audiobook_factory.progress_io import read_progress_file
 from audiobook_factory.text_extractor import ExtractedChapter
-from audiobook_factory.utils import decode_done_message, encode_done_message
+from audiobook_factory.utils import decode_done_message, encode_done_message, format_hms as _format_hms
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -107,23 +116,17 @@ _API_MAX_POLL_FAILURES: int = 30
 # How long to keep following a task after asking the server to cancel it.
 _API_CANCEL_WAIT_SEC: float = 30.0
 
-# Narration speed used for the --dry-run estimate: about 150 words per minute
-# of English is 15 characters per second; CJK text is read character by character.
-_DRY_RUN_CHARS_PER_SECOND: float = 15.0
-_DRY_RUN_CJK_SECONDS_PER_CHAR: float = 0.22
 _DRY_RUN_VALUE_WIDTH: int = 110
 # Non-interactive output (notebooks, logs) gets a progress line per this many percent.
 _PROGRESS_STEP_PERCENT: float = 5.0
 _SUMMARY_MAX_FLAGGED: int = 5
-
-_TRUE_WORDS: frozenset[str] = frozenset({"1", "true", "yes", "on", "y"})
-_FALSE_WORDS: frozenset[str] = frozenset({"0", "false", "no", "off", "n", ""})
+_DRY_RUN_FLAGGED_TEXT_CHARS: int = 60
 
 # Settings that are a one-off instruction, not a property of the book. They
 # are honoured from the command line only: a JSON that carries them (the
 # pipeline writes the last run's settings back) would otherwise wipe or redo
 # finished chapters on every resume.
-_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters")
+_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged")
 
 # argparse destination → AudiobookConfig field, for flags that simply replace a value.
 _VALUE_FLAGS: tuple[tuple[str, str], ...] = (
@@ -155,6 +158,7 @@ _SWITCH_FLAGS: tuple[tuple[str, str, bool], ...] = (
     ("no_pack_sentences", "pack_sentences", False),
     ("no_normalize_text", "normalize_speech_text", False),
     ("single_file", "single_file_mode", True),
+    ("redo_flagged", "redo_flagged", True),
 )
 
 # ── Settings allowlists for progress JSON (BUG-R4-C1-A4-H1) ─────────────────
@@ -248,12 +252,6 @@ def _display_progress(
     else:
         if chunk_num == total_chunks:
             print(f"[DONE] {line}")
-
-
-def _format_hms(seconds: float) -> str:
-    """Formats a duration as H:MM:SS."""
-    seconds = int(max(0, seconds))
-    return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -516,7 +514,7 @@ def _parse_number_list(text: str) -> list[int]:
 
 def _output_format_choices() -> list[str]:
     """Output formats the pipeline accepts."""
-    from audiobook_factory.pipeline import _VALID_OUTPUT_FORMATS
+    from audiobook_factory.config import _VALID_OUTPUT_FORMATS
     return list(_VALID_OUTPUT_FORMATS)
 
 
@@ -674,6 +672,10 @@ def _build_parser() -> argparse.ArgumentParser:
                      help="Check every chunk and re-synthesize failures: by duration/silence "
                           "(free) or by transcribing it with Whisper (asr).")
 
+    nar.add_argument("--preset", choices=list(QUALITY_PRESETS), default=None,
+                     help="Quality preset; your own flags win over it. "
+                          + "; ".join(f"{n}: {d['description']}" for n, d in QUALITY_PRESETS.items()))
+
     run = p.add_argument_group("run control")
     run.add_argument(
         "--redo",
@@ -681,6 +683,13 @@ def _build_parser() -> argparse.ArgumentParser:
         type=_parse_number_list,
         default=None,
         help="Regenerate these chapter numbers even if they are complete, e.g. 3 or 3,7-9.",
+    )
+    run.add_argument(
+        "--redo-flagged",
+        action="store_true",
+        default=False,
+        help="Re-synthesize only the chunks that failed verification (see --dry-run) and rebuild "
+             "their chapters from the cached chunks.",
     )
     run.add_argument(
         "--force-reprocess",
@@ -912,37 +921,10 @@ def _print_providers() -> None:
 
 def _coerce_option(option: Any, raw: str) -> Any:
     """Converts a ``--tts-option`` value to the type the provider declared."""
-    kind = option.kind
-    text = raw.strip()
     try:
-        if kind == "float":
-            return float(text)
-        if kind == "int":
-            return int(text)
-    except ValueError:
-        raise _CliError(f"--tts-option {option.key}: {raw!r} is not a valid {kind}.") from None
-    if kind == "bool":
-        low = text.lower()
-        if low in _TRUE_WORDS:
-            return True
-        if low in _FALSE_WORDS:
-            return False
-        raise _CliError(f"--tts-option {option.key}: {raw!r} is not a boolean (use true or false).")
-    if kind == "choice":
-        choices = [str(c) for c in option.choices]
-        if choices and text not in choices:
-            raise _CliError(
-                f"--tts-option {option.key}: {raw!r} is not one of {', '.join(choices)}."
-            )
-        return text
-    if kind == "file":
-        if not text:
-            return ""
-        path = os.path.abspath(os.path.expanduser(text))
-        if not os.path.isfile(path):
-            raise _CliError(f"--tts-option {option.key}: file not found: {path}")
-        return path
-    return raw
+        return coerce_option(option, raw, strict=True)
+    except ValueError as exc:
+        raise _CliError(f"--tts-option {option.key}: {exc}") from None
 
 
 def _parse_tts_options(provider: str, pairs: list[str]) -> dict[str, Any]:
@@ -1142,6 +1124,12 @@ def _finish_settings(
     settings["tts_provider_name"] = _canonical_provider(settings.get("tts_provider_name", "qwen"))
     # Same engine defaults as the UI; keys the user set stay as they are.
     from audiobook_factory.tts_providers.registry import apply_recommended_settings
+    if getattr(args, "preset", None):
+        # Over values saved in the JSON, under flags typed now. Before the engine
+        # defaults (the two touch different fields).
+        flagged = {f for d, f in _VALUE_FLAGS if getattr(args, d, None) is not None}
+        flagged |= {f for d, f, _ in _SWITCH_FLAGS if getattr(args, d, False)}
+        apply_preset(args.preset, settings, flagged)
     apply_recommended_settings(settings["tts_provider_name"], settings, explicit)
 
     pairs = getattr(args, "tts_option", None)
@@ -1222,7 +1210,7 @@ def _load_book_settings(args: Any) -> tuple[dict, dict, list[dict], str]:
         "cover_image_b64": "",
         "_json_dir": "",
     }
-    from audiobook_factory.pipeline import _CONFIG_SCHEMA_VERSION
+    from audiobook_factory.config import _CONFIG_SCHEMA_VERSION
     settings: dict = {"book_path": book, "config_version": _CONFIG_SCHEMA_VERSION}
     if author:
         settings["author"] = author
@@ -1393,7 +1381,7 @@ def _build_audiobook_config(meta: dict, settings: dict, write_cover: bool = True
     what depends on this machine is resolved on top: the title, the book /
     voice / cover paths and the output directory.
     """
-    from audiobook_factory.pipeline import _CONFIG_SCHEMA_VERSION
+    from audiobook_factory.config import _CONFIG_SCHEMA_VERSION
 
     cfg = AudiobookConfig.from_dict(_coerce_settings(settings))
     # from_dict has applied the migrations; what is written back is current.
@@ -1569,13 +1557,6 @@ def _load_chapters(
     return chapters
 
 
-def _chapter_has_text(chapter: ExtractedChapter) -> bool:
-    """True if the chapter contains anything to synthesize."""
-    if any((s or "").strip() for s in (chapter.sentences or [])):
-        return True
-    return bool((chapter.text or "").strip())
-
-
 def _chapter_chars(chapter: ExtractedChapter) -> int:
     """Number of characters the chapter's narration has."""
     text = chapter.text or ""
@@ -1628,7 +1609,7 @@ def _all_outputs_present(
     that regenerate, or that produce one combined file, are left to the
     pipeline to decide.
     """
-    if cfg.force_reprocess or cfg.redo_chapters or cfg.single_file_mode or not numbered:
+    if cfg.force_reprocess or cfg.redo_chapters or cfg.redo_flagged or cfg.single_file_mode or not numbered:
         return False
     from audiobook_factory.filename_sanitizer import make_safe_filename
 
@@ -1647,17 +1628,6 @@ def _all_outputs_present(
 # ══════════════════════════════════════════════════════════════════════════════
 # --dry-run
 # ══════════════════════════════════════════════════════════════════════════════
-
-def _estimate_audio_seconds(text: str, speed: float = 1.0) -> float:
-    """Rough spoken length of *text* in seconds."""
-    cjk = sum(
-        1 for ch in text
-        if "぀" <= ch <= "ヿ" or "㐀" <= ch <= "鿿" or "가" <= ch <= "힣"
-    )
-    other = len(text) - cjk
-    seconds = cjk * _DRY_RUN_CJK_SECONDS_PER_CHAR + other / _DRY_RUN_CHARS_PER_SECOND
-    return seconds / speed if speed and speed > 0 else seconds
-
 
 def _config_summary(cfg: AudiobookConfig) -> str:
     """One ``name: value`` line per config field, like ``AudiobookConfig.field_summary()``
@@ -1731,6 +1701,13 @@ def _print_dry_run(
             status = "empty"
         if status not in _COMPLETED_STATUSES and status != "empty":
             todo_seconds += seconds
+        elif cfg.redo_flagged and status != "empty" and (saved.get(num) or {}).get("flagged_chunks"):
+            # shortcut: flagged text is stored cut at 120 characters, so a long chunk is underestimated.
+            status = "redo chunks"
+            todo_seconds += sum(
+                _estimate_audio_seconds(str(item.get("text", "")), cfg.speed)
+                for item in saved[num]["flagged_chunks"] if isinstance(item, dict)
+            )
         total_chars += chars
         total_words += words
         total_seconds += seconds
@@ -1741,9 +1718,39 @@ def _print_dry_run(
     print()
     print(f"  {_h('Estimated audio:')} {_format_hms(total_seconds)} for these chapters, "
           f"{_format_hms(todo_seconds)} still to generate")
-    print(f"  (about {_DRY_RUN_CHARS_PER_SECOND:g} characters per second of speech at speed "
+    print(f"  (about {CHARS_PER_SECOND:g} characters per second of speech at speed "
           f"{cfg.speed:g}; pauses not included — an estimate, not a measurement)")
+    gpus = [d for d in devices if d != "cpu"]
+    used = min(cfg.gpu_count, len(gpus)) if cfg.gpu_count else len(gpus)
+    print(f"  {_h('Estimated run time:')} {format_estimate(todo_seconds, cfg.tts_provider_name, used)}")
+    print("  (Kaggle T4 speeds on long chapters; model load time and short-chapter overhead not included)")
+    _print_flagged_chunks(numbered, saved, cfg.redo_flagged)
     print(_h(rule))
+
+
+def _print_flagged_chunks(
+    numbered: list[tuple[int, ExtractedChapter]],
+    saved: dict[int, dict],
+    redo_flagged: bool,
+) -> None:
+    """Lists the chunks kept after failing verification: chapter, chunk, reason, text start."""
+    flagged = [
+        (num, item)
+        for num, _ in numbered
+        for item in ((saved.get(num) or {}).get("flagged_chunks") or [])
+        if isinstance(item, dict)
+    ]
+    if not flagged:
+        return
+    print()
+    print(_h(f"  Flagged chunks ({len(flagged)}) — kept after failing verification"))
+    for num, item in flagged:
+        text = " ".join(str(item.get("text", "")).split())[:_DRY_RUN_FLAGGED_TEXT_CHARS]
+        print(f"  {num:>4}  chunk {item.get('chunk', '?')!s:>4}  {item.get('reason', '')}  “{text}”")
+    print(_info(
+        "  --redo-flagged re-synthesizes these chunks." if redo_flagged
+        else "  Add --redo-flagged to re-synthesize only these chunks."
+    ))
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2136,8 +2143,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         cfg = _build_audiobook_config(meta, settings, write_cover=embed_only or not dry_run)
         # The pipeline's own checks (output format, verify mode, …): fail
         # here with the message instead of as a traceback from the run.
-        from audiobook_factory.pipeline import _validate_config
-        _validate_config(cfg)
+        validate(cfg)
     except ValueError as exc:
         raise _CliError(str(exc)) from exc
 

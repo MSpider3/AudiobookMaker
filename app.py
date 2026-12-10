@@ -87,8 +87,12 @@ from audiobook_factory.voice_preprocessor import (  # noqa: E402
 from audiobook_factory.pipeline import (  # noqa: E402
     AudiobookConfig, CancelToken, run_pipeline, preview_tts, preview_chapters,
 )
+from audiobook_factory.config import QUALITY_PRESETS, coerce_option, validate  # noqa: E402
+from audiobook_factory.estimate import estimate_audio_seconds, format_estimate  # noqa: E402
 from audiobook_factory import SOURCE_URL  # noqa: E402
-from audiobook_factory.utils import decode_done_message  # noqa: E402
+from audiobook_factory.utils import (  # noqa: E402
+    decode_done_message, format_hms as _format_hms, is_inside as _is_inside,
+)
 from audiobook_factory.progress_io import (  # noqa: E402
     read_progress_file, write_progress_file,
 )
@@ -350,13 +354,6 @@ def _file_path(obj: Any) -> str:
     return str(getattr(obj, "name", "") or getattr(obj, "path", "") or "")
 
 
-def _is_inside(path: str, base: str) -> bool:
-    """True when the resolved *path* is *base* or lies beneath it."""
-    path = os.path.realpath(path)
-    base = os.path.realpath(base)
-    return path == base or path.startswith(base + os.sep)
-
-
 def _bytes_to_gradio_audio(wav_bytes: bytes) -> tuple[int, Any]:
     """Convert raw WAV bytes to (sample_rate, numpy_array) for gr.Audio."""
     audio, sr = sf.read(io.BytesIO(wav_bytes), dtype="float32")
@@ -383,17 +380,6 @@ def _make_zip(files: list[str]) -> str:
             used.add(name)
             zf.write(f, name)
     return zip_path
-
-
-def _format_hms(seconds: float | None) -> str:
-    """Formats a duration as H:MM:SS (``—`` when unknown)."""
-    if seconds is None:
-        return "—"
-    try:
-        seconds = int(max(0.0, float(seconds)))
-    except (TypeError, ValueError):
-        return "—"
-    return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
 
 
 def _num(value: Any, default: Any, cast: Callable[[Any], Any] = float) -> Any:
@@ -1076,25 +1062,9 @@ def _option_spec(option: Any) -> tuple[str, dict[str, Any]]:
 
 def _coerce_option(option: Any, value: Any) -> Any:
     """Casts an option value to its declared kind (None when unusable)."""
-    if value is None:
-        return None
-    kind = option.kind
-    try:
-        if kind == "bool":
-            if isinstance(value, str):
-                return value.strip().lower() in ("1", "true", "yes", "on")
-            return bool(value)
-        if kind == "int":
-            return int(float(value))
-        if kind == "float":
-            return float(value)
-        if kind == "file":
-            return _file_path(value)
-        if kind == "choice":
-            return str(value) if not option.choices or str(value) in option.choices else None
-        return str(value)
-    except (TypeError, ValueError):
-        return None
+    if option.kind == "file" and value is not None:
+        value = _file_path(value)   # a Gradio upload object becomes its path
+    return coerce_option(option, value, strict=False)
 
 
 def _clean_tts_options(provider: Any, values: Any) -> dict[str, Any]:
@@ -1172,6 +1142,7 @@ _CONFIG_FIELDS_NOT_IN_UI: frozenset[str] = frozenset({
     "book_path",             # the uploaded file, passed in by the handler
     "output_dir",            # derived from the book title
     "redo_chapters",         # set by "Redo selected chapters"
+    "redo_flagged",          # set by "Redo flagged chunks"
     "device",                # the GPU pool picks devices
     "preview_mode",          # "Preview Chapters" has its own handler
     "retry_failed_at_end",   # always on
@@ -1192,6 +1163,7 @@ def _build_config(
     book_path: str = "",
     output_dir: str | None = None,
     redo_chapters: list[int] | None = None,
+    redo_flagged: bool = False,
 ) -> AudiobookConfig:
     """Builds the ``AudiobookConfig`` for the current UI values.
 
@@ -1209,6 +1181,8 @@ def _build_config(
         Output folder; defaults to ``audiobook_output/<book title>``.
     redo_chapters : list[int] | None
         Chapter numbers to regenerate even if completed.
+    redo_flagged : bool
+        Re-synthesize only the chunks that failed verification.
     """
     base = AudiobookConfig()
 
@@ -1237,7 +1211,7 @@ def _build_config(
     book_title = str(ui.get("book_title") or "").strip() or base.book_title
     verify = _one_of(ui.get("verify_chunks"), _VERIFY_CHOICES, base.verify_chunks)
 
-    return AudiobookConfig(
+    cfg = AudiobookConfig(
         book_title=book_title,
         author=str(ui.get("author") or "").strip() or base.author,
         language=str(ui.get("language") or "").strip() or base.language,
@@ -1285,6 +1259,7 @@ def _build_config(
         quantization=_one_of(ui.get("quantization"), _QUANTIZATIONS, base.quantization),
         selected_chapters=list(ui.get("selected_chapters") or []),
         redo_chapters=[int(n) for n in (redo_chapters or [])],
+        redo_flagged=bool(redo_flagged),
         batch_size=max(0, _num(ui.get("batch_size"), base.batch_size, int)),
         pack_sentences=bool(get("pack_sentences")),
         normalize_speech_text=bool(get("normalize_speech_text")),
@@ -1294,6 +1269,8 @@ def _build_config(
         verify_max_wer=_num(ui.get("verify_max_wer"), base.verify_max_wer),
         pronunciation_map=_merge_pronunciation(ui.get("pronunciation_file"), ui.get("pronunciation_table")),
     )
+    validate(cfg)   # the same checks as the CLI and the API; the controls keep values in range
+    return cfg
 
 
 def _voice_problem(cfg: AudiobookConfig) -> str | None:
@@ -2221,6 +2198,7 @@ def _flagged_markdown(entries: list[dict[str, Any]]) -> str:
     return (
         f"**{len(lines)} chunk(s) kept after failing verification — worth a listen:**\n\n"
         + "\n".join(lines)
+        + "\n\n**🩹 Redo flagged chunks** re-synthesizes only these and rebuilds their chapters."
     )
 
 
@@ -2609,6 +2587,24 @@ def on_provider_change(provider: Any, language: Any) -> tuple[Any, ...]:
     return _slots(_PROVIDER_SLOTS, _provider_updates(provider, language=language))
 
 
+_PRESET_CUSTOM: str = "custom"
+# Every control a preset may set, in the order on_preset_change returns them.
+_PRESET_SLOTS: tuple[str, ...] = ("verify_chunks", "verify_max_retries", "max_chapter_retries")
+
+
+def preset_updates(name: Any) -> dict[str, Any]:
+    """Control values a quality preset sets, keyed by control name; empty for
+    "custom" or an unknown name, so the controls stay as they are."""
+    preset = QUALITY_PRESETS.get(str(name))
+    return dict(preset["settings"]) if preset else {}
+
+
+def on_preset_change(name: Any) -> tuple[Any, ...]:
+    """The user picked a preset: move the controls it covers (still editable)."""
+    values = preset_updates(name)
+    return tuple(gr.update(value=values[k]) if k in values else gr.update() for k in _PRESET_SLOTS)
+
+
 def on_model_change(provider: Any, model: Any) -> tuple[Any, ...]:
     """Shows the voice controls the chosen checkpoint uses."""
     info = _provider_info(provider)
@@ -2833,11 +2829,29 @@ def _selection_inputs(
     return (_selection_from_labels(selected) if has_checklist else None), None, None
 
 
+def _estimate_note(chapters: list[ExtractedChapter], provider: Any, gpu_count: Any, speed: Any) -> str:
+    """`` Estimated run time: …`` for the preview line; empty without an engine."""
+    if not provider:
+        return ""
+    try:
+        from audiobook_factory.gpu_pool import GPUDetector
+        found = [d for d in GPUDetector.detect_devices() if d != "cpu"]
+        wanted = int(gpu_count or 0)
+        used = min(wanted, len(found)) if wanted else len(found)
+        audio = sum(estimate_audio_seconds(c.text or "", float(speed or 1.0)) for c in chapters)
+        return f" Estimated run time: {format_estimate(audio, str(provider), used)} (rough; Kaggle T4 speeds)."
+    except Exception as exc:
+        logger.debug("No run-time estimate: %s", exc)
+        return ""
+
+
 def on_preview(
     file_obj: Any, scan_res: Any, page_ranges_str: Any, epub_ocr: Any,
     chapters_cache: Any, all_choices: Any, selected: Any, language: Any,
+    provider: Any = None, gpu_count: Any = 0, speed: Any = 1.0,
 ) -> tuple[Any, Any, Any]:
-    """Lists the selected chapters with their size, without generating audio."""
+    """Lists the selected chapters with their size, without generating audio,
+    and a rough run-time estimate for the chosen engine and GPU count."""
     path = _file_path(file_obj)
     if not path:
         return "⚠️ Please upload a book file first.", gr.update(visible=False), gr.update()
@@ -2857,7 +2871,7 @@ def on_preview(
     data = [[num, r["title"], r["chars"], r["words"], r["sentences"]] for num, r in zip(nums, rows)]
     total_words = sum(r["words"] for r in rows)
     return (
-        f"🔍 {len(rows)} chapter(s), {total_words:,} words.",
+        f"🔍 {len(rows)} chapter(s), {total_words:,} words.{_estimate_note(chapters, provider, gpu_count, speed)}",
         gr.update(value=data, visible=True),
         cache if cache is not None else gr.update(),
     )
@@ -2912,7 +2926,10 @@ def on_use_book_paragraph(
 
 def on_test_voice(text: Any, *cfg_vals: Any) -> tuple[Any, str]:
     """Speaks the test sentence with exactly the settings Generate would use."""
-    cfg = _build_config(_ui_values(cfg_vals))
+    try:
+        cfg = _build_config(_ui_values(cfg_vals))
+    except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
+        return None, f"⚠️ {exc}"
     problem = _voice_problem(cfg)
     if problem:
         return None, problem
@@ -2927,7 +2944,10 @@ def on_test_voice(text: Any, *cfg_vals: Any) -> tuple[Any, str]:
 
 def on_audition(text: Any, *cfg_vals: Any) -> tuple[Any, str]:
     """Applies the current pronunciation fixes to *text* and plays the result."""
-    cfg = _build_config(_ui_values(cfg_vals))
+    try:
+        cfg = _build_config(_ui_values(cfg_vals))
+    except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
+        return None, f"⚠️ {exc}"
     text = str(text or "").strip()
     if not text:
         return None, "⚠️ Type a word or sentence to audition."
@@ -2944,7 +2964,10 @@ def on_audition(text: Any, *cfg_vals: Any) -> tuple[Any, str]:
 
 
 def _design_voice(force: bool, cfg_vals: tuple[Any, ...]) -> tuple[Any, str, Any]:
-    cfg = _build_config(_ui_values(cfg_vals))
+    try:
+        cfg = _build_config(_ui_values(cfg_vals))
+    except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
+        return None, f"⚠️ {exc}", None
     voice = _voice_ui(cfg.tts_provider_name, cfg.tts_model_name)
     if not voice.show_design:
         return None, "⚠️ This engine or model cannot design a voice from a description.", None
@@ -3003,7 +3026,10 @@ def _save_preset(cfg: AudiobookConfig, voice_ref: Any, transcript: str | None) -
 
 def on_save_preset(*cfg_vals: Any) -> tuple[Any, str]:
     """Builds a voice preset from the current reference clip and transcript."""
-    cfg = _build_config(_ui_values(cfg_vals))
+    try:
+        cfg = _build_config(_ui_values(cfg_vals))
+    except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
+        return gr.update(), f"⚠️ {exc}"
     voice = _voice_ui(cfg.tts_provider_name, cfg.tts_model_name)
     if not cfg.voice_file and not voice.show_design:
         return gr.update(), "⚠️ Upload a reference clip first."
@@ -3015,7 +3041,10 @@ def on_save_preset(*cfg_vals: Any) -> tuple[Any, str]:
 
 def on_save_designed_preset(design: Any, *cfg_vals: Any) -> tuple[Any, str]:
     """Saves the voice that was just designed as a preset."""
-    cfg = _build_config(_ui_values(cfg_vals))
+    try:
+        cfg = _build_config(_ui_values(cfg_vals))
+    except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
+        return gr.update(), f"⚠️ {exc}"
     wav_path = (design or {}).get("wav") if isinstance(design, dict) else None
     if not wav_path or not os.path.isfile(wav_path):
         return gr.update(), "⚠️ Design a voice sample first."
@@ -3202,7 +3231,7 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
 
 # ── Export Config JSON ────────────────────────────────────────────────────────
 
-_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "preview_mode")
+_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged", "preview_mode")
 _RESUME_FIELDS: tuple[str, ...] = (
     "status", "completed_chunks", "retry_count", "last_error", "duration", "flagged_chunks",
 )
@@ -3489,6 +3518,8 @@ def _generate(
     file_obj: Any, scan_res: Any, page_ranges_str: Any, epub_ocr: Any,
     progress_file_obj: Any, chapters_cache: Any, all_choices: Any, client_token: Any,
     cfg_vals: tuple[Any, ...],
+    *,
+    redo_flagged: bool = False,
 ) -> Iterator[tuple[Any, ...]]:
     """Validates the request, starts (or re-joins) the run and streams it."""
     ui = _ui_values(cfg_vals)
@@ -3523,7 +3554,14 @@ def _generate(
         yield _gen_out(run_status=problem)
         return
 
-    cfg = _build_config(ui, book_path=book_path, output_dir=book_out, redo_chapters=redo_nums if is_redo else None)
+    try:
+        cfg = _build_config(
+            ui, book_path=book_path, output_dir=book_out,
+            redo_chapters=redo_nums if is_redo else None, redo_flagged=redo_flagged,
+        )
+    except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
+        yield _gen_out(run_status=f"⚠️ {exc}")
+        return
     problem = _voice_problem(cfg)
     if problem:
         yield _gen_out(run_status=problem)
@@ -3613,7 +3651,8 @@ def _generate(
     run = _start_run(cfg, session_id, load_chapters)
     first["run_status"] = (
         f"🔁 Redoing chapter(s) {', '.join(str(n) for n in redo_nums or [])} of **{cfg.book_title}**…"
-        if is_redo else f"🎧 Generating **{cfg.book_title}**…"
+        if is_redo else f"🩹 Redoing the flagged chunks of **{cfg.book_title}**…"
+        if redo_flagged else f"🎧 Generating **{cfg.book_title}**…"
     )
     first["result_md"] = ""
     first["result_table"] = gr.update(visible=False)
@@ -3644,6 +3683,19 @@ def on_redo(
     yield from _generate(
         request, list(redo_nums or []), file_obj, scan_res, page_ranges_str, epub_ocr,
         progress_file_obj, chapters_cache, all_choices, client_token, cfg_vals,
+    )
+
+
+def on_redo_flagged(
+    request: gr.Request,
+    file_obj: Any, scan_res: Any, page_ranges_str: Any, epub_ocr: Any,
+    progress_file_obj: Any, chapters_cache: Any, all_choices: Any, client_token: Any,
+    *cfg_vals: Any,
+) -> Iterator[tuple[Any, ...]]:
+    """Re-synthesizes only the chunks that failed verification, then rebuilds their chapters."""
+    yield from _generate(
+        request, None, file_obj, scan_res, page_ranges_str, epub_ocr,
+        progress_file_obj, chapters_cache, all_choices, client_token, cfg_vals, redo_flagged=True,
     )
 
 
@@ -4111,6 +4163,14 @@ def build_app() -> gr.Blocks:
             # TAB 4 — ADVANCED                                                #
             # ═══════════════════════════════════════════════════════════════ #
             with gr.Tab("⚙️ Advanced"):
+                gr.Markdown("### Quality preset")
+                C["quality_preset"] = gr.Dropdown(
+                    label="Preset",
+                    choices=[(f"{n}: {p['description']}", n) for n, p in QUALITY_PRESETS.items()] + [("Custom", _PRESET_CUSTOM)],
+                    value=_PRESET_CUSTOM,
+                    info="Fills the chunk check and retry controls below; you can still change them.",
+                )
+
                 gr.Markdown("### Narration")
                 with gr.Row():
                     C["pack_sentences"] = gr.Checkbox(
@@ -4267,6 +4327,7 @@ def build_app() -> gr.Blocks:
                         info="Only the chapters picked here are generated again.", scale=3,
                     )
                     redo_btn = gr.Button("🔁 Redo selected chapters", variant="secondary", scale=1)
+                    redo_flagged_btn = gr.Button("🩹 Redo flagged chunks", variant="secondary", scale=1)
 
                 with gr.Accordion("📋 Export Config JSON", open=False) as export_cfg_accordion:
                     gr.HTML(
@@ -4404,9 +4465,16 @@ def build_app() -> gr.Blocks:
         )
 
         # ── Generate ──────────────────────────────────────────────────────────
+        C["quality_preset"].input(
+            on_preset_change, inputs=[C["quality_preset"]], outputs=[C[k] for k in _PRESET_SLOTS],
+            show_progress="hidden",
+        )
         preview_btn.click(
             on_preview,
-            inputs=[*book_inputs, C["chapters_cache"], C["all_choices"], C["selected_chapters"], C["language"]],
+            inputs=[
+                *book_inputs, C["chapters_cache"], C["all_choices"], C["selected_chapters"], C["language"],
+                C["tts_provider_name"], C["gpu_count"], C["speed"],
+            ],
             outputs=[C["run_status"], preview_table, C["chapters_cache"]],
             api_name="preview",
         )
@@ -4419,6 +4487,10 @@ def build_app() -> gr.Blocks:
         redo_btn.click(
             on_redo, inputs=[C["redo_select"], *gen_inputs], outputs=gen_outputs,
             api_name="redo", show_progress="hidden", concurrency_limit=None,
+        )
+        redo_flagged_btn.click(
+            on_redo_flagged, inputs=gen_inputs, outputs=gen_outputs,
+            api_name="redo_flagged", show_progress="hidden", concurrency_limit=None,
         )
         cancel_btn.click(
             on_cancel, inputs=[C["run_key"], C["book_title"], client_token], outputs=[C["run_status"]],

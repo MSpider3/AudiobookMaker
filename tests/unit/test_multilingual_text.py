@@ -201,7 +201,7 @@ class TestTranscriptComparison:
 
     def test_english_tokens_are_as_before(self):
         assert _normalize_for_compare("Dr. O'Neil's café—it's 5 o'clock!") == [
-            "dr", "o", "neil", "s", "café", "it", "s", "5", "o", "clock",
+            "dr", "o", "neil", "s", "café", "it", "s", "five", "o", "clock",   # digits read as words
         ]
         assert _normalize_for_compare("snake_case, under_score") == ["snake", "case", "under", "score"]
         assert error_rate("The tide went out at dawn.", "the tide went out at dawn") == 0.0

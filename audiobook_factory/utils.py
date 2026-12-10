@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import json
 import re
@@ -38,15 +40,51 @@ def normalize_chapter_title_for_matching(title: str):
     return ch_num, core_text or cleaned
 
 
-def format_lrc_timestamp(seconds):
+def format_hms(seconds: float | None) -> str:
+    """Formats a duration as H:MM:SS (``—`` when unknown)."""
+    if seconds is None:
+        return "—"
+    try:
+        seconds = int(max(0.0, float(seconds)))
+    except (TypeError, ValueError):
+        return "—"
+    return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
+
+
+def is_inside(path: str, base: str) -> bool:
+    """True when the resolved *path* is *base* or lies beneath it."""
+    path = os.path.realpath(path)
+    base = os.path.realpath(base)
+    return path == base or path.startswith(base + os.sep)
+
+
+# The Rust extension is looked up at call time, not import time: on
+# Kaggle/Colab it may be compiled after this module was first imported, and
+# checking on each chapter finds the fresh .so without a kernel restart.
+def _check_rust() -> bool:
+    """Return True if audiobook_rust.master_audio is importable right now."""
+    try:
+        import importlib
+        importlib.invalidate_caches()
+        import audiobook_rust
+        return hasattr(audiobook_rust, "master_audio")
+    except ImportError:
+        return False
+
+
+def _cleanup_chunk_files(paths: list[str | None]) -> None:
+    """Removes temporary chunk WAV files. Logs warnings for failures.
+
+    Thread-safe. Safe to call with an empty list or paths that no longer exist.
     """
-    Converts a time in seconds to LRC timestamp format [mm:ss.xx].
-    Used for synchronizing lyrics with audio.
-    """
-    minutes = int(seconds // 60)
-    sec = int(seconds % 60)
-    hundredths = int((seconds - (minutes * 60) - sec) * 100)
-    return f"[{minutes:02d}:{sec:02d}.{hundredths:02d}]"
+    for path in paths:
+        if not path:
+            continue
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError as exc:
+            logger.warning("Failed to remove temp chunk file %s: %s", path, exc)
 
 
 _DONE_PREFIX = "__DONE__::"

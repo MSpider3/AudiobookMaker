@@ -40,18 +40,6 @@ _ROOT = os.path.dirname(_HERE)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-# ── Import the production classes from the debug script ──────────────────────
-# We import lazily so the app starts even if some optional deps are missing.
-def _load_pipeline():
-    from audiobook_factory.extractor_engine import (  # type: ignore
-        DocumentIngestor,
-        MLClassifier,
-        TextNormalizer,
-        ChapterItem,
-    )
-    return DocumentIngestor, MLClassifier, TextNormalizer, ChapterItem
-
-
 # ══════════════════════════════════════════════════════════════════════════════
 # Public data structures
 # ══════════════════════════════════════════════════════════════════════════════

@@ -189,6 +189,13 @@ class TestExitCodes:
         assert "Invalid output_format 'xyz'" in captured.out
         assert "Traceback" not in captured.out + captured.err
 
+    def test_out_of_range_setting_is_1_without_traceback(self, tmp_path, capsys, no_pipeline):
+        path, _out = _job(tmp_path, max_len=0)
+        assert cli.main([path, "--local"]) == 1
+        captured = capsys.readouterr()
+        assert "Invalid max_len 0" in captured.out
+        assert "Traceback" not in captured.out + captured.err
+
     def test_voice_file_from_another_machine_is_1(self, tmp_path, capsys, no_pipeline):
         path, _out = _job(tmp_path)
         data = json.load(open(path, encoding="utf-8"))
