@@ -800,7 +800,7 @@ def _chapters_from_sections(
 # scan() — fast, no OCR, just chapter discovery for the UI
 # ══════════════════════════════════════════════════════════════════════════════
 
-def scan(path: str, *, include_matter: bool = False) -> ScanResult:
+def scan(path: str, *, include_matter: bool = False, pdf_cleanup: bool = False) -> ScanResult:
     """Fast pre-scan: lists the chapters ``extract()`` would return.
 
     Never runs OCR or Docling — this must be snappy for the UI.
@@ -813,6 +813,9 @@ def scan(path: str, *, include_matter: bool = False) -> ScanResult:
         Also list front/back matter (copyright, dedication, "also by", …) in
         reading order, each with ``probably_matter=True``. The UI should show
         those entries unticked.
+    pdf_cleanup : bool
+        PDF: detect chapters on cleaned text; pass the value given to
+        ``extract`` so both find the same chapters.
 
     Returns
     -------
@@ -826,9 +829,9 @@ def scan(path: str, *, include_matter: bool = False) -> ScanResult:
     if ftype == "epub":
         return _scan_epub(path, ftype, include_matter=include_matter)
     elif ftype == "mobi":
-        return _scan_mobi(path, include_matter=include_matter)
+        return _scan_mobi(path, include_matter=include_matter, pdf_cleanup=pdf_cleanup)
     elif ftype == "pdf":
-        return _scan_pdf(path, include_matter=include_matter)
+        return _scan_pdf(path, include_matter=include_matter, pdf_cleanup=pdf_cleanup)
     elif ftype == "docx":
         return _scan_docx(path, include_matter=include_matter)
     elif ftype == "odt":
@@ -871,7 +874,7 @@ def _scan_txt(path: str, *, include_matter: bool = False) -> ScanResult:
     )
 
 
-def _scan_pdf(path: str, *, include_matter: bool = False) -> ScanResult:
+def _scan_pdf(path: str, *, include_matter: bool = False, pdf_cleanup: bool = False) -> ScanResult:
     result = ScanResult(file_type="pdf", has_toc=False, supports_page_ranges=True)
     doc = None
     try:
@@ -884,6 +887,9 @@ def _scan_pdf(path: str, *, include_matter: bool = False) -> ScanResult:
         if _pdf_is_textless(blocks, min(doc.page_count, _PDF_MAX_PAGES)):
             result.warning = _SCANNED_PDF_MESSAGE
             return result
+        if pdf_cleanup:  # the same blocks extract() plans its chapters on
+            from audiobook_factory.pdf_cleanup import clean_blocks
+            blocks = clean_blocks(blocks)
         sections, detected = _pdf_sections(doc, blocks)
         result.has_toc = detected
         result.chapters = _scanned_from_sections(sections, include_matter)
@@ -1243,13 +1249,13 @@ def _mobi7_plan(html_path: str):
     return ingestor, sections, title, author, language, cover
 
 
-def _scan_mobi(path: str, *, include_matter: bool = False) -> ScanResult:
+def _scan_mobi(path: str, *, include_matter: bool = False, pdf_cleanup: bool = False) -> ScanResult:
     try:
         with _unpacked_mobi(path) as (kind, unpacked):
             if kind == "epub":
                 result = _scan_epub(unpacked, "mobi", include_matter=include_matter)
             elif kind == "pdf":
-                result = _scan_pdf(unpacked, include_matter=include_matter)
+                result = _scan_pdf(unpacked, include_matter=include_matter, pdf_cleanup=pdf_cleanup)
                 result.file_type = "mobi"
                 result.supports_page_ranges = True
             else:

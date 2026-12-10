@@ -500,3 +500,15 @@ class TestCredits:
             assert [os.path.basename(f) for f in files_again] == names
             assert sum("Already completed" in line for line in logs) == 4
             assert [e["num"] for e in _progress(td)["chapters"]] == [0, 1, 2, 3]
+
+    def test_switching_credits_off_does_not_block_the_single_file_combine(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _config(td, output_format="wav", book_credits=True, single_file_mode=True)
+            files, _ = _run(cfg, [_chapter(1), _chapter(2)])
+            assert len(files) == 1
+            GPUPoolManager.instance().shutdown()
+            # Credits off; redo chapter 1 so the book is rebuilt (chapter 2 is re-made from its missing file).
+            cfg_off = _config(td, output_format="wav", single_file_mode=True, redo_chapters=[1])
+            files, logs = _run(cfg_off, [_chapter(1), _chapter(2)])
+            assert not any("Single-file output skipped" in line for line in logs), logs
+            assert len(files) == 1 and not os.path.basename(files[0]).startswith("Chapter")

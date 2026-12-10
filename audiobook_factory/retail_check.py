@@ -14,6 +14,7 @@ requirements as last known):
 * peaks no higher than -3 dB,
 * noise floor no higher than -60 dB RMS,
 * 0.5 to 1 second of room tone at the start and 1 to 5 seconds at the end,
+* at most 120 minutes per file,
 * MP3: 192 kbps or higher CBR, 44.1 kHz; mono and stereo are both accepted,
   but all files of a book should use the same one.
 
@@ -43,6 +44,7 @@ _HEAD_SECONDS: tuple[float, float] = (0.5, 1.0)
 _TAIL_SECONDS: tuple[float, float] = (1.0, 5.0)
 _MP3_MIN_KBPS: int = 192
 _MP3_SAMPLE_RATE: int = 44100
+_MAX_FILE_MINUTES: float = 120.0
 
 _WINDOW_SECONDS: float = 0.1
 # A window above this level is speech, not room tone.
@@ -142,6 +144,8 @@ def check_audio(blocks: Iterable[np.ndarray] | np.ndarray, sr: int) -> list[Chec
                     f"{floor:.1f} dBFS", f"at most {_NOISE_FLOOR_MAX_DB:g} dBFS (quietest 100 ms)"),
         _range_check("Room tone at start", head_s, head_db, _HEAD_SECONDS),
         _range_check("Room tone at end", tail_s, tail_db, _TAIL_SECONDS),
+        CheckResult("Length", stats["seconds"] <= _MAX_FILE_MINUTES * 60,
+                    f"{stats['seconds'] / 60:.1f} min", f"at most {_MAX_FILE_MINUTES:g} minutes per file"),
     ]
 
 
@@ -169,13 +173,19 @@ def _decoded_blocks(path: str) -> Iterator[np.ndarray]:
     """Decodes *path* to mono 44.1 kHz float blocks with ffmpeg."""
     cmd = ["ffmpeg", "-v", "error", "-i", path, "-ac", "1", "-ar", str(_ANALYSIS_RATE), "-f", "f32le", "-"]
     size = _ANALYSIS_RATE * _READ_SECONDS * 4
+    decoded = 0
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
         assert proc.stdout is not None
         while True:
             data = proc.stdout.read(size)
             if not data:
                 break
+            decoded += len(data)
             yield np.frombuffer(data[: len(data) // 4 * 4], dtype="<f4")
+        code = proc.wait()
+    if code != 0 or decoded == 0:
+        # Reported as "could not be checked", not as a file that fails every level rule.
+        raise RuntimeError(f"ffmpeg could not decode the audio (exit code {code})")
 
 
 def check_file(path: str) -> dict:
@@ -188,13 +198,17 @@ def check_file(path: str) -> dict:
     return {"passed": all(c.passed for c in checks), "channels": channels, "checks": [asdict(c) for c in checks]}
 
 
-def format_report(title: str, files: dict[str, dict], channels_consistent: bool) -> str:
-    """Plain-text report for :func:`check_files` results."""
+def format_report(
+    title: str, files: dict[str, dict], channels_consistent: bool, notes: Iterable[str] = (),
+) -> str:
+    """Plain-text report for :func:`check_files` results; *notes* are settings advice."""
     lines = [f"Retail check: {title}", "Report only; nothing was changed. Limits follow ACX's audio requirements.", ""]
+    lines += [*notes, ""] if notes else []
     for name, result in files.items():
-        lines.append(f"{name}: {'PASS' if result['passed'] else 'FAIL'}")
         if "error" in result:
-            lines.append(f"  could not be checked: {result['error']}")
+            lines.append(f"{name}: COULD NOT BE CHECKED ({result['error']})")
+        else:
+            lines.append(f"{name}: {'PASS' if result['passed'] else 'FAIL'}")
         for c in result.get("checks", []):
             lines.append(f"  [{'ok' if c['passed'] else 'FAIL'}] {c['name']}: {c['value']} (needs {c['requirement']})")
         lines.append("")
@@ -237,15 +251,25 @@ def run_retail_check(config, files: list[str], log: Callable[[str], None]) -> di
         return None
     try:
         result = check_files(list(files))
-        report = format_report(config.book_title, result["files"], result["channels_consistent"])
+        notes = []
+        bitrate = int(getattr(config, "bitrate_kbps", 0) or 0)
+        if str(getattr(config, "output_format", "")).lower() == "mp3" and bitrate < _MP3_MIN_KBPS:
+            notes.append(
+                f"Note: the MP3 bitrate setting is {bitrate} kbps; ACX needs at least {_MP3_MIN_KBPS} kbps CBR. "
+                f"Set Bitrate to {_MP3_MIN_KBPS} or more (CLI: --bitrate {_MP3_MIN_KBPS}) and generate again."
+            )
+        report = format_report(config.book_title, result["files"], result["channels_consistent"], notes)
         from audiobook_factory.filename_sanitizer import _sanitize_base_name
 
         path = os.path.join(config.output_dir, _sanitize_base_name(config.book_title) + _REPORT_SUFFIX)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(report)
-        failed = [n for n, r in result["files"].items() if not r["passed"]]
-        log(f"[Pipeline] Retail check: {'all files pass' if not failed else f'{len(failed)} file(s) fail'}"
-            f" - see {os.path.basename(path)}")
+        unchecked = [n for n, r in result["files"].items() if "error" in r]
+        failed = [n for n, r in result["files"].items() if not r["passed"] and "error" not in r]
+        verdict = f"{len(failed)} file(s) fail" if failed else ("no failures" if unchecked else "all files pass")
+        if unchecked:
+            verdict += f", {len(unchecked)} could not be checked"
+        log(f"[Pipeline] Retail check: {verdict} - see {os.path.basename(path)}")
         return result
     except Exception as exc:
         logger.warning("Retail check failed: %s", exc)

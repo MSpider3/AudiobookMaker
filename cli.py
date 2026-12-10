@@ -1224,11 +1224,15 @@ def _load_book_settings(args: Any) -> tuple[dict, dict, list[dict], str]:
     book = _existing_file_arg(args.book, "--book")
     title = ""
     author = ""
+    span = (0, 0)
     try:
+        from audiobook_factory.credits import chapter_span
         from audiobook_factory.text_extractor import scan
-        scanned = scan(book)
+        # Same cleanup as the extraction, so a PDF's chapter numbers agree.
+        scanned = scan(book, pdf_cleanup=not getattr(args, "no_pdf_cleanup", False))
         title = (scanned.title or "").strip()
         author = (scanned.author or "").strip()
+        span = chapter_span(scanned.chapters)
     except Exception as exc:
         print(_warn(f"  ⚠️  Could not read the book's metadata ({exc}); using the file name as title."))
     if not title:
@@ -1243,6 +1247,8 @@ def _load_book_settings(args: Any) -> tuple[dict, dict, list[dict], str]:
     }
     from audiobook_factory.config import _CONFIG_SCHEMA_VERSION
     settings: dict = {"book_path": book, "config_version": _CONFIG_SCHEMA_VERSION}
+    # Credits go round the whole book only, not round a --chapters selection.
+    settings["book_first_chapter"], settings["book_last_chapter"] = span
     if author:
         settings["author"] = author
     from audiobook_factory.book_metadata import read_epub_metadata

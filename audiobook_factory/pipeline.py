@@ -72,7 +72,7 @@ from audiobook_factory.config import (  # noqa: F401
 from audiobook_factory.chunk_planner import _chunk  # noqa: F401
 from audiobook_factory.notify import notify
 from audiobook_factory.session_guard import SessionGuard
-from audiobook_factory.credits import add_credit_tasks, without_credits
+from audiobook_factory.credits import add_credit_tasks, is_credit_entry, without_credits
 from audiobook_factory.retail_check import run_retail_check
 from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hms as _format_hms  # noqa: F401
 from audiobook_factory.text_extractor import ExtractedChapter
@@ -963,7 +963,14 @@ def _run_pipeline(
         _log_run_summary(prog_path_out, tasks, log)
 
         # ── Single File Mode (Combine all chapters) ───────────────────────────────
-        missing = _chapters_missing_output(status_by_num, tasks, output_order)
+        # Credits of an earlier run (since switched off) are not book chapters finished elsewhere.
+        credit_nums = {
+            int(e["num"]) for e in progress_data["chapters"]
+            if str(e.get("num", "")).isdigit() and is_credit_entry(e.get("title", ""), e.get("num"), e.get("text", ""))
+        }
+        missing = _chapters_missing_output(
+            {n: s for n, s in status_by_num.items() if n not in credit_nums}, tasks, output_order,
+        )
         if config.single_file_mode and len(output_files) > 1 and missing:
             logger.warning(
                 "[Pipeline] Not combining: chapter(s) %s did not finish; keeping the %d chapter file(s).",

@@ -60,7 +60,7 @@ def test_local_env_never_triggers(tmp_path):
 
 
 def test_opt_out_env_disables_guard(tmp_path):
-    guard, cancel, clock, _, _ = _make({"KAGGLE_URL_BASE": "x", "ABM_SESSION_GUARD": "off"}, tmp_path)
+    guard, cancel, clock, _, _ = _make({"KAGGLE_KERNEL_RUN_TYPE": "Batch", "ABM_SESSION_GUARD": "off"}, tmp_path)
     clock.now += 100 * _HOUR
     assert guard.check() is False and not cancel.is_cancelled
 
@@ -80,9 +80,21 @@ def test_kaggle_triggers_at_deadline_cancels_saves_and_notifies(tmp_path):
 
 
 def test_deadline_env_override(tmp_path):
-    guard, cancel, clock, _, _ = _make({"KAGGLE_URL_BASE": "x", "ABM_SESSION_DEADLINE_MIN": "10"}, tmp_path)
+    guard, cancel, clock, _, _ = _make({"KAGGLE_KERNEL_RUN_TYPE": "Batch", "ABM_SESSION_DEADLINE_MIN": "10"}, tmp_path)
     clock.now += 11 * 60
     assert guard.check() is True
+
+
+def test_deadline_zero_stops_at_the_first_check(tmp_path):
+    guard, cancel, _clock, _, _ = _make({"KAGGLE_KERNEL_RUN_TYPE": "Batch", "ABM_SESSION_DEADLINE_MIN": "0"}, tmp_path)
+    assert guard.check() is True and cancel.is_cancelled
+    assert cancel.reason == session_guard.STOP_REASON  # the API reports a guard stop, not a user cancel
+
+
+def test_kaggle_url_base_alone_is_not_kaggle(tmp_path):
+    # Set on desktops that use the Kaggle API; PID 1 there is the machine boot.
+    assert detect_environment({"KAGGLE_URL_BASE": "https://www.kaggle.com"}, kaggle_dir=str(tmp_path / "no")) == "local"
+    assert detect_environment({"KAGGLE_URL_BASE": "https://www.kaggle.com"}, kaggle_dir=str(tmp_path)) == "kaggle"
 
 
 def test_colab_copies_to_drive_when_mounted(tmp_path):
@@ -121,3 +133,33 @@ def test_run_pipeline_accepts_no_log_queue(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "_run_pipeline", lambda *a, **k: ["a.wav"])
     cfg = AudiobookConfig(output_dir=str(tmp_path), book_title="B")
     assert pipeline.run_pipeline(cfg, [], None, None) == ["a.wav"]
+
+
+def test_two_books_stopped_in_one_session_share_one_archive(tmp_path):
+    import json
+    import threading
+
+    root = tmp_path / "library"
+    guards = []
+    for name in ("Book A", "Book B"):
+        out = root / name
+        out.mkdir(parents=True)
+        (out / "generation_progress.json").write_text("{}")
+        clock = _Clock()
+        guard = SessionGuard(
+            CancelToken(), str(out), lambda _m: None, env={"KAGGLE_KERNEL_RUN_TYPE": "Batch"}, clock=clock,
+            notify_fn=lambda *a: None, start_epoch=clock.now, archive_dir=str(tmp_path / "arch"),
+        )
+        clock.now += 12 * _HOUR
+        assert guard.check() is True
+        guards.append(guard)
+    threads = [threading.Thread(target=g.finish) for g in guards]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    with zipfile.ZipFile(tmp_path / "arch" / "abm_progress.zip") as zf:
+        names = zf.namelist()
+        manifest = json.loads(zf.read(".abm_archive.json"))
+    assert any(n.startswith("Book A/") for n in names) and any(n.startswith("Book B/") for n in names)
+    assert manifest["output_root"] == str(root)

@@ -104,6 +104,16 @@ class TestBuildConfig:
         assert app._CONFIG_FIELDS_NOT_IN_UI <= all_fields
         assert not (app._CONFIG_FIELDS_NOT_IN_UI - derived) & produced
 
+    def test_book_span_comes_from_the_scan_and_not_from_page_ranges(self):
+        from types import SimpleNamespace
+        from audiobook_factory.text_extractor import ScannedChapter
+
+        scan = SimpleNamespace(chapters=[ScannedChapter(num=n, title=f"C{n}", word_count=9) for n in (1, 2, 3)])
+        cfg = app._with_book_span(AudiobookConfig(), scan, None)
+        assert (cfg.book_first_chapter, cfg.book_last_chapter) == (1, 3)
+        cfg = app._with_book_span(AudiobookConfig(), scan, [(1, 5)])
+        assert (cfg.book_first_chapter, cfg.book_last_chapter) == (0, 0)
+
     def test_values_arrive_with_the_right_types(self, tmp_path):
         cfg = app._build_config(_non_default_ui(tmp_path))
         assert cfg.voice_transcript == "hello there"

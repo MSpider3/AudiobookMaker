@@ -1153,7 +1153,22 @@ _CONFIG_FIELDS_NOT_IN_UI: frozenset[str] = frozenset({
     "preview_mode",          # "Preview Chapters" has its own handler
     "retry_failed_at_end",   # always on
     "nfe_step",              # an engine option (tts_options) now
+    "book_first_chapter",    # from the book scan (_with_book_span)
+    "book_last_chapter",
 })
+
+
+def _with_book_span(cfg: AudiobookConfig, scan_res: Any, page_ranges: Any) -> AudiobookConfig:
+    """*cfg* with the first and last chapter number of the scanned book.
+
+    Credits then go only round the whole book, not round a chapter selection.
+    Page-range runs number their own parts, so they count as the whole book.
+    """
+    from audiobook_factory.credits import chapter_span
+
+    scanned = [] if page_ranges else list(getattr(scan_res, "chapters", None) or [])
+    first, last = chapter_span(scanned)
+    return dataclasses.replace(cfg, book_first_chapter=first, book_last_chapter=last)
 
 
 def _ui_values(values: tuple[Any, ...] | list[Any]) -> dict[str, Any]:
@@ -2646,11 +2661,13 @@ def _cover_extension(data: bytes) -> str:
     return ".jpg"
 
 
-def on_book_upload(file_obj: Any, json_sel: Any) -> tuple[Any, ...]:
+def on_book_upload(file_obj: Any, json_sel: Any, pdf_cleanup: Any = True) -> tuple[Any, ...]:
     """Scans the uploaded book and fills the chapter checklist.
 
     ``json_sel`` is the chapter selection restored from a progress JSON, if
-    one was uploaded; it is applied once and then forgotten.
+    one was uploaded; it is applied once and then forgotten. ``pdf_cleanup``
+    is the "Clean PDF text" setting: a PDF is scanned the way it will be
+    extracted, so the chapter numbers match.
     """
     path = _file_path(file_obj)
     if not path:
@@ -2667,7 +2684,7 @@ def on_book_upload(file_obj: Any, json_sel: Any) -> tuple[Any, ...]:
         })
 
     try:
-        result: ScanResult = scan(path, include_matter=True)
+        result: ScanResult = scan(path, include_matter=True, pdf_cleanup=pdf_cleanup is not False)
     except Exception as exc:
         logger.exception("Book scan failed")
         return _slots(_BOOK_SLOTS, {
@@ -2743,6 +2760,19 @@ def on_book_upload(file_obj: Any, json_sel: Any) -> tuple[Any, ...]:
         "json_selected": None,
         "chapters_cache": None,
     })
+
+
+def on_pdf_cleanup_change(file_obj: Any, json_sel: Any, pdf_cleanup: Any, scan_res: Any) -> tuple[Any, ...]:
+    """Re-scans a loaded PDF when "Clean PDF text" changes; other books are left alone.
+
+    Only the chapter list is replaced: title, author and tags the user edited stay.
+    """
+    if getattr(scan_res, "file_type", "") != "pdf":
+        return _slots(_BOOK_SLOTS, {})
+    full = dict(zip(_BOOK_SLOTS, on_book_upload(file_obj, json_sel, pdf_cleanup)))
+    keep = ("chapter_panel", "book_note", "scan_status", "selected_chapters", "scan_state",
+            "all_choices", "json_selected", "chapters_cache")
+    return _slots(_BOOK_SLOTS, {name: full[name] for name in keep if name in full})
 
 
 def select_default_chapters(all_choices: Any) -> Any:
@@ -3350,7 +3380,7 @@ def on_export_config(
             return fail("⚠️ No chapters extracted from the book.")
 
         os.makedirs(book_out, exist_ok=True)
-        cfg = _build_config(ui, book_path=path, output_dir=book_out)
+        cfg = _with_book_span(_build_config(ui, book_path=path, output_dir=book_out), scan_res, page_ranges)
         settings = dataclasses.asdict(cfg)
         # One-off instructions are not part of a saved config: a file that
         # carried "force re-process" would wipe the book on every CLI run.
@@ -3583,10 +3613,10 @@ def _generate(
         return
 
     try:
-        cfg = _build_config(
+        cfg = _with_book_span(_build_config(
             ui, book_path=book_path, output_dir=book_out,
             redo_chapters=redo_nums if is_redo else None, redo_flagged=redo_flagged,
-        )
+        ), scan_res, page_ranges)
     except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
         yield _gen_out(run_status=f"⚠️ {exc}")
         return
@@ -4444,10 +4474,14 @@ def build_app() -> gr.Blocks:
 
         # ── Book ──────────────────────────────────────────────────────────────
         C["book_file"].upload(
-            on_book_upload, inputs=[C["book_file"], C["json_selected"]], outputs=out(_BOOK_SLOTS),
+            on_book_upload, inputs=[C["book_file"], C["json_selected"], C["pdf_cleanup"]], outputs=out(_BOOK_SLOTS),
             api_name="scan_book",
         ).then(
             on_title_commit, inputs=title_inputs, outputs=out(_TITLE_SLOTS),
+        )
+        C["pdf_cleanup"].change(
+            on_pdf_cleanup_change,
+            inputs=[C["book_file"], C["json_selected"], C["pdf_cleanup"], C["scan_state"]], outputs=out(_BOOK_SLOTS),
         )
         select_all_btn.click(select_default_chapters, inputs=[C["all_choices"]], outputs=[C["selected_chapters"]])
         deselect_all_btn.click(deselect_all_chapters, outputs=[C["selected_chapters"]])

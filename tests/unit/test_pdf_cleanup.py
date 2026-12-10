@@ -148,3 +148,19 @@ class TestCleanBlocks:
         assert time.monotonic() - started < 5.0
         assert pc.clean_pages([blob, blob]).startswith("aaa")
         assert result[-1].text.endswith("ly done.")
+
+
+    def test_a_chapter_heading_at_a_page_top_is_not_a_running_header(self):
+        blocks = []
+        for page, word in enumerate(("alpha", "bravo", "charlie", "delta")):
+            blocks += [_FakeBlock(f"Chapter {page + 1}", page=page),
+                       _FakeBlock(f"The {word} story begins here.", page=page),
+                       _FakeBlock(f"It goes on with {word} and more.", page=page),
+                       _FakeBlock(f"It ends with {word}.", page=page),
+                       _FakeBlock(str(page + 1), page=page)]
+        texts = [b.text for b in pc.clean_blocks(blocks)]
+        assert [t for t in texts if t.startswith("Chapter")] == ["Chapter 1", "Chapter 2", "Chapter 3", "Chapter 4"]
+        running = [_FakeBlock("Chapter 3", page=p) for p in range(4)] + [_FakeBlock(f"Line {w}.", page=p)
+                                                                           for p, w in enumerate("abcd")]
+        running.sort(key=lambda b: b.page)
+        assert "Chapter 3" not in [b.text for b in pc.clean_blocks(running)]

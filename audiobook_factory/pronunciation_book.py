@@ -67,10 +67,17 @@ class MismatchTally:
     def __init__(self, min_count: int = _SUGGESTION_MIN_COUNT) -> None:
         self.min_count = min_count
         self._pairs: Counter[tuple[str, str]] = Counter()
+        self._seen: set[tuple[tuple[str, ...], str, str]] = set()
         self._lock = threading.Lock()
 
     def record(self, reference_tokens: list[str], heard_tokens: list[str]) -> None:
-        """Records 1:1 word substitutions between a source chunk and its transcript."""
+        """Records 1:1 word substitutions between a source chunk and its transcript.
+
+        Each (chunk, source word, heard word) counts once: re-synthesizing one bad
+        chunk until it passes must not reach the suggestion threshold on its own.
+        The words are the chunk's spoken text (after the pronunciation rules and
+        number normalisation), not the book text: no cheap mapping back exists.
+        """
         matcher = difflib.SequenceMatcher(a=reference_tokens, b=heard_tokens, autojunk=False)
         found = [
             (reference_tokens[i1 + k], heard_tokens[j1 + k])
@@ -78,8 +85,11 @@ class MismatchTally:
             if tag == "replace" and i2 - i1 == j2 - j1
             for k in range(i2 - i1)
         ]
+        chunk = tuple(reference_tokens)
         with self._lock:
-            self._pairs.update(found)
+            new = {(src, heard) for src, heard in found if (chunk, src, heard) not in self._seen}
+            self._seen.update((chunk, src, heard) for src, heard in new)
+            self._pairs.update(new)
 
     def suggestions(self) -> list[tuple[str, str, int]]:
         """One ``(source, heard, count)`` per source word, most-frequent first.
