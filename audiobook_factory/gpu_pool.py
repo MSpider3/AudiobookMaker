@@ -627,8 +627,12 @@ class GPUPoolManager:
         while True:
             with self._manager_lock:
                 pool = self._pools.get(provider_name)
-                stale = pool is not None and load_key is not None and getattr(pool, "load_key", None) != load_key
+                held = getattr(pool, "load_key", None)
+                # A pool installed without a key (tests, hand-built pools) is accepted and adopts the key.
+                stale = pool is not None and load_key is not None and held is not None and held != load_key
                 if pool is not None and not stale:
+                    if held is None and load_key is not None:
+                        pool.load_key = load_key
                     if begin_job:
                         pool.begin_job()
                     return pool

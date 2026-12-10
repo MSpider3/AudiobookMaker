@@ -86,6 +86,15 @@ def test_no_key_accepts_the_loaded_pool():
     assert manager.get_pool("e", _factory(log, "b"), min_vram_gb=0.0) is first
 
 
+def test_pool_loaded_without_a_key_is_reused_and_adopts_the_key():
+    # Tests install hand-built pools without a key; the keyed pipeline request must not replace them.
+    log, manager = _Log(), GPUPoolManager.instance()
+    first = manager.get_pool("e", _factory(log, "a"), min_vram_gb=0.0)
+    assert manager.get_pool("e", _factory(log, "b"), min_vram_gb=0.0, load_key=("e", "m1")) is first
+    assert first.load_key == ("e", "m1")
+    assert manager.get_pool("e", _factory(log, "c"), min_vram_gb=0.0, load_key=("e", "m2")) is not first
+
+
 def test_new_key_with_keep_other_providers_reloads_only_that_engine():
     log, manager = _Log(), GPUPoolManager.instance()
     manager.get_pool("e", _factory(log, "a"), min_vram_gb=0.0, load_key=1)

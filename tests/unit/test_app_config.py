@@ -69,7 +69,7 @@ def _non_default_ui(tmp_path, **overrides) -> dict:
         "speed": 1.25, "pause": 0.3, "para_pause": 0.9,
         "max_len": 250, "pack_sentences": False, "normalize_speech_text": False,
         "verify_chunks": "asr", "verify_max_retries": 4, "verify_asr_model": "openai/whisper-small",
-        "verify_max_wer": 0.5,
+        "verify_max_wer": 0.5, "verify_voice": True, "verify_min_voice_similarity": 0.6,
         "batch_size": 3, "gpu_count": 1, "vram_headroom_gb": 3.5, "max_chapter_retries": 4,
         "parallel_mode": "chapters", "torch_compile": True, "quantization": "int8",
         "sample_rate": 44100, "bitrate_kbps": 128, "channels": 2, "true_peak": -2.0,
