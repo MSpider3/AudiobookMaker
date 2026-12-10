@@ -1467,7 +1467,7 @@ def _with_preview_provider(cfg: AudiobookConfig, action: Callable[[Any], Any]) -
         # One caller per model at a time, and never next to a loaded job pool.
         with pipeline_module._preview_cache_lock:
             try:
-                pool = pipeline_module._pool_for_preview(cfg.tts_provider_name)
+                pool = pipeline_module._pool_for_preview(cfg.tts_provider_name, cfg)
                 provider = pool.acquire(
                     cancel_token=pipeline_module._Deadline(pipeline_module._PREVIEW_POOL_WAIT_SEC)
                 ) if pool is not None else None

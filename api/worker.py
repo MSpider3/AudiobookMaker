@@ -459,6 +459,24 @@ def _queue_task_done() -> None:
         pass
 
 
+def _blocking_providers(manager: GPUPoolManager, cfg: AudiobookConfig) -> list[str]:
+    """Busy providers this task must wait for.
+
+    A busy pool of the same engine blocks too when it was loaded with another
+    model or option set: ``get_pool`` would have to reload it and refuses
+    while it is in use (the dtype is not compared, see ``_load_key_matches``).
+    """
+    from audiobook_factory.pipeline import _load_key_matches
+
+    busy = manager.busy_providers()
+    blocking = [name for name in busy if name != cfg.tts_provider_name]
+    if cfg.tts_provider_name in busy:
+        held = getattr(manager.all_pools().get(cfg.tts_provider_name), "load_key", None)
+        if not _load_key_matches(held, cfg):
+            blocking.append(cfg.tts_provider_name)
+    return blocking
+
+
 async def _wait_for_other_providers_idle(
     cfg: AudiobookConfig, task: Task, timeout: float = 600.0
 ) -> None:
@@ -481,8 +499,7 @@ async def _wait_for_other_providers_idle(
         if task.cancel_token.is_cancelled or task.status == "cancelled":
             return
         # Off the event loop; busy_providers() also counts a pool still loading.
-        busy = await asyncio.to_thread(manager.busy_providers)
-        blocking = [name for name in busy if name != cfg.tts_provider_name]
+        blocking = await asyncio.to_thread(_blocking_providers, manager, cfg)
         if not blocking:
             return
         if not announced:

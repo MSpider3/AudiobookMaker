@@ -1849,6 +1849,19 @@ def _pool_load_key(config: AudiobookConfig, dtype: str) -> tuple:
             dtype, config.gpu_count, options)
 
 
+def _load_key_matches(held: Any, config: AudiobookConfig) -> bool:
+    """True when a pool's load key fits *config*, ignoring the dtype slot.
+
+    Callers outside ``run_pipeline`` (the API worker, the voice preview) do not
+    know the preflight's dtype choice, which is the same for every book on a
+    machine. A pool with no key (hand-built) fits anything.
+    """
+    if not (isinstance(held, tuple) and len(held) == 6):
+        return True
+    wanted = _pool_load_key(config, "")
+    return held[:3] + held[4:] == wanted[:3] + wanted[4:]
+
+
 def _chapter_temp_dir(config: AudiobookConfig, idx: int) -> str:
     """The chapter's chunk cache directory."""
     return os.path.join(config.output_dir, ".temp_chunks", f"abm_ch{idx:03d}")
@@ -2457,8 +2470,12 @@ class _Deadline:
         return time.monotonic() >= self._end
 
 
-def _pool_for_preview(provider_name: str) -> Any:
+def _pool_for_preview(provider_name: str, config: AudiobookConfig | None = None) -> Any:
     """The idle job pool of *provider_name* to borrow a model from, or None.
+
+    With *config*, a pool loaded with another model size or engine options is
+    not borrowed (the preview would speak with the wrong model): it is freed
+    like another engine's pool and the caller loads its own.
 
     Refuses while any pool is synthesizing: a preview would then load a
     second copy of a model, or share a GPU with the job, and run out of
@@ -2482,7 +2499,14 @@ def _pool_for_preview(provider_name: str) -> Any:
                 manager.evict(name)
             except RuntimeError as exc:
                 raise RuntimeError(f"A book is being generated with {name}. Test the voice after it finishes.") from exc
-    return pools.get(provider_name)
+    pool = pools.get(provider_name)
+    if pool is not None and config is not None and not _load_key_matches(getattr(pool, "load_key", None), config):
+        try:
+            manager.evict(provider_name)
+        except RuntimeError as exc:
+            raise RuntimeError(f"A book is being generated with {provider_name}. Test the voice after it finishes.") from exc
+        return None
+    return pool
 
 
 def _cached_preview_provider(config: AudiobookConfig) -> Any:
@@ -2553,7 +2577,7 @@ def preview_tts(text: str, config: AudiobookConfig) -> bytes | None:
     with tempfile.TemporaryDirectory(dir=str(_TEMP_DIR)) as tmp:
         out_path = os.path.join(tmp, "preview.wav")
         with _preview_cache_lock:
-            pool = _pool_for_preview(config.tts_provider_name)
+            pool = _pool_for_preview(config.tts_provider_name, config)
             if pool is not None:
                 try:
                     provider = pool.acquire(cancel_token=_Deadline(_PREVIEW_POOL_WAIT_SEC))

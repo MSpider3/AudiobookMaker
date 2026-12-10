@@ -33,6 +33,10 @@ PENDING, RUNNING, DONE, FAILED, CANCELLED = "pending", "running", "done", "faile
 _POLL_SEC: float = 0.5
 
 
+class BookCancelled(Exception):
+    """Raised by ``run_book`` when the book was cancelled elsewhere (e.g. the Generate tab)."""
+
+
 @dataclasses.dataclass
 class BookItem:
     """One queued book. ``payload`` is whatever ``run_book`` needs (opaque here)."""
@@ -56,14 +60,19 @@ class BookQueue:
     on_finished:
         Called once when the runner stops (queue empty or cancelled), e.g. to
         free idle GPU pools.
+    on_removed:
+        Called with a book that was removed from the queue (``remove`` / ``clear``),
+        e.g. to delete its stashed uploads.
     """
 
     def __init__(
         self,
         run_book: Callable[[BookItem, threading.Event], str | None],
         on_finished: Callable[[], None] | None = None,
+        on_removed: Callable[[BookItem], None] | None = None,
     ) -> None:
         self._run_book = run_book
+        self._on_removed = on_removed
         self._on_finished = on_finished
         self._lock = threading.Lock()
         self._items: list[BookItem] = []
@@ -79,14 +88,25 @@ class BookQueue:
             self._items.append(item)
             return item.id
 
+    def _dropped(self, items: list[BookItem]) -> None:
+        for item in items:
+            if self._on_removed is not None:
+                try:
+                    self._on_removed(item)
+                except Exception as exc:
+                    logger.warning("Book queue cleanup of %r failed: %s", item.title, exc)
+
     def remove(self, item_id: int) -> bool:
         """Removes a book that is not running. Returns False if it cannot be."""
         with self._lock:
             for i, item in enumerate(self._items):
                 if item.id == item_id and item.status != RUNNING:
                     del self._items[i]
-                    return True
-        return False
+                    break
+            else:
+                return False
+        self._dropped([item])
+        return True
 
     def move(self, item_id: int, delta: int) -> bool:
         """Moves a pending book up (negative) or down among the pending ones."""
@@ -107,9 +127,10 @@ class BookQueue:
         """Removes every book that is not running. Returns how many."""
         with self._lock:
             kept = [item for item in self._items if item.status == RUNNING]
-            removed = len(self._items) - len(kept)
+            gone = [item for item in self._items if item.status != RUNNING]
             self._items = kept
-            return removed
+        self._dropped(gone)
+        return len(gone)
 
     def status(self) -> list[BookItem]:
         """A snapshot of the books, in order."""
@@ -123,9 +144,17 @@ class BookQueue:
         return thread is not None and thread.is_alive()
 
     def start(self) -> bool:
-        """Starts running the pending books. False if already running or none are pending."""
+        """Runs the pending books; failed and cancelled ones are queued again.
+
+        False if already running or there is nothing to run.
+        """
         with self._lock:
-            if self.running or not any(i.status == PENDING for i in self._items):
+            if self.running:
+                return False
+            for item in self._items:
+                if item.status in (FAILED, CANCELLED):
+                    item.status, item.message = PENDING, ""
+            if not any(i.status == PENDING for i in self._items):
                 return False
             self._cancel = threading.Event()
             self._thread = threading.Thread(target=self._loop, args=(self._cancel,), daemon=True)
@@ -165,6 +194,8 @@ class BookQueue:
                     message = self._run_book(item, cancel) or ""
                     if cancel.is_set():
                         outcome = CANCELLED
+                except BookCancelled:
+                    outcome, message = CANCELLED, "cancelled"
                 except Exception as exc:  # one failing book must not stop the queue
                     logger.warning("Queued book %r failed: %s", item.title, exc)
                     outcome, message = FAILED, str(exc)
@@ -220,14 +251,25 @@ def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str |
     The tab reuses the Generate tab's settings: *Add current book* snapshots
     the book and every setting as they are right now.
     """
-    if not is_available(environment):
+    # One process-wide queue: in multi-user mode every user would see and run everyone's books.
+    if not is_available(environment) or app_mod._multi_user_enabled():
         return False
     import gradio as gr
 
     stash = tempfile.mkdtemp(prefix="abm_queue_")
 
+    def drop_stash(item: BookItem) -> None:
+        folder = (item.payload or {}).get("folder", "")
+        if folder and os.path.dirname(folder) == stash:
+            shutil.rmtree(folder, ignore_errors=True)
+
     def run_book(item: BookItem, cancel: threading.Event) -> str:
         p = item.payload
+        # A Generate click between two queued books owns the GPU: wait for it, do not fail the book.
+        while app_mod._active_local_run() is not None and not cancel.is_set():
+            time.sleep(_POLL_SEC)
+        if cancel.is_set():
+            raise BookCancelled()
         prep = app_mod._prepare_run(
             p["session"], None, p["book"], p["scan"], p["pages"], p["ocr"],
             None, None, p["choices"], p["cfg_vals"],
@@ -244,12 +286,12 @@ def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str |
                 cancel_sent = True
             time.sleep(_POLL_SEC)
         if run.cancelled:
-            return "cancelled"
+            raise BookCancelled()
         if run.error or not run.out_files:
             raise RuntimeError(run.error or "No audio was produced.")
         return f"{len(run.out_files)} file(s)"
 
-    queue = BookQueue(run_book, on_finished=release_idle_pools)
+    queue = BookQueue(run_book, on_finished=release_idle_pools, on_removed=drop_stash)
     cfg_inputs = [C[key] for key in app_mod._UI_KEYS]
     book_inputs = [C["book_file"], C["scan_state"], C["page_ranges"], C["epub_ocr"], C["all_choices"]]
 
@@ -287,9 +329,13 @@ def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str |
         except ValueError as exc:
             return _rows(queue), f"⚠️ {exc}"
         folder = tempfile.mkdtemp(dir=stash)
-        voice = app_mod._file_path(ui.get("voice_file"))
-        values = dict(ui, voice_file=_stash_copy(voice, folder) or ui.get("voice_file"))
+        # Gradio may delete its temp uploads before the book runs: keep our own copies.
+        values = dict(ui)
+        for key in ("voice_file", "cover_image", "pronunciation_file"):
+            path = app_mod._file_path(ui.get(key))
+            values[key] = _stash_copy(path, folder) or ui.get(key)
         payload = {
+            "folder": folder,
             "session": app_mod._get_session_id(None, token),
             "book": _stash_copy(book_path, folder), "scan": scan_res, "pages": pages, "ocr": ocr,
             "choices": choices, "cfg_vals": tuple(values[key] for key in app_mod._UI_KEYS),
