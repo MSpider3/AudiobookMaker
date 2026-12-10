@@ -196,7 +196,7 @@ class TestPreviewNextToAJob:
         pool = _pool(AudiobookConfig())
         self._register(pool)
         held = pool.acquire_devices(list(_DEVICES))
-        monkeypatch.setattr(pipeline_mod, "_pool_for_preview", lambda name: pool)
+        monkeypatch.setattr(pipeline_mod, "_pool_for_preview", lambda name, config=None: pool)
         monkeypatch.setattr(pipeline_mod, "_PREVIEW_POOL_WAIT_SEC", 0.3)
         try:
             with pytest.raises(RuntimeError, match="being generated"):

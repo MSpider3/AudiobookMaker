@@ -238,6 +238,10 @@ def test_add_button_hands_each_input_to_the_right_parameter(tmp_path):
         _UI_KEYS = ("book_title", "voice_file")
 
         @staticmethod
+        def _multi_user_enabled():
+            return False
+
+        @staticmethod
         def _ui_values(vals):
             return dict(zip(_AppMod._UI_KEYS, vals))
 
@@ -272,3 +276,169 @@ def test_add_button_hands_each_input_to_the_right_parameter(tmp_path):
     assert "Added **My Book**" in note, note
     assert seen["token"] == "tok-1"
     assert seen["build"][0]["book_title"] == "My Book"
+
+
+# ── f2: multi-user, re-run, cancelled, stash cleanup ────────────────────────
+
+def test_mount_builds_nothing_in_multi_user_mode():
+    """One process-wide queue: hidden (and so no queue_* endpoints) when books are per user."""
+    gr = pytest.importorskip("gradio")
+
+    class _AppMod:
+        @staticmethod
+        def _multi_user_enabled():
+            return True
+
+    with gr.Blocks() as demo:
+        assert ui_queue.mount(_AppMod, {}, None, environment="local") is False
+    assert not any(getattr(f, "name", "").startswith("on_") for f in demo.fns.values())
+
+
+def test_failed_and_cancelled_books_run_again_on_the_next_start():
+    attempts: list[str] = []
+
+    def run_book(item, cancel):
+        attempts.append(item.title)
+        if item.title == "bad" and attempts.count("bad") == 1:
+            raise RuntimeError("boom")
+        if item.title == "stopped" and attempts.count("stopped") == 1:
+            raise ui_queue.BookCancelled()
+
+    q = ui_queue.BookQueue(run_book)
+    q.add("bad"), q.add("stopped")
+    q.start(), q.wait(10)
+    assert [i.status for i in q.status()] == [ui_queue.FAILED, ui_queue.CANCELLED]
+    assert q.start() and q.wait(10)
+    assert [i.status for i in q.status()] == [ui_queue.DONE, ui_queue.DONE]
+
+
+def test_a_book_cancelled_elsewhere_shows_cancelled_not_done():
+    def run_book(item, cancel):
+        raise ui_queue.BookCancelled()
+
+    q = ui_queue.BookQueue(run_book)
+    q.add("x")
+    q.start(), q.wait(10)
+    assert [(i.status, i.message) for i in q.status()] == [(ui_queue.CANCELLED, "cancelled")]
+
+
+def test_removing_or_clearing_books_calls_on_removed_but_not_for_the_running_one():
+    gone: list[str] = []
+    q = ui_queue.BookQueue(lambda item, cancel: None, on_removed=lambda item: gone.append(item.title))
+    a, b, c = q.add("a"), q.add("b"), q.add("c")
+    assert q.remove(a) and gone == ["a"]
+    assert q.remove(999) is False
+    assert q.clear() == 2 and sorted(gone) == ["a", "b", "c"]
+
+
+class _Capture(ui_queue.BookQueue):
+    """Records the closures ``mount`` hands to the queue."""
+
+    last: "_Capture"
+
+    def __init__(self, run_book, on_finished=None, on_removed=None):
+        super().__init__(run_book, on_finished, on_removed)
+        self.run_book, self.on_removed = run_book, on_removed
+        _Capture.last = self
+
+
+def _mount_with_app(monkeypatch, app_cls, keys):
+    gr = pytest.importorskip("gradio")
+    monkeypatch.setattr(ui_queue, "BookQueue", _Capture)
+    with gr.Blocks() as demo:
+        C = {k: gr.Textbox() for k in ("book_file", "scan_state", "page_ranges", "epub_ocr", "all_choices", *keys)}
+        assert ui_queue.mount(app_cls, C, gr.Textbox(), environment="local")
+    return demo, C, _Capture.last
+
+
+def test_queue_run_waits_for_a_generate_run_instead_of_failing(monkeypatch):
+    state = {"active": 2, "prepared": 0}
+
+    class _Run:
+        done, cancelled, error, out_files = True, False, "", ["a.mp3"]
+
+    class _Prep:
+        problem, show, cfg, load_chapters = "", None, object(), None
+
+    class _AppMod:
+        _UI_KEYS = ("book_title",)
+
+        @staticmethod
+        def _multi_user_enabled():
+            return False
+
+        @staticmethod
+        def _active_local_run():
+            state["active"] -= 1
+            return object() if state["active"] > 0 else None
+
+        @staticmethod
+        def _prepare_run(*a):
+            state["prepared"] += 1
+            return _Prep
+
+        @staticmethod
+        def _start_run(*a):
+            return _Run
+
+    monkeypatch.setattr(ui_queue, "_POLL_SEC", 0.01)
+    _, _, q = _mount_with_app(monkeypatch, _AppMod, ("book_title",))
+    item = ui_queue.BookItem(1, "t", {"session": "s", "book": "b", "scan": None, "pages": "", "ocr": "",
+                                      "choices": None, "cfg_vals": ()})
+    assert q.run_book(item, threading.Event()) == "1 file(s)"
+    assert state["prepared"] == 1 and state["active"] <= 0
+
+
+def test_queue_run_book_raises_cancelled_when_the_run_was_cancelled(monkeypatch):
+    class _Run:
+        done, cancelled, error, out_files = True, True, "", []
+
+    class _Prep:
+        problem, show, cfg, load_chapters = "", None, object(), None
+
+    class _AppMod:
+        _UI_KEYS = ("book_title",)
+        _multi_user_enabled = staticmethod(lambda: False)
+        _active_local_run = staticmethod(lambda: None)
+        _prepare_run = staticmethod(lambda *a: _Prep)
+        _start_run = staticmethod(lambda *a: _Run)
+
+    _, _, q = _mount_with_app(monkeypatch, _AppMod, ("book_title",))
+    item = ui_queue.BookItem(1, "t", {"session": "s", "book": "b", "scan": None, "pages": "", "ocr": "",
+                                      "choices": None, "cfg_vals": ()})
+    with pytest.raises(ui_queue.BookCancelled):
+        q.run_book(item, threading.Event())
+
+
+def test_enqueue_copies_every_upload_and_removal_deletes_the_copies(monkeypatch, tmp_path):
+    pytest.importorskip("gradio")
+    from gradio import helpers
+
+    files = {}
+    for name in ("book.txt", "voice.wav", "cover.png", "pron.json"):
+        f = tmp_path / name
+        f.write_text("x", encoding="utf-8")
+        files[name] = str(f)
+    keys = ("book_title", "voice_file", "cover_image", "pronunciation_file")
+
+    class _AppMod:
+        _UI_KEYS = keys
+        _multi_user_enabled = staticmethod(lambda: False)
+        _ui_values = staticmethod(lambda vals: dict(zip(keys, vals)))
+        _file_path = staticmethod(lambda obj: obj or "")
+        _build_config = staticmethod(lambda ui, **kw: None)
+        _book_output_dir = staticmethod(lambda title: str(tmp_path / title))
+        _get_session_id = staticmethod(lambda request, token: token)
+
+    demo, C, q = _mount_with_app(monkeypatch, _AppMod, keys)
+    fn = next(f for f in demo.fns.values() if getattr(f, "name", "") == "on_add")
+    values = {id(C["book_file"]): files["book.txt"], id(C["book_title"]): "T", id(C["voice_file"]): files["voice.wav"],
+              id(C["cover_image"]): files["cover.png"], id(C["pronunciation_file"]): files["pron.json"]}
+    fn.fn(*helpers.special_args(fn.fn, [values.get(id(b)) for b in fn.inputs], object(), None)[0])
+    payload = q.status()[0].payload
+    folder = payload["folder"]
+    assert sorted(os.listdir(folder)) == ["book.txt", "cover.png", "pron.json", "voice.wav"]
+    assert payload["book"].startswith(folder)
+    assert all(v.startswith(folder) for v in payload["cfg_vals"][1:])
+    q.remove(q.status()[0].id)
+    assert not os.path.exists(folder)
