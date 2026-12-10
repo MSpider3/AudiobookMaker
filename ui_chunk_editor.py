@@ -11,6 +11,8 @@ import dataclasses
 import functools
 import logging
 import os
+import shutil
+import tempfile
 from typing import Any, Callable
 
 from audiobook_factory import chunk_store
@@ -103,7 +105,18 @@ def chunk_detail(hooks: Hooks, book: str, chapter: int, index: int) -> tuple[str
     cfg, entries = load_book(hooks, book)
     entry = next(e for e in entries if int(e["num"]) == int(chapter))
     info = next(c for c in chunk_store.list_chunks(cfg, entry) if c.index == int(index))
-    return info.text, info.audio, info.flag
+    return info.text, _playable_copy(info.audio), info.flag
+
+
+def _playable_copy(path: str) -> str:
+    """A copy of *path* in the temp folder: Gradio may refuse to serve files under a hidden folder (.temp_chunks)."""
+    if not path or not os.path.isfile(path):
+        return ""
+    folder = os.path.join(tempfile.gettempdir(), "abm_chunk_preview")
+    os.makedirs(folder, exist_ok=True)
+    target = os.path.join(folder, f"{os.path.basename(os.path.dirname(path))}_{os.path.basename(path)}")
+    shutil.copyfile(path, target)
+    return target
 
 
 def _guard(hooks: Hooks, book: str) -> str:

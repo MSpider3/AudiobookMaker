@@ -366,3 +366,15 @@ class TestAppHooks:
         monkeypatch.setattr(app, "_OUTPUT_DIR", str(tmp_path))
         names = {getattr(fn, "name", "") for fn in app.build_app().fns.values()}
         assert "on_finish" not in names and "on_remake" not in names
+
+
+def test_chunk_audio_is_served_from_outside_the_hidden_chunk_folder(tmp_path):
+    hidden = tmp_path / ".temp_chunks" / "abm_ch001"
+    hidden.mkdir(parents=True)
+    src = hidden / "chunk_0003.flac"
+    src.write_bytes(b"fLaC-bytes")
+
+    copy = ui_chunk_editor._playable_copy(str(src))
+
+    assert ".temp_chunks" not in copy and open(copy, "rb").read() == b"fLaC-bytes"
+    assert ui_chunk_editor._playable_copy("") == "" and ui_chunk_editor._playable_copy(str(tmp_path / "gone.flac")) == ""
