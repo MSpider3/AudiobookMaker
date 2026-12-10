@@ -1,0 +1,93 @@
+"""
+test_chatterbox_provider.py
+===========================
+Chatterbox Multilingual v3 against a fake upstream (``chatterbox.mtl_tts``).
+"""
+from __future__ import annotations
+
+import io
+import os
+import sys
+import types
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from audiobook_factory.pipeline import AudiobookConfig
+from audiobook_factory.tts_providers import get_tts_provider
+
+
+class _FakeChatterbox:
+    """Stands in for ``ChatterboxMultilingualTTS``: records loads and requests."""
+
+    instances: list["_FakeChatterbox"] = []
+
+    def __init__(self) -> None:
+        self.requests: list[dict] = []
+        self.sr = 24000
+
+    @classmethod
+    def from_pretrained(cls, device, t3_model=None):  # upstream's signature
+        model = cls()
+        model.device_arg, model.t3_model = device, t3_model
+        cls.instances.append(model)
+        return model
+
+    def generate(self, text, language_id, audio_prompt_path=None, **kwargs):
+        self.requests.append({"text": text, "language_id": language_id, "audio_prompt_path": audio_prompt_path})
+        import torch
+        return torch.full((1, 24000), 0.1)
+
+
+@pytest.fixture
+def chatterbox(monkeypatch):
+    package = types.ModuleType("chatterbox")
+    package.__path__ = []
+    module = types.ModuleType("chatterbox.mtl_tts")
+    module.ChatterboxMultilingualTTS = _FakeChatterbox
+    _FakeChatterbox.instances = []
+    monkeypatch.setitem(sys.modules, "chatterbox", package)
+    monkeypatch.setitem(sys.modules, "chatterbox.mtl_tts", module)
+
+
+def _voice() -> bytes:
+    buffer = io.BytesIO()
+    sf.write(buffer, (0.2 * np.sin(np.linspace(0, 300, 22050))).astype(np.float32), 22050, format="WAV")
+    return buffer.getvalue()
+
+
+def _provider(**settings):
+    return get_tts_provider("chatterbox", AudiobookConfig(**settings), device="cpu")
+
+
+class TestChatterbox:
+
+    def test_loads_v3_explicitly(self, chatterbox):
+        _provider().synthesize("Text.", _voice(), return_bytes=True)
+        assert _FakeChatterbox.instances[-1].t3_model == "v3"
+
+    @pytest.mark.parametrize("language, code", [("English", "en"), ("german", "de"), ("Chinese", "zh")])
+    def test_book_language_is_the_language_id(self, chatterbox, language, code):
+        audio, duration = _provider(language=language).synthesize("Some text.", _voice(), return_bytes=True)
+        request = _FakeChatterbox.instances[-1].requests[-1]
+        assert request["language_id"] == code and request["text"] == "Some text."
+        assert os.path.isfile(request["audio_prompt_path"]) or request["audio_prompt_path"]
+        assert duration == pytest.approx(1.0) and sf.info(io.BytesIO(audio)).samplerate == 24000
+
+    def test_unsupported_language_is_refused(self, chatterbox):
+        with pytest.raises(RuntimeError, match="does not speak"):
+            _provider(language="Klingon").synthesize("Text.", _voice(), return_bytes=True)
+
+    def test_a_reference_clip_is_required(self, chatterbox):
+        with pytest.raises(Exception):
+            _provider().synthesize("Text.", b"", return_bytes=True)
+
+    def test_registry_alias_and_info(self):
+        info = get_tts_provider("chatterbox-v3", AudiobookConfig(), device="cpu").INFO
+        assert info.name == "chatterbox" and info.commercial_use and info.supports_voice_clone
+        assert info.transcript == "unused" and "retired" in info.description
