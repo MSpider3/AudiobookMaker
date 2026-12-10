@@ -160,6 +160,10 @@ class AudiobookConfig:
     bitrate_kbps:        int   = 64       # Audio encoding bitrate (kbps)
     channels:            int   = 1        # Audio channels (1 = mono, 2 = stereo)
 
+    # ── Optional extras (both off by default) ─────────────────────────────────
+    book_credits:        bool  = False    # speak opening and closing credits as extra chapters
+    retail_check:        bool  = False    # write an ACX-style "<Book> - retail check.txt" report (never blocks)
+
     # ── Parallelism & Hardware Optimization ───────────────────────────────────
     parallel_mode:       str   = "auto"   # "chunks" | "chapters" | "auto"
     gpu_count:           int   = 0       # 0 = auto-detect at runtime

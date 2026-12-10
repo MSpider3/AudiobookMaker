@@ -1134,7 +1134,7 @@ _UI_KEYS: tuple[str, ...] = (
     "sample_rate", "bitrate_kbps", "channels", "true_peak",
     "force_reprocess", "export_text",
     # Output
-    "single_file_mode", "export_lrc", "export_srt", "export_vtt",
+    "single_file_mode", "export_lrc", "export_srt", "export_vtt", "book_credits", "retail_check",
     "regen_missing", "resume_incomplete_chunks",
     "pronunciation_file", "pronunciation_table",
 )
@@ -1249,6 +1249,8 @@ def _build_config(
         export_lrc=bool(get("export_lrc")),
         export_srt=bool(get("export_srt")),
         export_vtt=bool(get("export_vtt")),
+        book_credits=bool(get("book_credits")),
+        retail_check=bool(get("retail_check")),
         single_file_mode=bool(get("single_file_mode")),
         max_chapter_retries=max(0, _num(ui.get("max_chapter_retries"), base.max_chapter_retries, int)),
         force_reprocess=bool(get("force_reprocess")),
@@ -2522,7 +2524,7 @@ _RESTORE_SLOTS: tuple[str, ...] = (
     "parallel_mode", "torch_compile", "quantization",
     "sample_rate", "bitrate_kbps", "channels", "true_peak",
     "export_text",
-    "single_file_mode", "export_lrc", "export_srt", "export_vtt",
+    "single_file_mode", "export_lrc", "export_srt", "export_vtt", "book_credits", "retail_check",
     "regen_missing", "resume_incomplete_chunks",
     "pronunciation_table", "epub_ocr", "page_ranges",
     "chapter_panel", "selected_chapters", "all_choices", "json_selected",
@@ -3195,6 +3197,8 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
             "export_lrc": flag("export_lrc"),
             "export_srt": flag("export_srt"),
             "export_vtt": flag("export_vtt"),
+            "book_credits": flag("book_credits"),
+            "retail_check": flag("retail_check"),
             "regen_missing": flag("regen_missing"),
             "resume_incomplete_chunks": flag("resume_incomplete_chunks"),
             "pronunciation_table": gr.update(value=_pronunciation_rows(settings.get("pronunciation_map"))),
@@ -4281,6 +4285,15 @@ def build_app() -> gr.Blocks:
                     C["export_lrc"] = gr.Checkbox(label="📜 Timed LRC text", value=base.export_lrc)
                     C["export_srt"] = gr.Checkbox(label="🎬 SRT subtitles", value=base.export_srt)
                     C["export_vtt"] = gr.Checkbox(label="WebVTT subtitles", value=base.export_vtt)
+                with gr.Row():
+                    C["book_credits"] = gr.Checkbox(
+                        label="🎙️ Spoken opening and closing credits", value=base.book_credits,
+                        info="Title, author and narrator are read as two extra short chapters.",
+                    )
+                    C["retail_check"] = gr.Checkbox(
+                        label="🛒 Retail (ACX-style) check report", value=base.retail_check,
+                        info="Writes a text report next to the book; never blocks.",
+                    )
                 with gr.Row():
                     C["regen_missing"] = gr.Checkbox(
                         label="🔄 Re-generate completed chapters whose audio file is missing",
