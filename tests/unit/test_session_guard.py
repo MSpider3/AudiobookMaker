@@ -1,0 +1,106 @@
+"""SessionGuard: environment detection, deadline cancel, progress save (fake clock/env)."""
+
+from __future__ import annotations
+
+import os
+import sys
+import zipfile
+
+import pytest
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from audiobook_factory.config import CancelToken
+from audiobook_factory.session_guard import SessionGuard, detect_environment
+
+_HOUR = 3600.0
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1_000_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _make(env, tmp_path, clock=None, **kw):
+    out = tmp_path / "out"
+    out.mkdir(exist_ok=True)
+    (out / "generation_progress.json").write_text("{}")
+    cancel = CancelToken()
+    logs: list[str] = []
+    calls: list[tuple] = []
+    clock = clock or _Clock()
+    guard = SessionGuard(
+        cancel, str(out), logs.append, env=env, clock=clock,
+        notify_fn=lambda *a: calls.append(a), start_epoch=clock.now,
+        archive_dir=str(tmp_path / "arch"), **kw,
+    )
+    os.makedirs(tmp_path / "arch", exist_ok=True)
+    return guard, cancel, clock, logs, calls
+
+
+def test_detects_environments():
+    assert detect_environment({"KAGGLE_KERNEL_RUN_TYPE": "Interactive"}) == "kaggle"
+    assert detect_environment({"COLAB_RELEASE_TAG": "x"}) == "colab"
+    assert detect_environment({}) == "local"
+
+
+def test_local_env_never_triggers(tmp_path):
+    guard, cancel, clock, _, calls = _make({}, tmp_path)
+    clock.now += 100 * _HOUR
+    assert guard.check() is False
+    assert not cancel.is_cancelled
+    guard.start()
+    assert guard.finish() == "" and calls == []
+
+
+def test_opt_out_env_disables_guard(tmp_path):
+    guard, cancel, clock, _, _ = _make({"KAGGLE_URL_BASE": "x", "ABM_SESSION_GUARD": "off"}, tmp_path)
+    clock.now += 100 * _HOUR
+    assert guard.check() is False and not cancel.is_cancelled
+
+
+def test_kaggle_triggers_at_deadline_cancels_saves_and_notifies(tmp_path):
+    guard, cancel, clock, logs, calls = _make({"KAGGLE_KERNEL_RUN_TYPE": "Batch"}, tmp_path)
+    clock.now += 11 * _HOUR
+    assert guard.check() is False and not cancel.is_cancelled
+    clock.now += 0.25 * _HOUR
+    assert guard.check() is True and cancel.is_cancelled
+    archive = guard.finish()
+    assert archive.endswith("abm_progress.zip")
+    with zipfile.ZipFile(archive) as zf:
+        assert any(n.endswith("generation_progress.json") for n in zf.namelist())
+    assert calls and "progress saved" in calls[0][2]
+    assert any("RESTORE_FROM" in line for line in logs)
+
+
+def test_deadline_env_override(tmp_path):
+    guard, cancel, clock, _, _ = _make({"KAGGLE_URL_BASE": "x", "ABM_SESSION_DEADLINE_MIN": "10"}, tmp_path)
+    clock.now += 11 * 60
+    assert guard.check() is True
+
+
+def test_colab_copies_to_drive_when_mounted(tmp_path):
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    guard, cancel, clock, _, calls = _make({"COLAB_RELEASE_TAG": "x"}, tmp_path, drive_root=str(drive))
+    clock.now += 11 * _HOUR
+    assert guard.check() is True
+    dest = guard.finish()
+    assert dest == str(drive / "AudiobookMaker" / "abm_progress.zip") and os.path.isfile(dest)
+    assert "Google Drive" in calls[0][2]
+
+
+def test_colab_without_drive_warns(tmp_path):
+    guard, cancel, clock, logs, calls = _make(
+        {"COLAB_GPU": "1"}, tmp_path, drive_root=str(tmp_path / "missing")
+    )
+    clock.now += 11 * _HOUR
+    guard.check()
+    guard.finish()
+    assert any("not mounted" in line for line in logs)
+    assert "Drive not mounted" in calls[0][2]

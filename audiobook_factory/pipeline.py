@@ -71,6 +71,7 @@ from audiobook_factory.config import (  # noqa: F401
 )
 from audiobook_factory.chunk_planner import _chunk  # noqa: F401
 from audiobook_factory.notify import notify
+from audiobook_factory.session_guard import SessionGuard
 from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hms as _format_hms  # noqa: F401
 from audiobook_factory.text_extractor import ExtractedChapter
 from audiobook_factory.text_processing import smart_sentence_splitter
@@ -539,12 +540,17 @@ def run_pipeline(
 ) -> list[str]:
     """Run the pipeline and send the optional "done" / "failed" notification (see notify.py)."""
     started = time.monotonic()
+    cancel = cancel or CancelToken()
+    guard = SessionGuard(cancel, config.output_dir, log_queue.put)  # no-op off Kaggle/Colab
+    guard.start()
     try:
         files = _run_pipeline(config, chapters, log_queue, prog_queue, cancel)
     except Exception as exc:  # cancellation is a BaseException and is not reported
         if not (cancel and cancel.is_cancelled):
             notify("failed", f"Audiobook failed: {config.book_title}", f"{type(exc).__name__}: {str(exc)[:300]}")
         raise
+    finally:
+        guard.finish()
     # A cancelled run returns normally with the files saved so far: not "done".
     if not config.preview_mode and not (cancel and cancel.is_cancelled):
         notify(
