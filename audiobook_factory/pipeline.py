@@ -755,6 +755,7 @@ def _run_pipeline(
     # ── Shared TTS Provider / GPU Pool Setup ──────────────────────────────────
     from audiobook_factory.chunk_verifier import ChunkVerifier
     from audiobook_factory.gpu_pool import GPUPoolManager
+    from audiobook_factory.tts_providers.registry import canonical_name as canonical_provider_name
 
     # Free the Voice Studio's cached preview model (if any) before the
     # real generation run claims GPU memory for its own provider pool —
@@ -770,6 +771,11 @@ def _run_pipeline(
         gpu_count_override=config.gpu_count,
         # Taken with the pool so another engine cannot evict it before the run starts.
         begin_job=True,
+        # A second book on the same engine with another model/precision must reload.
+        load_key=(
+            canonical_provider_name(config.tts_provider_name), config.tts_model_name,
+            config.quantization, recommended_dtype, config.gpu_count,
+        ),
     )
     log(f"[Pipeline] Devices : {', '.join(pool.devices)}")
 

@@ -15,6 +15,7 @@ import logging
 import queue
 import threading
 import time
+from collections.abc import Hashable
 from typing import Any, Callable, Generator, TYPE_CHECKING
 
 import torch
@@ -249,6 +250,8 @@ class ProviderPool:
         # Runs using this pool (begin_job/end_job): it must not be evicted
         # between their chapters, when no provider happens to be checked out.
         self._jobs: int = 0
+        # Set by GPUPoolManager.get_pool: what the loaded model was built from.
+        self.load_key: Hashable | None = None
         self._closed: bool = False
 
         logger.info(
@@ -578,6 +581,7 @@ class GPUPoolManager:
         gpu_count_override: int = 0,
         keep_other_providers: bool = False,
         begin_job: bool = False,
+        load_key: Hashable | None = None,
     ) -> ProviderPool:
         """Retrieve or construct the ProviderPool for a given provider name.
 
@@ -601,6 +605,11 @@ class GPUPoolManager:
             begin_job: If True, call :meth:`ProviderPool.begin_job` on the
                 pool under the manager lock, so another provider cannot evict
                 it before the run starts. The caller must call ``end_job()``.
+            load_key: What the loaded model depends on besides the name (model,
+                quantization, dtype, GPU count). A loaded pool is reused only
+                when its key equals this one (``None`` accepts any pool); a
+                different key rebuilds the pool after freeing the old one, or
+                raises while that pool is busy.
 
         A load runs without the manager lock. The provider is reserved first,
         so concurrent callers for it wait for that one load (and get its
@@ -618,7 +627,8 @@ class GPUPoolManager:
         while True:
             with self._manager_lock:
                 pool = self._pools.get(provider_name)
-                if pool is not None:
+                stale = pool is not None and load_key is not None and getattr(pool, "load_key", None) != load_key
+                if pool is not None and not stale:
                     if begin_job:
                         pool.begin_job()
                     return pool
@@ -639,6 +649,14 @@ class GPUPoolManager:
                                 name, provider_name,
                             )
                             evicted.append(self._pools.pop(name))
+                    elif stale:
+                        if not pool.is_idle:
+                            raise RuntimeError(
+                                f"Cannot reload TTS provider '{provider_name}' with new settings: "
+                                "it is still in a run or mid-synthesis."
+                            )
+                        logger.info("[gpu_pool] %s settings changed: reloading the model.", provider_name)
+                        evicted.append(self._pools.pop(provider_name))
                     pending = Future()
                     self._loading[provider_name] = pending
                     generation = self._generation
@@ -650,6 +668,7 @@ class GPUPoolManager:
             for old_pool in evicted:
                 old_pool.cleanup()
             pool = self._build_pool(provider_name, provider_factory, min_vram_gb, gpu_count_override)
+            pool.load_key = load_key
         except BaseException as exc:
             with self._manager_lock:
                 del self._loading[provider_name]
