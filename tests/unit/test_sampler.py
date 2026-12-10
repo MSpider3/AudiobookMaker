@@ -140,3 +140,58 @@ def test_backend_generating_or_unreadable_refuses_the_trial():
     assert "generating" in ui_sampler.backend_problem(_App(True, [{"status": "running"}]))
     assert "generating" in ui_sampler.backend_problem(_App(True, [{"status": "queued"}]))
     assert ui_sampler.backend_problem(_App(True, fail=True))
+
+
+def test_preview_trial_stops_when_the_backend_becomes_busy_and_still_releases(tmp_path):
+    from audiobook_factory.config import AudiobookConfig
+
+    cfg = AudiobookConfig(tts_provider_name="qwen")
+    made, released = [], []
+    answers = iter(["", "⚠️ The backend is generating a book."])
+
+    def synthesize(take_cfg, text):
+        made.append(1)
+        return _wav_bytes()
+
+    trial = ui_sampler.preview_trial(synthesize, cfg, lambda: released.append(True), lambda: next(answers))
+    with pytest.raises(TrialRefused, match="Stopped: The backend is generating"):
+        trial([TrialVariant("qwen", "a", {}), TrialVariant("qwen", "b", {})],
+              "v.wav", "", "Text.", str(tmp_path / "o"), "English", "cuda:0")
+    assert made == [1] and released == [True]
+
+
+class _BookApp:
+    def __init__(self, chapters=(), problem="", boom=False):
+        self.chapters, self.problem, self.boom = list(chapters), problem, boom
+
+    def _file_path(self, f):
+        return f
+
+    def _selection_inputs(self, *a):
+        return ["sel"], "", self.problem
+
+    def _extract_chapters(self, path, selection, page_ranges, ocr, cache, language="English"):
+        if self.boom:
+            raise RuntimeError("bad file")
+        return self.chapters, cache, False
+
+    def _extraction_message(self, exc):
+        return f"extraction failed: {exc}"
+
+
+_BOOK_VALS = ("book.epub", None, "", False, None, [], [], "English")
+
+
+def test_auto_tune_text_is_chapter_one_not_the_textbox():
+    from types import SimpleNamespace as NS
+    text, problem = ui_sampler.chapter_one_text(
+        _BookApp([NS(text="Chapter one text."), NS(text="Chapter two text.")]), _BOOK_VALS)
+    assert (text, problem) == ("Chapter one text.", "")
+
+
+def test_chapter_one_text_explains_what_is_missing():
+    from types import SimpleNamespace as NS
+    assert "Upload a book" in ui_sampler.chapter_one_text(_BookApp(), ("",) + _BOOK_VALS[1:])[1]
+    assert ui_sampler.chapter_one_text(_BookApp(problem="pick chapters"), _BOOK_VALS) == ("", "pick chapters")
+    assert "extraction failed" in ui_sampler.chapter_one_text(_BookApp(boom=True), _BOOK_VALS)[1]
+    assert "no text" in ui_sampler.chapter_one_text(_BookApp([NS(text="  ")]), _BOOK_VALS)[1]

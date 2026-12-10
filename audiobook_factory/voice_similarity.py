@@ -28,6 +28,21 @@ _MAX_WINDOWS: int = 6
 _ECAPA_SOURCE: str = "speechbrain/spkrec-ecapa-voxceleb"
 _WAVLM_SOURCE: str = "microsoft/wavlm-base-plus-sv"
 _LOAD_LOCK = threading.Lock()
+_ECAPA_BACKEND: str = "speechbrain-ecapa"
+_WAVLM_BACKEND: str = "wavlm-base-plus-sv"
+# WavLM x-vector cosines run higher than ECAPA's. 0.86 is the threshold in the
+# model card's example (https://huggingface.co/microsoft/wavlm-base-plus-sv);
+# the card says the optimum is dataset-dependent: calibrate on Kaggle.
+_WAVLM_DEFAULT_FLOOR: float = 0.86
+
+
+def floor_for(backend: str, configured: float) -> float:
+    """The similarity floor that fits *backend*'s score scale.
+
+    The user's *configured* floor is on the ECAPA scale (default 0.5); WavLM
+    scores differently, so it uses its own default instead.
+    """
+    return _WAVLM_DEFAULT_FLOOR if backend == _WAVLM_BACKEND else float(configured)
 
 
 def cosine(a: np.ndarray, b: np.ndarray) -> float:
@@ -83,11 +98,11 @@ class VoiceSimilarity:
                 return
             try:
                 self._fn = self._load_ecapa()
-                self.backend = "speechbrain-ecapa"
+                self.backend = _ECAPA_BACKEND
             except Exception as exc:
                 logger.info("[voice] SpeechBrain unavailable (%s); using WavLM x-vector.", exc)
                 self._fn = self._load_wavlm()
-                self.backend = "wavlm-base-plus-sv"
+                self.backend = _WAVLM_BACKEND
             logger.info("[voice] Speaker model %s loaded on %s.", self.backend, self.device)
 
     def _load_ecapa(self) -> Any:
@@ -120,6 +135,14 @@ class VoiceSimilarity:
                 out = model(**{k: v.to(self.device) for k, v in inputs.items()})
             return out.embeddings.squeeze().float().cpu().numpy()
         return fn
+
+    def floor(self, configured: float) -> float:
+        """Floor for the loaded model (see :func:`floor_for`); loads the model if needed."""
+        self._load()
+        used = floor_for(self.backend, configured)
+        logger.info("[voice] Similarity floor %.2f for %s (configured %.2f is for ECAPA).",
+                    used, self.backend, float(configured))
+        return used
 
     def embed(self, wav: np.ndarray, sr: int) -> np.ndarray:
         """Embedding of the first 20 s of *wav* (any rate, mono or stereo)."""

@@ -75,6 +75,7 @@ def _safe_name(name: str) -> str:
 
 def preview_trial(
     synthesize: Callable[[Any, str], bytes], cfg: Any, release: Callable[[], None] | None = None,
+    check: Callable[[], str] | None = None,
 ) -> Callable[..., list[TrialResult]]:
     """A ``trial`` (same call as ``try_engines``) that speaks each take with *synthesize*.
 
@@ -83,7 +84,9 @@ def preview_trial(
     model next to it. A take of the book's own engine keeps every setting of
     *cfg* (model size, quantization...) plus the take's overrides; another
     engine starts from its recommended settings. *release* runs after the last
-    take (frees the local preview model before Whisper loads).
+    take (frees the local preview model before Whisper loads). *check*
+    returns a reason to stop ("" to go on); it runs before each take and a
+    stop raises ``TrialRefused`` (the takes so far are dropped).
     """
     from audiobook_factory.engine_trial import _variant_config
 
@@ -95,6 +98,7 @@ def preview_trial(
         results: list[TrialResult] = []
         try:
             for item in items:
+                auto_tune.stop_if_busy(check)
                 variant = item if isinstance(item, TrialVariant) else TrialVariant(engine=str(item))
                 result = TrialResult(engine=variant.engine, label=variant.label, settings=dict(variant.overrides))
                 results.append(result)
@@ -143,6 +147,27 @@ def backend_problem(app: Any) -> str:
     return "⚠️ The backend is generating a book. Try again after it finishes." if busy else ""
 
 
+def chapter_one_text(app: Any, book_vals: tuple[Any, ...]) -> tuple[str, str]:
+    """``(text of the book's first chapter, "")`` or ``("", why not)``.
+
+    *book_vals* are the book inputs: file, scan, page ranges, OCR, chapter
+    cache, choices, selection, language. The first chapter of the selection.
+    """
+    file_obj, scan, ranges, ocr, cache, choices, selected, language = book_vals
+    path = app._file_path(file_obj)
+    if not path:
+        return "", "⚠️ Upload a book on the Book tab first."
+    selection, page_ranges, problem = app._selection_inputs(scan, ranges, choices, selected)
+    if problem:
+        return "", problem
+    try:
+        chapters, _cache, _reused = app._extract_chapters(path, selection, page_ranges, ocr, cache, language=language)
+    except Exception as exc:
+        return "", app._extraction_message(exc)
+    first = next((c.text for c in (chapters or []) if c.text and c.text.strip()), "")
+    return (first, "") if first else ("", "⚠️ Chapter 1 has no text.")
+
+
 def _current_variant(cfg: Any) -> TrialVariant:
     return TrialVariant(cfg.tts_provider_name, "current", {
         "temperature": cfg.temperature, "top_p": cfg.top_p, "speed": cfg.speed,
@@ -160,6 +185,8 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
     from audiobook_factory.tts_providers import list_providers
 
     cfg_inputs = [C[key] for key in cfg_keys]
+    book_inputs = [C["book_file"], C["scan_state"], C["page_ranges"], C["epub_ocr"],
+                   C["chapters_cache"], C["all_choices"], C["selected_chapters"], C["language"]]
 
     def prepare(vals: tuple[Any, ...]) -> tuple[Any, str]:
         """The config, or a message why a trial cannot run."""
@@ -178,7 +205,8 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
     def hooks(cfg: Any) -> dict[str, Any]:
         """Takes go through Test Voice: the backend's model, or a local one under the GPU guard."""
         if app.is_api_healthy():
-            return {"trial": preview_trial(app._synthesize_preview, cfg), "guard": contextlib.nullcontext}
+            return {"trial": preview_trial(app._synthesize_preview, cfg, check=lambda: backend_problem(app)),
+                    "guard": contextlib.nullcontext}
         import audiobook_factory.pipeline as pipeline
         return {"trial": preview_trial(app._synthesize_preview, cfg, pipeline._cleanup_preview_provider),
                 "guard": gpu_exclusive}
@@ -204,10 +232,14 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
         from audiobook_factory.engine_trial import table
         return [table(results), *players(results)]
 
-    def on_tune(text, *vals):
+    def on_tune(*all_vals):
+        book_vals, vals = all_vals[:len(book_inputs)], all_vals[len(book_inputs):]
         cfg, problem = prepare(vals)
         if cfg is None or problem:
             return [problem or "", None, *players([])]
+        text, problem = chapter_one_text(app, book_vals)
+        if problem:
+            return [problem, None, *players([])]
         out = tempfile.mkdtemp(prefix="abm_tune_")
         base = {"temperature": cfg.temperature, "top_p": cfg.top_p, "speed": cfg.speed,
                 "tts_options": dict(cfg.tts_options or {})}
@@ -215,7 +247,7 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
             report = auto_tune.run_auto_tune(
                 text, cfg.tts_provider_name, base, cfg.voice_file, cfg.voice_transcript, out,
                 language=cfg.language, info=app._provider_info(cfg.tts_provider_name),
-                floor=cfg.verify_min_voice_similarity, **hooks(cfg),
+                floor=cfg.verify_min_voice_similarity, check=lambda: backend_problem(app), **hooks(cfg),
             )
         except (TrialRefused, ValueError) as exc:
             return [f"⚠️ {exc}", None, *players([])]
@@ -270,10 +302,8 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
         best_state = gr.State(None)
         use = gr.Button("Use this")
         use_note = gr.Markdown()
-        book_inputs = [C["book_file"], C["scan_state"], C["page_ranges"], C["epub_ocr"],
-                       C["chapters_cache"], C["all_choices"], C["selected_chapters"], C["language"]]
         fill.click(fill_text, inputs=book_inputs, outputs=[text, status])
         run.click(on_sample, inputs=[mode, text, engines, *cfg_inputs], outputs=[status, *slots])
-        tune.click(on_tune, inputs=[text, *cfg_inputs], outputs=[status, best_state, *slots])
+        tune.click(on_tune, inputs=[*book_inputs, *cfg_inputs], outputs=[status, best_state, *slots])
         use.click(on_use, inputs=[best_state, C["tts_options"]],
                   outputs=[C["temperature"], C["top_p"], C["speed"], C["tts_options"], use_note])
