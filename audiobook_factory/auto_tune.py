@@ -129,28 +129,38 @@ class Take:
     error: str = ""
     word_error: float | None = None
     similarity: float | None = None
+    score_error: str = ""
 
 
 def pick_best(takes: list[Take], floor: float) -> tuple[Take | None, str]:
     """The take to use, and a warning ("" when there is none).
 
     Lowest word errors among takes at or above *floor* similarity; a take
-    without a similarity score counts as passing. When none passes, the most
-    similar take, with a warning.
+    without a similarity score counts as passing. A take whose speech could
+    not be recognised is never ranked (no pick on similarity alone); when
+    none could be scored there is no pick. When none passes the floor, the
+    most similar scored take, with a warning.
     """
-    scored = [t for t in takes if t.ok and t.word_error is not None]
-    if not scored:
+    usable = [t for t in takes if t.ok]
+    if not usable:
         return None, "No take could be scored; keep your current settings."
+    scored = [t for t in usable if t.word_error is not None]
+    skipped = [t for t in usable if t.word_error is None]
+    reason = next((t.score_error for t in skipped if t.score_error), "speech recognition unavailable")
+    if not scored:
+        return None, f"Could not score the takes (speech recognition failed: {reason}). Free the GPU or try again."
+    note = (f" Not scored (speech recognition failed: {reason}): {', '.join(t.label for t in skipped)}."
+            if skipped else "")
     passing = [t for t in scored if t.similarity is None or t.similarity >= floor]
     if passing:
         best = min(passing, key=lambda t: (t.word_error, -(t.similarity or 0.0)))
         if all(t.similarity is None for t in scored):
-            return best, "Voice similarity could not be measured; chosen by word errors only."
-        return best, ""
+            return best, "Voice similarity could not be measured; chosen by word errors only." + note
+        return best, note.strip()
     best = max(scored, key=lambda t: t.similarity or 0.0)
     return best, (
         f"No take sounded close enough to the narrator (similarity floor {floor:.2f}); "
-        f"showing the closest one, '{best.label}'. Check the reference clip."
+        f"showing the closest one, '{best.label}'. Check the reference clip." + note
     )
 
 
@@ -262,6 +272,7 @@ def run_auto_tune(
     wer_fn: Callable[..., None] = _default_wer,
     similarity: Callable[[str, str], float | None] | None = None,
     check: Callable[[], str] | None = None,
+    score_device: str | None = None,
 ) -> TuneReport:
     """Tries the candidate settings on a slice of chapter 1 and scores them.
 
@@ -269,7 +280,8 @@ def run_auto_tune(
     :func:`engine_trial.gpu_exclusive`), so it is refused while a book is
     generating and no book starts in the middle of it. *check* returns a
     reason to stop ("" to go on); it runs before each take is scored, and the
-    models of this process are freed when it stops. The model hooks
+    models of this process are freed when it stops. *score_device* is where
+    Whisper and the speaker model run (None: ``device`` and the CPU). The model hooks
     (``trial``, ``wer_fn``, ``similarity``) are injectable for tests.
 
     Raises
@@ -296,15 +308,16 @@ def run_auto_tune(
             results = trial(variants, voice, transcript, sample, out_dir, language, device)
             stop_if_busy(check)
             if check is None:
-                wer_fn(results, sample, language, device)
+                wer_fn(results, sample, language, score_device or device)
             else:
-                wer_fn(results, sample, language, device, check=lambda: stop_if_busy(check))
+                wer_fn(results, sample, language, score_device or device, check=lambda: stop_if_busy(check))
             if similarity is None:
-                similarity, resolve_floor, close = voice_similarity_scorer("cpu")
+                similarity, resolve_floor, close = voice_similarity_scorer(score_device or "cpu")
             takes = []
             for variant, result in zip(variants, results):
                 take = Take(label=variant.label, overrides=variant.overrides, wav_path=result.wav_path,
-                            ok=result.ok, error=result.error, word_error=result.word_error)
+                            ok=result.ok, error=result.error, word_error=result.word_error,
+                            score_error=getattr(result, "score_error", ""))
                 if result.ok:
                     stop_if_busy(check)
                     try:

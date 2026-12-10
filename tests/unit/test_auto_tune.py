@@ -276,3 +276,63 @@ class TestFloorFollowsTheLoadedModel:
             trial=_fake_trial, wer_fn=_fake_wer({"current": 0.1, "steadier": 0.1, "livelier": 0.1, "very steady": 0.1}),
         )
         assert report.floor == 0.86 and report.best is not None and "close enough" in report.warning
+
+
+class TestFailedSpeechRecognitionIsNotAScore:
+
+    def test_unscored_takes_give_no_pick_and_the_reason(self):
+        takes = [Take(label=n, ok=True, word_error=None, similarity=0.9, score_error="CUDA out of memory")
+                 for n in ("current", "steadier")]
+        best, warning = pick_best(takes, 0.5)
+        assert best is None
+        assert warning == ("Could not score the takes (speech recognition failed: CUDA out of memory). "
+                           "Free the GPU or try again.")
+
+    def test_partly_scored_ranks_only_the_scored_and_names_the_skipped(self):
+        takes = [Take(label="a", ok=True, word_error=0.2, similarity=0.9),
+                 Take(label="b", ok=True, word_error=None, similarity=0.99, score_error="boom")]
+        best, warning = pick_best(takes, 0.5)
+        assert best.label == "a" and "b" in warning and "boom" in warning
+
+    def test_failed_transcription_leaves_word_error_unset_with_the_reason(self, tmp_path, monkeypatch):
+        import numpy as np
+        import soundfile as sf
+        from audiobook_factory import chunk_verifier
+
+        class _Verifier:
+            last_error = ""
+
+            def __init__(self, *a, **k):
+                pass
+
+            def _transcribe(self, samples, rate, device):
+                raise RuntimeError("CUDA out of memory")
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(chunk_verifier, "ChunkVerifier", _Verifier)
+        wav = tmp_path / "t.wav"
+        sf.write(str(wav), np.zeros(1600, dtype="float32"), 16000)
+        result = TrialResult(engine="e", ok=True, wav_path=str(wav))
+        engine_trial.score_with_whisper([result], "Some text.", "English", "cuda:0")
+        assert result.word_error is None and "out of memory" in result.score_error
+
+
+class TestScoringDevice:
+
+    def _torch(self, monkeypatch, free_gb):
+        gb = 1024 ** 3
+        cuda = SimpleNamespace(is_available=lambda: True, device_count=lambda: len(free_gb),
+                               mem_get_info=lambda i: (int(free_gb[i] * gb), 16 * gb))
+        monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
+
+    def test_picks_the_gpu_with_more_free_memory(self, monkeypatch):
+        import ui_sampler
+        self._torch(monkeypatch, [1.0, 9.0])
+        assert ui_sampler.scoring_device() == "cuda:1"
+
+    def test_uses_the_cpu_when_no_gpu_has_room(self, monkeypatch):
+        import ui_sampler
+        self._torch(monkeypatch, [0.5, 2.0])
+        assert ui_sampler.scoring_device() == "cpu"

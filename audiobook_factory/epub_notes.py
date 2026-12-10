@@ -36,6 +36,7 @@ _BODY_ROLES: frozenset[str] = frozenset({"doc-footnote", "doc-endnote", "doc-rea
 _REF_CLASS = re.compile(r"note-?ref|footnote-?(?:ref|link|call|anchor)|endnote-?(?:ref|link)|\bfn-?ref|\bfootnote\b|\bendnote\b", re.I)
 _MARKER = re.compile(r"^[\[(]?(?:\d{1,3}|[*†‡§]+|[a-z])[\])]?$")
 _LEADING_MARKER = re.compile(r"^[\[(]?(?:\d{1,3}|[*†‡§]+)[\])]?[.:]?\s+")
+_LEFTOVER_PUNCT = re.compile(r"^[\s.:;,)\]]+")
 _BACKLINK_TEXT = frozenset({"↩", "↩︎", "↑", "^", "back", "return", "⬆", "‸"})
 _BLOCKS: tuple[str, ...] = ("p", "li", "aside", "div", "dd", "section", "td", "blockquote")
 _SENTENCE_END = re.compile(r"[.!?…][\"'”’)\]]*(?=\s|$)")
@@ -104,7 +105,8 @@ def note_text(block: Any) -> str:
         if "backlink" in _types(back) or str(back.get("role") or "").lower() == "doc-backlink" or label in _BACKLINK_TEXT:
             back.decompose()
     text = " ".join(block.get_text(" ").split())
-    text = _LEADING_MARKER.sub("", text).strip()
+    text = _LEADING_MARKER.sub("", text)
+    text = _LEFTOVER_PUNCT.sub("", text).strip()   # what a removed marker link leaves: ". The old arch..."
     # A whole list of notes (or a chapter paragraph reached by a back link) is not a note.
     return text if len(text) <= _MAX_NOTE_CHARS else ""
 

@@ -93,6 +93,7 @@ class TrialResult:
     error: str = ""
     word_error: float | None = None
     heard: str = ""
+    score_error: str = ""   # why word_error is None although the take is ok
 
     @property
     def speed_x(self) -> float:
@@ -264,8 +265,14 @@ def score_with_whisper(results: list[TrialResult], text: str, language: str = "E
                 continue
             if check is not None:
                 check()
-            samples, rate = sf.read(result.wav_path, dtype="float32")
-            heard = verifier._transcribe(samples, rate, device) or ""
+            try:
+                samples, rate = sf.read(result.wav_path, dtype="float32")
+                heard = verifier._transcribe(samples, rate, device)
+            except Exception as exc:  # e.g. CUDA out of memory: unscored, never "100% errors"
+                heard, verifier.last_error = None, str(exc) or type(exc).__name__
+            if heard is None:
+                result.score_error = verifier.last_error or "speech recognition unavailable"
+                continue
             result.heard = heard
             result.word_error = round(error_rate(text, heard), 3)
     finally:

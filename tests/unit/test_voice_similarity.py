@@ -238,3 +238,15 @@ class TestConfig:
     def test_similarity_floor_out_of_range_is_rejected(self):
         with pytest.raises(ValueError):
             validate(AudiobookConfig(verify_min_voice_similarity=2.0))
+
+
+class TestShortChunks:
+
+    def test_chunk_under_two_seconds_skips_the_voice_check_and_passes(self, fake_model, narrator):
+        fake_model.sims = [0.1]   # would be flagged if scored
+        verdict = _verifier(narrator, mode="off").check("No.", _wav(1.0), 1.0, device="cpu")
+        assert verdict.ok and fake_model.built == 0
+
+    def test_chunk_of_two_seconds_is_still_checked(self, fake_model, narrator):
+        fake_model.sims = [0.1]
+        assert not _verifier(narrator, mode="off").check(_TEXT, _wav(2.5), 2.5, device="cpu").ok

@@ -27,7 +27,7 @@ from audiobook_factory.engine_trial import TrialRefused, TrialResult, TrialVaria
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["MODE_BOOK", "MODE_ENGINES", "plan_sample", "run_sample", "preview_trial", "backend_problem", "build_tab"]
+__all__ = ["MODE_BOOK", "MODE_ENGINES", "plan_sample", "run_sample", "preview_trial", "backend_problem", "scoring_device", "build_tab"]
 
 MODE_BOOK: str = "Start of the book, current settings"
 MODE_ENGINES: str = "One paragraph, several engines"
@@ -147,6 +147,12 @@ def backend_problem(app: Any) -> str:
     return "⚠️ The backend is generating a book. Try again after it finishes." if busy else ""
 
 
+def scoring_device() -> str:
+    """Device for Whisper and the speaker model here: the freest GPU with room, else the CPU."""
+    from audiobook_factory.chunk_verifier import SCORING_MIN_FREE_GB, ChunkVerifier
+    return ChunkVerifier._freest_device(SCORING_MIN_FREE_GB)
+
+
 def chapter_one_text(app: Any, book_vals: tuple[Any, ...]) -> tuple[str, str]:
     """``(text of the book's first chapter, "")`` or ``("", why not)``.
 
@@ -246,7 +252,7 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
         try:
             report = auto_tune.run_auto_tune(
                 text, cfg.tts_provider_name, base, cfg.voice_file, cfg.voice_transcript, out,
-                language=cfg.language, info=app._provider_info(cfg.tts_provider_name),
+                language=cfg.language, score_device=scoring_device(), info=app._provider_info(cfg.tts_provider_name),
                 floor=cfg.verify_min_voice_similarity, check=lambda: backend_problem(app), **hooks(cfg),
             )
         except (TrialRefused, ValueError) as exc:
