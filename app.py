@@ -91,6 +91,7 @@ from audiobook_factory.config import QUALITY_PRESETS, coerce_option, validate  #
 from audiobook_factory.book_metadata import read_epub_metadata  # noqa: E402
 from audiobook_factory.estimate import estimate_audio_seconds, format_estimate  # noqa: E402
 from audiobook_factory import SOURCE_URL, ui_queue  # noqa: E402
+import ui_chunk_editor  # noqa: E402
 from audiobook_factory.utils import (  # noqa: E402
     decode_done_message, format_hms as _format_hms, is_inside as _is_inside,
 )
@@ -1151,6 +1152,7 @@ _CONFIG_FIELDS_NOT_IN_UI: frozenset[str] = frozenset({
     "output_dir",            # derived from the book title
     "redo_chapters",         # set by "Redo selected chapters"
     "redo_flagged",          # set by "Redo flagged chunks"
+    "redo_chunks",           # set by the chunk editor
     "device",                # the GPU pool picks devices
     "preview_mode",          # "Preview Chapters" has its own handler
     "retry_failed_at_end",   # always on
@@ -2125,6 +2127,31 @@ def _start_run(
         _RUNS[key] = run
     threading.Thread(target=_run_worker, args=(run, cfg, load_chapters), daemon=True).start()
     return run
+
+
+def _remake_chunks(book_dir: str, redo_map: dict[int, list[int]], request: Any) -> str:
+    """Starts a run that remakes the chunks of ``redo_map`` with the settings the book was made with."""
+    prog_path = os.path.join(book_dir, _PROGRESS_FILE_NAME)
+    session_id = _get_session_id(request)
+    if not _owns_progress(prog_path, session_id):
+        return "⚠️ Access denied: this book belongs to another session."
+    if _active_run_for(book_dir) is not None or (not is_api_healthy() and _active_local_run() is not None):
+        return "⚠️ A book is being generated. Wait for it to finish or cancel it first."
+    settings = dict(_read_progress(prog_path).get("settings") or {})
+    settings.update(
+        output_dir=book_dir, redo_chunks=redo_map, redo_flagged=False, redo_chapters=[],
+        force_reprocess=False, preview_mode=False,
+    )
+    cfg = AudiobookConfig.from_dict(settings)
+    problem = _voice_problem(cfg)
+    if problem:
+        return problem
+
+    def load_chapters(run: _Run) -> list[ExtractedChapter]:
+        return _load_cached_chapters_if_available(prog_path, None, run.add_log, session_id=session_id) or []
+
+    _start_run(cfg, session_id, load_chapters)
+    return "🔧 Remaking started. Follow it in the Generate tab (reload the page to re-attach); press Refresh here when it is done."
 
 
 def _find_backend_task(book_title: str) -> str | None:
@@ -3293,9 +3320,9 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
 
 # ── Export Config JSON ────────────────────────────────────────────────────────
 
-_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged", "preview_mode")
+_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged", "redo_chunks", "preview_mode")
 _RESUME_FIELDS: tuple[str, ...] = (
-    "status", "completed_chunks", "retry_count", "last_error", "duration", "flagged_chunks",
+    "status", "completed_chunks", "retry_count", "last_error", "duration", "flagged_chunks", "chunk_edits",
 )
 
 
@@ -4496,6 +4523,10 @@ def build_app() -> gr.Blocks:
             ui_queue.mount(sys.modules[__name__], C, client_token)   # local only; hidden elsewhere
             import ui_sampler  # noqa: E402  (the Sampler and Auto-tune tab)
             ui_sampler.build_tab(sys.modules[__name__], C, _UI_KEYS)
+            with gr.Tab("✂️ Chunks"):
+                ui_chunk_editor.build(ui_chunk_editor.Hooks(
+                    _OUTPUT_DIR, lambda book_dir: _active_run_for(book_dir) is not None, _remake_chunks,
+                ))
 
         # ══════════════════════════════════════════════════════════════════
         # EVENT WIRING

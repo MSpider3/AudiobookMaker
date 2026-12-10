@@ -149,7 +149,7 @@ class TestCancellationAndResume:
             assert len(files) == 1
             assert any("8 cached, 4 pending" in line for line in logs)
             assert provider.batch_call_count - calls_before == 1
-            assert not os.path.exists(chunk_dir), "chunk cache is removed once the chapter succeeds"
+            assert os.path.exists(chunk_dir), "chunks are kept after the chapter succeeds (chunk editor)"
 
     def test_cached_chunks_are_discarded_when_the_text_changes(self):
         class FailsOnSecondBatch(MockTTSProvider):

@@ -3,7 +3,7 @@
 Notebook sessions (Kaggle, Colab) lose their disk. Everything resume reads
 lives under the output root (default ``audiobook_output``): each book's
 ``generation_progress.json``, finished chapter files and the ``.temp_chunks``
-chunk cache of unfinished chapters. This module zips that tree (minus model
+chunks (kept for the chunk editor; unfinished chapters resume from them). This module zips that tree (minus model
 weights and the HF cache) and restores it safely.
 """
 from __future__ import annotations
@@ -30,14 +30,39 @@ def _excluded(name: str) -> bool:
     return name in _EXCLUDED_FILES or any(fnmatch.fnmatch(name.lower(), p) for p in _EXCLUDED_PATTERNS)
 
 
-def pack(output_root: str, archive_path: str) -> int:
-    """Zip ``output_root`` into ``archive_path``; returns the archive size in bytes."""
+def _finished_chunk_dirs(root: str) -> list[str]:
+    """Chunk folders (``.temp_chunks/abm_chNNN``) of chapters whose progress status is completed."""
+    finished: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        if PROGRESS_FILE_NAME not in filenames:
+            continue
+        try:
+            with open(os.path.join(dirpath, PROGRESS_FILE_NAME), encoding="utf-8") as fh:
+                chapters = json.load(fh).get("chapters", [])
+        except (OSError, ValueError):
+            continue  # unreadable progress: keep every chunk
+        for entry in chapters:
+            if isinstance(entry, dict) and entry.get("status") == "completed" and str(entry.get("num", "")).isdigit():
+                finished.append(os.path.join(dirpath, ".temp_chunks", f"abm_ch{int(entry['num']):03d}"))
+    return finished
+
+
+def pack(output_root: str, archive_path: str, include_chunks: bool = True) -> int:
+    """Zip ``output_root`` into ``archive_path``; returns the archive size in bytes.
+
+    Args:
+        include_chunks: False leaves out the chunks of finished chapters (they
+            can no longer be edited after a restore); the chunk cache of
+            unfinished chapters is always packed so they still resume.
+    """
     root = os.path.abspath(output_root)
     if not os.path.isdir(root):
         raise FileNotFoundError(f"Nothing to save: {root} does not exist.")
     archive_abs = os.path.abspath(archive_path)
     os.makedirs(os.path.dirname(archive_abs), exist_ok=True)
     tmp = archive_abs + ".part"
+    skip_dirs = () if include_chunks else tuple(d + os.sep for d in _finished_chunk_dirs(root))
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(MANIFEST_NAME, json.dumps({"output_root": root}))
         for dirpath, dirnames, filenames in os.walk(root):
@@ -45,7 +70,7 @@ def pack(output_root: str, archive_path: str) -> int:
                 full = os.path.join(dirpath, fname)
                 if full == archive_abs or full == tmp or _excluded(fname):
                     continue
-                if os.path.islink(full):
+                if os.path.islink(full) or full.startswith(skip_dirs):
                     continue
                 zf.write(full, os.path.relpath(full, root))
     os.replace(tmp, archive_abs)

@@ -211,6 +211,7 @@ class AudiobookConfig:
     selected_chapters:        list  = field(default_factory=list) # Selected chapter titles/labels
     redo_chapters:            list  = field(default_factory=list) # Chapter numbers to regenerate even if completed
     redo_flagged:             bool  = False    # Re-synthesize only the chunks flagged by verification, from the kept chunk cache
+    redo_chunks:              dict  = field(default_factory=dict)  # One-shot, from the chunk editor: {chapter: [chunk indices]} to remake; [] rebuilds the chapter from its chunks
     batch_size:               int   = 0        # TTS chunks per forward pass; 0 = size from free VRAM
 
     # ── Narration quality ─────────────────────────────────────────────────────
