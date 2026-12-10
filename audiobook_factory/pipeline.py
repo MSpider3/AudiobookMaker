@@ -71,6 +71,8 @@ from audiobook_factory.config import (  # noqa: F401
 )
 from audiobook_factory.chunk_planner import _chunk  # noqa: F401
 from audiobook_factory.notify import notify
+from audiobook_factory.credits import add_credit_tasks
+from audiobook_factory.retail_check import run_retail_check
 from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hms as _format_hms  # noqa: F401
 from audiobook_factory.text_extractor import ExtractedChapter
 from audiobook_factory.text_processing import smart_sentence_splitter
@@ -638,7 +640,7 @@ def _run_pipeline(
                     logger.debug("Could not remove %s: %s", p, exc)
 
     # ── Build per-chapter tasks ───────────────────────────────────────────────
-    tasks = _number_chapters(chapters)
+    tasks = add_credit_tasks(_number_chapters(chapters), config)
     redo = {int(n) for n in (getattr(config, "redo_chapters", None) or []) if str(n).lstrip("-").isdigit()}
 
     from dataclasses import asdict
@@ -952,6 +954,7 @@ def _run_pipeline(
                 subtitle_futures, cancel, prog_path_out, tasks, log,
             )
 
+        run_retail_check(config, output_files, log)
         export_to_audiobookshelf(config, output_files, log)
         log(f"\n[Pipeline] ✅ Complete — {len(output_files)} file(s) generated.")
         return output_files

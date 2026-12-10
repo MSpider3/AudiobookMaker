@@ -159,6 +159,8 @@ _SWITCH_FLAGS: tuple[tuple[str, str, bool], ...] = (
     ("no_normalize_text", "normalize_speech_text", False),
     ("single_file", "single_file_mode", True),
     ("redo_flagged", "redo_flagged", True),
+    ("book_credits", "book_credits", True),
+    ("retail_check", "retail_check", True),
 )
 
 # ── Settings allowlists for progress JSON (BUG-R4-C1-A4-H1) ─────────────────
@@ -578,6 +580,10 @@ def _build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Combine all chapters into one file with chapter markers.",
     )
+    out.add_argument("--book-credits", action="store_true", default=False,
+                     help="Speak opening and closing credits (title, author, narrator) as extra chapters.")
+    out.add_argument("--retail-check", action="store_true", default=False,
+                     help="Write an ACX-style retail check report next to the book (never blocks).")
     out.add_argument("--bitrate", type=int, default=None, metavar="KBPS",
                      help="Encoder bitrate in kbps (lossy formats).")
     out.add_argument("--sample-rate", type=int, default=None, metavar="HZ",
