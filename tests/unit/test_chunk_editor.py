@@ -503,6 +503,33 @@ class TestRound2:
         redone, _ = _run(cfg, chapters)
         assert os.path.exists(redone[0])
 
+    def test_rebuild_of_one_chapter_still_lists_the_other_finished_chapters(self, book, tmp_path):
+        files, chapters = self._gone_book(book, tmp_path, two=True)
+        os.remove(files[0])  # only chapter 1 is rebuilt; chapter 2's file stays
+        cfg = _config(book, voice_file=os.path.join(book, "voice", "clip.wav"), redo_chunks={1: []})
+        redone, _ = _run(cfg, chapters)
+        assert len(redone) == 2 and all(os.path.exists(f) for f in redone)
+
+    def test_old_cache_without_the_voice_free_key_says_why_it_cannot_rebuild(self, book, tmp_path):
+        from audiobook_factory import pipeline
+        files, chapters = self._gone_book(book, tmp_path)
+        os.remove(os.path.join(_cache(book), pipeline._CHUNK_NOVOICE_KEY_FILE))
+        cfg = _config(book, voice_file=os.path.join(book, "voice", "clip.wav"))
+        problem = pipeline._flagged_redo_problem(cfg, chapters[0], 1, [])
+        assert problem and "put the clip back" in problem
+
+    def test_cover_image_is_kept_in_the_book_folder_and_non_images_are_not(self, book, tmp_path):
+        from audiobook_factory import pipeline
+        cover = tmp_path / "front.PNG"
+        cover.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 64)
+        cfg = pipeline._stash_cover_image(_config(book, cover_image=str(cover)), lambda _m: None)
+        assert cfg.cover_image == os.path.join(book, "voice", "cover.png") and os.path.isfile(cfg.cover_image)
+        fake = tmp_path / "secret.png"
+        fake.write_text("not an image")
+        logs: list[str] = []
+        kept = pipeline._stash_cover_image(_config(book, cover_image=str(fake)), logs.append)
+        assert kept.cover_image == str(fake) and logs
+
     def test_superscript_chapter_number_does_not_crash_the_run(self, book, tmp_path):
         cfg = _config(book)
         _install(cfg)

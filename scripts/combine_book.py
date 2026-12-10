@@ -170,7 +170,7 @@ def load_progress(path: str) -> Book:
     settings = data.get("settings") if isinstance(data.get("settings"), dict) else {}
     chapters = []
     for entry in data.get("chapters") or []:
-        if isinstance(entry, dict) and str(entry.get("num", "")).isdigit():
+        if isinstance(entry, dict) and (lambda s: s.isascii() and s.isdecimal())(str(entry.get("num", ""))):
             chapters.append((int(entry["num"]), str(entry.get("title") or ""), str(entry.get("status") or "")))
     return Book(
         title=str(data.get("book_title") or settings.get("book_title") or "Audiobook"),

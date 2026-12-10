@@ -3673,7 +3673,7 @@ def _prepare_run(
         return _Prepared(show=(running, f"🔗 **{running.book_title}** is already being generated — showing its progress."))
 
     if is_redo:
-        redo_nums = sorted({int(n) for n in (redo_nums or []) if chunk_store.is_index(str(n).lstrip("-"))})
+        redo_nums = sorted({int(n) for n in (redo_nums or []) if re.fullmatch(r"-?[0-9]+", str(n).strip())})
         if not redo_nums:
             return _Prepared(problem="⚠️ Choose at least one completed chapter to redo.")
     selected = list(ui.get("selected_chapters") or [])

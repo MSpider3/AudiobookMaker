@@ -203,7 +203,9 @@ class TestModelSpecificFloor:
         assert voice_similarity.floor_for(voice_similarity._WAVLM_BACKEND, 0.5) == voice_similarity._WAVLM_DEFAULT_FLOOR
 
     def test_a_changed_setting_applies_to_wavlm_too(self):
-        assert voice_similarity.floor_for(voice_similarity._WAVLM_BACKEND, 0.7) == 0.7
+        # 0.7 on the ECAPA scale maps to 0.86 + 0.2 * 0.28 = 0.916 on WavLM's.
+        assert abs(voice_similarity.floor_for(voice_similarity._WAVLM_BACKEND, 0.7) - 0.916) < 1e-9
+        assert voice_similarity.floor_for(voice_similarity._WAVLM_BACKEND, 1.0) == 1.0
         assert voice_similarity.floor_for(voice_similarity._ECAPA_BACKEND, 0.5) == 0.5
 
     def test_loaded_model_reports_and_logs_its_floor(self, monkeypatch, caplog):

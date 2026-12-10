@@ -637,6 +637,7 @@ def _run_pipeline(
     # After the transcript: a transcript .txt must sit next to the original clip.
     if not rebuild_only:
         config = _stash_voice_clip(config, log)
+        config = _stash_cover_image(config, log)
 
     log(f"[Pipeline] Starting — {total} chapter(s)")
     log(f"[Pipeline] Output  : {config.output_dir}")
@@ -671,7 +672,7 @@ def _run_pipeline(
     # (number 0 would make _number_chapters renumber the whole book).
     tasks = add_credit_tasks(_number_chapters(without_credits(chapters)), config)
     total = len(tasks)
-    redo = {int(n) for n in (getattr(config, "redo_chapters", None) or []) if chunk_store.is_index(str(n).lstrip("-"))}
+    redo = {int(n) for n in (getattr(config, "redo_chapters", None) or []) if re.fullmatch(r"-?[0-9]+", str(n).strip())}
 
     from dataclasses import asdict
     settings_dict = {}
@@ -887,9 +888,6 @@ def _run_pipeline(
                     )
                     redo_chunks = None
 
-            if pool is None and redo_chunks is None:
-                log(f"  [Ch{num}] ⏩ Rebuild-only run (no TTS engine): leaving this chapter alone.")
-                return None
             if ch_status == "completed" and not forced and redo_chunks is None:
                 log(f"[Chapter {position}/{total}] ⏩ Already completed. Skipping.")
                 _update_chapter_prog(num, 1.0)
@@ -907,6 +905,9 @@ def _run_pipeline(
                     return None
                 log(f"  [Ch{num}] ⚠ Warning: Marked 'completed' but file not found. Re-generating.")
 
+            if pool is None and redo_chunks is None:
+                log(f"  [Ch{num}] ⏩ Rebuild-only run (no TTS engine): leaving this chapter alone.")
+                return None
             log(f"\n[Chapter {position}/{total}] '{chapter.title}'")
             if redo_chunks:
                 log(f"  [Ch{num}] 🩹 Re-synthesizing flagged chunk(s) {redo_chunks}; the rest comes from the cache.")
@@ -1808,6 +1809,39 @@ def _stash_voice_clip(config: AudiobookConfig, log: Callable[[str], None]) -> Au
     return dataclasses.replace(config, voice_file=target)
 
 
+_IMAGE_MAGIC: tuple[bytes, ...] = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a")
+
+
+def _looks_like_image(path: str) -> bool:
+    """True for JPEG, PNG, GIF and WebP files, judged by their first bytes."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(12)
+    except OSError:
+        return False
+    return head.startswith(_IMAGE_MAGIC) or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+
+
+def _stash_cover_image(config: AudiobookConfig, log: Callable[[str], None]) -> AudiobookConfig:
+    """Copies the cover image into ``<book>/voice/`` like the narrator clip, so a later Remake keeps it."""
+    source = config.cover_image
+    if not source or not os.path.isfile(source):
+        return config
+    if not _looks_like_image(source):  # never copy an arbitrary file into a folder the UI serves
+        log("[Pipeline] ⚠ The cover image is not a JPEG/PNG/GIF/WebP file; it is not copied into the book folder.")
+        return config
+    target = os.path.join(config.output_dir, _VOICE_DIR_NAME, "cover" + os.path.splitext(source)[1].lower())
+    if os.path.abspath(source) == os.path.abspath(target):
+        return config
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copyfile(source, target)
+    except OSError as exc:
+        logger.warning("Could not copy the cover image into the book folder: %s", exc)
+        return config
+    return dataclasses.replace(config, cover_image=target)
+
+
 def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str], with_voice: bool = True) -> str:
     """Hashes everything that determines what a chapter's chunk WAVs sound like.
 
@@ -1963,6 +1997,9 @@ def _flagged_redo_problem(
     tts_jobs = [c.text for c in _plan_chapter_chunks(config, chapter)[2]]
     # Chunk files and flag indices are numbered after the chapter pipeline's own split.
     chunk_count = len(_expand_chunks(tts_jobs, config.max_len, float(config.pause))[0])
+    if (redo_chunks == [] and _voice_gone(config)
+            and not os.path.exists(os.path.join(temp_dir, _CHUNK_NOVOICE_KEY_FILE))):
+        return "the voice clip is gone and these chunks were kept before clip-free rebuilds existed; put the clip back to rebuild"
     if _cache_key_stale(config, tts_jobs, stored_key, redo_chunks, temp_dir=temp_dir) or (redo_chunks and max(redo_chunks) >= chunk_count):
         return "its text, voice or TTS settings changed since the chunks were cached"
     wanted = set(redo_chunks)
@@ -1993,7 +2030,7 @@ def _prune_chapter_temp_dir(temp_dir: str, idx: int, keep_chunks: bool) -> None:
         for name in os.listdir(temp_dir):
             if chunk_store.is_chunk_file(name, idx):
                 kept += 1
-            elif name != _CHUNK_CACHE_KEY_FILE:
+            elif name not in (_CHUNK_CACHE_KEY_FILE, _CHUNK_NOVOICE_KEY_FILE):
                 target = os.path.join(temp_dir, name)
                 if os.path.isdir(target):
                     shutil.rmtree(target, ignore_errors=True)

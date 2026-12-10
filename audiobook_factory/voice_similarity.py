@@ -40,13 +40,17 @@ _ECAPA_DEFAULT_FLOOR: float = 0.5   # = AudiobookConfig.verify_min_voice_similar
 def floor_for(backend: str, configured: float) -> float:
     """The similarity floor that fits *backend*'s score scale.
 
-    A *configured* floor that differs from the default (0.5) is the user's
-    choice and applies to whichever model loaded. Left at the default, each
-    model uses its own (ECAPA 0.5, WavLM 0.86, whose scores run higher).
+    The setting is on the ECAPA scale. WavLM scores run higher, so for WavLM
+    the setting is mapped linearly onto WavLM's range: the ECAPA default (0.5)
+    becomes WavLM's default (0.86) and 1.0 stays 1.0.
+    shortcut: a straight-line map between two uncalibrated defaults; replace it with
+    floors measured on Kaggle.
     """
-    if abs(float(configured) - _ECAPA_DEFAULT_FLOOR) > 1e-9:
-        return float(configured)
-    return _WAVLM_DEFAULT_FLOOR if backend == _WAVLM_BACKEND else _ECAPA_DEFAULT_FLOOR
+    value = float(configured)
+    if backend != _WAVLM_BACKEND:
+        return value
+    slope = (1.0 - _WAVLM_DEFAULT_FLOOR) / (1.0 - _ECAPA_DEFAULT_FLOOR)
+    return min(1.0, max(0.0, _WAVLM_DEFAULT_FLOOR + (value - _ECAPA_DEFAULT_FLOOR) * slope))
 
 
 def cosine(a: np.ndarray, b: np.ndarray) -> float:
@@ -144,8 +148,8 @@ class VoiceSimilarity:
         """Floor for the loaded model (see :func:`floor_for`); loads the model if needed."""
         self._load()
         used = floor_for(self.backend, configured)
-        why = "the user's setting" if abs(float(configured) - _ECAPA_DEFAULT_FLOOR) > 1e-9 else "the model's default"
-        logger.info("[voice] Similarity floor %.2f for %s (%s; setting %.2f).", used, self.backend, why, float(configured))
+        why = "mapped from the ECAPA-scale setting" if self.backend == _WAVLM_BACKEND else "the setting"
+        logger.info("[voice] Similarity floor %.2f for %s (%s %.2f; model default floors: ECAPA 0.50, WavLM 0.86).", used, self.backend, why, float(configured))
         return used
 
     def embed(self, wav: np.ndarray, sr: int) -> np.ndarray:

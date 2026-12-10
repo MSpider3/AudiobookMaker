@@ -275,7 +275,6 @@ def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str |
 
     def run_book(item: BookItem, cancel: threading.Event) -> str:
         p = item.payload
-        p["ran"] = True
         wait_for_gpu(cancel)
         prep = app_mod._prepare_run(
             p["session"], None, p["book"], p["scan"], p["pages"], p["ocr"],
@@ -287,6 +286,7 @@ def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str |
             raise RuntimeError(prep.show[1])
         # Extracting the book can take minutes: a Generate click may have started a run meanwhile.
         wait_for_gpu(cancel)
+        p["ran"] = True  # from here the book's saved settings point at these copies
         run = app_mod._start_run(prep.cfg, p["session"], prep.load_chapters)
         cancel_sent = False
         while not run.done:
