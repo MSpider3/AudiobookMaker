@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import re
 import threading
 import unicodedata
@@ -285,6 +286,13 @@ class ChunkVerifier:
         Whisper model id for ``mode="asr"``.
     max_error_rate : float
         Transcript error rate above which a chunk is rejected.
+    voice_file : str | None
+        Narrator clip for the voice check.
+    check_voice : bool
+        Also reject chunks whose speaker embedding is less similar to
+        *voice_file* than *min_voice_similarity*. Independent of *mode*.
+    min_voice_similarity : float
+        Cosine floor for the voice check.
     """
 
     def __init__(
@@ -294,6 +302,9 @@ class ChunkVerifier:
         speed: float = 1.0,
         asr_model: str = "openai/whisper-large-v3-turbo",
         max_error_rate: float = 0.3,
+        voice_file: str | None = None,
+        check_voice: bool = False,
+        min_voice_similarity: float = 0.5,
     ) -> None:
         mode = (mode or "off").lower().strip()
         self.mode: str = mode if mode in VERIFY_MODES else "duration"
@@ -301,6 +312,15 @@ class ChunkVerifier:
         self.speed: float = float(speed or 1.0)
         self.asr_model: str = asr_model
         self.max_error_rate: float = float(max_error_rate)
+        self.min_voice_similarity: float = float(min_voice_similarity)
+        self.voice_file: str | None = voice_file
+        self.check_voice: bool = bool(check_voice)
+        if self.check_voice and not (voice_file and os.path.isfile(voice_file)):
+            logger.info("[verify] Voice check skipped: no narrator clip.")
+            self.check_voice = False
+        self._voice_models: dict[str, Any] = {}
+        self._voice_ref: Any = None
+        self._voice_failed: bool = False
         # One Whisper per device, each behind its own lock: with a single
         # shared model every GPU worker queued behind the others' transcripts.
         self._models: dict[str, tuple[Any, str]] = {}
@@ -313,7 +333,30 @@ class ChunkVerifier:
     @property
     def enabled(self) -> bool:
         """False when no check would run."""
-        return self.mode != "off"
+        return self.mode != "off" or self.check_voice
+
+    # ── Voice similarity ─────────────────────────────────────────────────────
+
+    def _voice_score(self, samples: Any, rate: int, device: str | None) -> float | None:
+        """Similarity of a chunk to the narrator clip, or None when unavailable."""
+        if self._voice_failed:
+            return None
+        device = device or self._freest_device()
+        with self._lock_for("voice:" + device):
+            try:
+                model = self._voice_models.get(device)
+                if model is None:
+                    from audiobook_factory import voice_similarity
+                    model = self._voice_models[device] = voice_similarity.VoiceSimilarity(device)
+                if self._voice_ref is None:
+                    import soundfile as sf
+                    clip, clip_rate = sf.read(self.voice_file, dtype="float32")
+                    self._voice_ref = model.embed(clip, clip_rate)
+                return float(model.similarity_to(self._voice_ref, samples, rate))
+            except Exception as exc:
+                self._voice_failed = True  # log once, accept every chunk from here on
+                logger.warning("[verify] Voice check unavailable (%s); not checking the voice.", exc)
+                return None
 
     # ── Duration / silence ───────────────────────────────────────────────────
 
@@ -488,29 +531,53 @@ class ChunkVerifier:
         if not self.enabled:
             return ChunkVerdict(True)
         try:
-            verdict, samples, rate = self._check_signal(text, wav_bytes, duration)
-            if not verdict.ok or self.mode != "asr" or samples is None:
-                return verdict
-            transcript = self._transcribe(samples, rate, device)
-            if transcript is None:
-                return verdict
-            rate_of_error = error_rate(text, transcript)
-            mode = _comparison_mode(text)
-            if mode == _COMPARE_WORDS:
-                self.mismatches.record(_normalize_for_compare(text, mode), _normalize_for_compare(transcript, mode))
-            if rate_of_error > self.max_error_rate:
-                return ChunkVerdict(
-                    False,
-                    f"transcript mismatch ({rate_of_error:.0%} of the text differs)",
-                    min(_MAX_SCORE, rate_of_error),
-                )
-            return ChunkVerdict(True, "", rate_of_error)
+            if self.mode == "off":
+                import soundfile as sf
+                samples, rate = sf.read(io.BytesIO(wav_bytes), dtype="float32")
+                verdict = ChunkVerdict(True)
+            else:
+                verdict, samples, rate = self._check_signal(text, wav_bytes, duration)
+            if verdict.ok and self.mode == "asr" and samples is not None:
+                verdict = self._check_transcript(text, samples, rate, device, verdict)
+            if verdict.ok and self.check_voice and samples is not None:
+                verdict = self._check_voice(samples, rate, device, verdict)
+            return verdict
         except Exception as exc:
             logger.warning("[verify] Chunk check failed (%s); accepting the chunk.", exc)
             return ChunkVerdict(True)
 
+    def _check_transcript(self, text: str, samples: Any, rate: int, device: str | None,
+                          verdict: ChunkVerdict) -> ChunkVerdict:
+        transcript = self._transcribe(samples, rate, device)
+        if transcript is None:
+            return verdict
+        rate_of_error = error_rate(text, transcript)
+        mode = _comparison_mode(text)
+        if mode == _COMPARE_WORDS:
+            self.mismatches.record(_normalize_for_compare(text, mode), _normalize_for_compare(transcript, mode))
+        if rate_of_error > self.max_error_rate:
+            return ChunkVerdict(
+                False, f"transcript mismatch ({rate_of_error:.0%} of the text differs)",
+                min(_MAX_SCORE, rate_of_error),
+            )
+        return ChunkVerdict(True, "", rate_of_error)
+
+    def _check_voice(self, samples: Any, rate: int, device: str | None, verdict: ChunkVerdict) -> ChunkVerdict:
+        similarity = self._voice_score(samples, rate, device)
+        if similarity is None or similarity >= self.min_voice_similarity:
+            return verdict
+        # Badness grows with the gap below the floor; capped like every other score.
+        return ChunkVerdict(
+            False,
+            f"voice differs from the narrator (similarity {similarity:.2f}, floor {self.min_voice_similarity:.2f})",
+            min(_MAX_SCORE, 1.0 + (self.min_voice_similarity - similarity) * 5.0),
+        )
+
     def close(self) -> None:
-        """Releases the ASR model."""
+        """Releases the ASR and voice models."""
+        for model in list(self._voice_models.values()):
+            model.close()
+        self._voice_models.clear()
         for device in list(self._models):
             with self._lock_for(device):
                 self._models.pop(device, None)

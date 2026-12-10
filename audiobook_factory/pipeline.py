@@ -784,6 +784,9 @@ def _run_pipeline(
             speed=config.speed if engine.supports_speed else 1.0,
             asr_model=getattr(config, "verify_asr_model", "openai/whisper-large-v3-turbo"),
             max_error_rate=getattr(config, "verify_max_wer", 0.3),
+            voice_file=config.voice_file or None,
+            check_voice=bool(getattr(config, "verify_voice", False)),
+            min_voice_similarity=getattr(config, "verify_min_voice_similarity", 0.5),
         )
         if verifier.enabled:
             log(f"[Pipeline] Chunk verification: {verifier.mode}")

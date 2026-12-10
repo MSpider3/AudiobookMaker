@@ -169,6 +169,7 @@ _RANGES: dict[str, tuple[float, float, float]] = {
     "true_peak": (-6.0, -0.5, 0.1),
     "verify_max_retries": (0, 5, 1),
     "verify_max_wer": (0.05, 1.0, 0.05),
+    "verify_min_voice_similarity": (0.1, 0.95, 0.05),
     "batch_size": (0, 64, 1),
     "gpu_count": (0, 16, 1),
     "vram_headroom_gb": (0.0, 16.0, 0.5),
@@ -1131,6 +1132,7 @@ _UI_KEYS: tuple[str, ...] = (
     # Narration and pipeline
     "max_len", "pack_sentences", "normalize_speech_text",
     "verify_chunks", "verify_max_retries", "verify_asr_model", "verify_max_wer",
+    "verify_voice", "verify_min_voice_similarity",
     "batch_size", "gpu_count", "vram_headroom_gb", "max_chapter_retries",
     "parallel_mode", "torch_compile", "quantization",
     "sample_rate", "bitrate_kbps", "channels", "true_peak",
@@ -1293,6 +1295,8 @@ def _build_config(
         verify_max_retries=max(0, _num(ui.get("verify_max_retries"), base.verify_max_retries, int)),
         verify_asr_model=str(ui.get("verify_asr_model") or "").strip() or base.verify_asr_model,
         verify_max_wer=_num(ui.get("verify_max_wer"), base.verify_max_wer),
+        verify_voice=bool(get("verify_voice")),
+        verify_min_voice_similarity=_num(ui.get("verify_min_voice_similarity"), base.verify_min_voice_similarity),
         pronunciation_map=_merge_pronunciation(ui.get("pronunciation_file"), ui.get("pronunciation_table")),
     )
     validate(cfg)   # the same checks as the CLI and the API; the controls keep values in range
@@ -2539,6 +2543,7 @@ _RESTORE_SLOTS: tuple[str, ...] = (
     "speed", "pause", "para_pause",
     "max_len", "pack_sentences", "normalize_speech_text",
     "verify_chunks", "verify_max_retries", "verify_asr_model", "verify_max_wer",
+    "verify_voice", "verify_min_voice_similarity",
     "batch_size", "gpu_count", "vram_headroom_gb", "max_chapter_retries",
     "parallel_mode", "torch_compile", "quantization",
     "sample_rate", "bitrate_kbps", "channels", "true_peak",
@@ -3221,6 +3226,8 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
             "verify_max_retries": number("verify_max_retries", int),
             "verify_asr_model": gr.update(value=str(saved("verify_asr_model") or base.verify_asr_model)),
             "verify_max_wer": number("verify_max_wer"),
+            "verify_voice": flag("verify_voice"),
+            "verify_min_voice_similarity": number("verify_min_voice_similarity"),
             "batch_size": number("batch_size", int),
             "gpu_count": number("gpu_count", int),
             "vram_headroom_gb": number("vram_headroom_gb"),
@@ -4272,6 +4279,14 @@ def build_app() -> gr.Blocks:
                     )
                     C["verify_max_wer"] = _slider(
                         "verify_max_wer", "Allowed share of wrong words (transcript check)", base.verify_max_wer,
+                    )
+                    C["verify_voice"] = gr.Checkbox(
+                        label="Voice consistency check (re-make chunks that stop sounding like the reference clip)",
+                        value=base.verify_voice,
+                    )
+                    C["verify_min_voice_similarity"] = _slider(
+                        "verify_min_voice_similarity", "Lowest accepted voice similarity (provisional)",
+                        base.verify_min_voice_similarity,
                     )
 
                 gr.Markdown("### Performance")
