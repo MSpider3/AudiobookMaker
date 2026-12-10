@@ -293,20 +293,12 @@ class TestMaya:
         with pytest.raises(RuntimeError, match="0.1-30 s"):
             _maya().synthesize("Text.", _voice(tmp_path, seconds=seconds, rate=8000), return_bytes=True)
 
-    @pytest.mark.parametrize("seconds, warned", [(6.0, True), (12.0, False)])
-    def test_a_clip_under_ten_seconds_is_warned_about_once(self, maya, tmp_path, caplog, seconds, warned):
-        provider = _maya(verify_chunks="asr")
-        voice = _voice(tmp_path, seconds=seconds, rate=8000)
+    @pytest.mark.parametrize("mode", ["duration", "asr"])
+    def test_no_warning_about_the_clip_or_the_check(self, maya, tmp_path, caplog, mode):
+        # A 6 s clip and either check measured the same 1.4-1.8% word errors (Kaggle, 2026-12-10).
         with caplog.at_level("WARNING"):
-            provider.synthesize("One.", voice, return_bytes=True)
-            provider.synthesize("Two.", voice, return_bytes=True)
-        assert sum("10-30 s" in r.getMessage() for r in caplog.records) == (1 if warned else 0)
-
-    @pytest.mark.parametrize("mode, warned", [("duration", True), ("asr", False)])
-    def test_without_the_whisper_check_the_repeats_are_warned_about(self, maya, tmp_path, caplog, mode, warned):
-        with caplog.at_level("WARNING"):
-            _maya(verify_chunks=mode).synthesize("Text.", _voice(tmp_path), return_bytes=True)
-        assert any("repeats a sentence" in r.getMessage() for r in caplog.records) == warned
+            _maya(verify_chunks=mode).synthesize("Text.", _voice(tmp_path, seconds=6.0, rate=8000), return_bytes=True)
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
 
     def test_unsupported_language_is_refused(self, maya, tmp_path):
         with pytest.raises(RuntimeError, match="Hindi"):

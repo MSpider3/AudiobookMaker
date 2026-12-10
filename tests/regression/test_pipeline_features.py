@@ -217,6 +217,14 @@ class TestChunkVerifier:
         assert error_rate("这是一个句子", "这是一个句子") == 0.0
         assert error_rate("这是一个句子", "这是一个") == pytest.approx(2 / 6)
 
+    def test_error_rate_reads_digits_and_number_words_alike(self):
+        # Whisper writes "Chapter 2." for a spoken "Chapter Two": that is not a mistake.
+        assert error_rate("Chapter Two", "Chapter 2.") == 0.0
+        assert error_rate("By 7:30 the lane flooded.", "By seven thirty the lane flooded") == 0.0
+        assert error_rate("It cost 1,250 pounds.", "It cost one thousand two hundred fifty pounds") == 0.0
+        assert error_rate("Twenty-one boats", "21 boats") == 0.0
+        assert error_rate("Chapter Two", "Chapter 3") == pytest.approx(0.5)
+
     def test_asr_mode_rejects_a_transcript_that_does_not_match(self, monkeypatch):
         verifier = ChunkVerifier("asr", max_error_rate=0.3)
         text = "This sentence has about sixty characters of ordinary narration."

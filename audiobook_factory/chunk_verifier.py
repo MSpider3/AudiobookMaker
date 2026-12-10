@@ -30,6 +30,8 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
+from audiobook_factory.speech_text import _say_number
+
 logger = logging.getLogger(__name__)
 
 VERIFY_MODES: tuple[str, ...] = ("off", "duration", "asr")
@@ -62,6 +64,9 @@ _MAX_SCORE: float = 9.0
 _SILENCE_RMS: float = 1e-3
 # About -60 dBFS: below this the chunk is effectively silent.
 _ASR_SAMPLE_RATE: int = 16000
+
+# Digits are spelled out on both sides: Whisper writes "Chapter 2" for a spoken "Chapter Two".
+_NUMBER_PATTERN = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
 _CJK_PATTERN = re.compile(
     "[぀-ヿ㐀-䶿一-鿿가-힯豈-﫿]"
@@ -215,6 +220,8 @@ def _normalize_for_compare(text: str, mode: str | None = None) -> list[str]:
         text = _to_kana(text) or text
     elif mode == _COMPARE_CHARS:
         text = text.translate(_INDIC_FOLDS)
+    else:
+        text = _NUMBER_PATTERN.sub(lambda m: " " + (_say_number(m.group()) or m.group()) + " ", text)
     # Letters, digits and combining marks are kept. The marks matter: \w does
     # not match them, and dropping them cuts every Devanagari, Thai or Arabic
     # word into loose consonants.

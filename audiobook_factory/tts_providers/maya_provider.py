@@ -34,9 +34,6 @@ _MODEL_ID: str = "maya-research/maya2-native"
 _SAMPLE_RATE: int = 24000
 _MIN_REFERENCE_SECONDS: float = 0.1    # upstream rejects clips outside 0.1-30 s
 _MAX_REFERENCE_SECONDS: float = 30.0
-# Kaggle 2 x T4, same book and seed: a 22 s clip gave 2.1-2.5% word errors, a 6 s
-# clip 5.6-5.8%, mostly whole sentences said twice.
-_RECOMMENDED_MIN_SECONDS: float = 10.0
 # Devanagari to Malayalam: every Indian script upstream reads.
 _INDIC_FIRST, _INDIC_LAST = "\u0900", "\u0dff"
 # config.language (lower case) -> upstream language code.
@@ -69,8 +66,8 @@ class MayaTTSProvider(BaseTTSProvider):
         pip_requirements=("maya3 @ git+https://github.com/MayaResearch/maya2-native",),
         install_notes=(
             "Own environment on Python 3.12 (built with uv): python -m audiobook_factory.engine_envs install maya. "
-            "Needs an NVIDIA GPU with ~10 GB free; weights (~4 GB) download on first use. Use a 10-30 s narrator "
-            "clip and verify_chunks='asr' (preset 'best'): it sometimes repeats a sentence."
+            "Needs an NVIDIA GPU with ~10 GB free; weights (~4 GB) download on first use. The narrator clip "
+            "must be 0.1-30 s long and needs its transcript."
         ),
     )
 
@@ -107,11 +104,6 @@ class MayaTTSProvider(BaseTTSProvider):
             self._model = Maya3TTS.from_pretrained(_MODEL_ID, device=self._device, max_seats=1)
             self._voices = {}
             logger.info("[Maya] Ready on %s.", self._device)
-            if getattr(self.config, "verify_chunks", "") != "asr":
-                logger.warning(
-                    "[Maya] Maya sometimes repeats a sentence, and the duration check does not catch it. "
-                    "verify_chunks='asr' (preset 'best') checks each chunk with Whisper and re-synthesizes such chunks."
-                )
 
     def cleanup(self) -> None:
         with self._lock:   # not while a chunk is being generated
@@ -152,12 +144,7 @@ class MayaTTSProvider(BaseTTSProvider):
         if not _MIN_REFERENCE_SECONDS <= seconds <= _MAX_REFERENCE_SECONDS:
             raise RuntimeError(
                 f"Maya 2 Native takes a reference clip of {_MIN_REFERENCE_SECONDS:g}-{_MAX_REFERENCE_SECONDS:.0f} s; "
-                f"this one is {seconds:.1f} s. Use a clean 3-10 s passage and its transcript."
-            )
-        if seconds < _RECOMMENDED_MIN_SECONDS:
-            logger.warning(
-                "[Maya] The reference clip is %.1f s; Maya repeats sentences more often with short clips. "
-                "A clean 10-30 s passage and its transcript is recommended.", seconds,
+                f"this one is {seconds:.1f} s. Use a clean passage of up to 30 s and its transcript."
             )
         # The clip's language is not a setting: a transcript with no Indian
         # script is an English clip (the usual narrator for an Indian-language

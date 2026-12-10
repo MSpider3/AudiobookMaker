@@ -7,12 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### ⚡ Added
-- **Maya 2 Native (`maya`)**: voice cloning in English and 12 Indian languages, Apache-2.0. It needs Python 3.10–3.12 and torch 2.8, so `engine_envs install maya` builds it an environment of its own with uv on Python 3.12 (`EngineSetup.python`). On Kaggle 2 × T4 with a 22 s clip: 2.1–2.5% word errors (Qwen3-TTS: 2.2%), ≈2.5× real time, 9 GB per GPU. It sometimes says a sentence twice, so it warns without the Whisper chunk check and with a clip under 10 s.
+- **Maya 2 Native (`maya`)**: voice cloning in English and 12 Indian languages, Apache-2.0. It needs Python 3.10–3.12 and torch 2.8, so `engine_envs install maya` builds it an environment of its own with uv on Python 3.12 (`EngineSetup.python`). On Kaggle 2 × T4: 1.4–1.8% word errors (Qwen3-TTS: 2.1%), ≈2.5× real time, 9 GB per GPU.
 - **Quality presets** (`--preset fast|balanced|best`, UI dropdown, API field) and a **run-time estimate** in `--dry-run` and the UI preview.
 - **Redo only the flagged chunks** (`--redo-flagged`, UI button): chunks that failed verification are re-synthesized from the kept chunk cache, the rest of the chapter is reused.
 - **Save / restore a run** in the Kaggle and Colab notebooks (`scripts/progress_archive.py`).
 
 ### 🔧 Changed
+- **Whisper chunk check reads numbers either way**: "Chapter Two" heard as "Chapter 2" no longer counts as 50% wrong, so chapter titles are not re-synthesized twice and flagged for nothing.
 - `AudiobookConfig` moved to `audiobook_factory/config.py` with range checks (`validate()`); `pipeline.py` re-exports it.
 - **GPU engine workers use one CPU thread** (`OMP_NUM_THREADS` / `MKL_NUM_THREADS`, unless you set them): two engines side by side on Kaggle's 4 vCPUs ran ~5% faster, one engine alone the same.
 
