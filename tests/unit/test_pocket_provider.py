@@ -120,6 +120,7 @@ class TestPocket:
             provider.synthesize("Text.", _voice(), return_bytes=True)
         assert _FakePocketModel.loaded[0].generated[0][0] == "eve"
         assert "built-in voices only" in caplog.text and "unavailable" in caplog.text
+        assert "set HF_TOKEN; using a built-in voice" in caplog.text
 
     def test_speaker_label_with_a_licence_note_picks_the_voice(self, pocket):
         _pocket(tts_timbre="cosette (Non-commercial use only)").synthesize("Text.", b"", return_bytes=True)

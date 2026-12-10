@@ -17,7 +17,12 @@ Upstream has no dtype argument: the model loads in the ``dtype`` of the
 checkpoint's ``config.json`` (bfloat16). A T4 emulates bf16, and upstream notes
 that bf16/fp16 drift glitches the audio on some devices, so this provider
 points upstream at a copy of the snapshot whose ``config.json`` says float32
-(the weights are symlinked, not copied). Not yet measured on a T4.
+(the weights are symlinked, not copied). Measured on a T4: 11.6 GB peak VRAM in float32.
+
+The model's own output rate is 48 kHz (AudioVAE V2 super-resolution, read from
+``tts_model.sample_rate`` below, so chunks are always written at the true rate). The
+finished chapter is mastered to ``config.sample_rate`` (24 kHz by default), which is why
+the final file is 24 kHz.
 """
 from __future__ import annotations
 
@@ -65,7 +70,7 @@ class VoxCPMProvider(BaseTTSProvider):
         default_model=_MODEL_ID,
         models=(_MODEL_ID,),
         native_sample_rate=_SAMPLE_RATE,
-        min_vram_gb=10.0,   # 2.3B parameters: ~9 GB in float32 (upstream says ~8 GB in bf16)
+        min_vram_gb=12.0,   # measured on a T4 in float32: 11.6 GB peak per GPU (upstream says ~8 GB in bf16)
         languages=_LANGUAGES,
         supports_voice_clone=True,
         transcript="optional",
@@ -83,7 +88,7 @@ class VoxCPMProvider(BaseTTSProvider):
         pip_requirements=("voxcpm==2.0.3",),
         install_notes=(
             "Own environment on Python 3.12 (built with uv): python -m audiobook_factory.engine_envs install voxcpm. "
-            "Needs an NVIDIA GPU with ~10 GB free; weights (~4.6 GB) download on first use. With the reference "
+            "Needs an NVIDIA GPU with ~12 GB free (11.6 GB peak measured in float32); weights (~4.6 GB) download on first use. With the reference "
             "clip's transcript the voice is matched more closely; without it the clip is used as a timbre reference."
         ),
     )
