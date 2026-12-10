@@ -52,7 +52,11 @@ def reap(process: subprocess.Popen, graceful_seconds: float = 30.0) -> None:
 
 def _reap_all() -> None:
     for process in list(_LIVE_WORKERS):
-        reap(process, graceful_seconds=0.0)
+        try:
+            reap(process, graceful_seconds=0.0)
+        except Exception as exc:  # an exit hook must never raise; the worker's parent watcher still ends it
+            logger.debug("[remote] Could not reap a worker at exit: %s", exc)
+            _LIVE_WORKERS.discard(process)
 
 
 # A normal interpreter exit; a killed parent is covered by the worker's own parent watcher.
