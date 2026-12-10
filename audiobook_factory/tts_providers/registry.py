@@ -35,6 +35,8 @@ _PROVIDERS: dict[str, tuple[str, str]] = {
     "dots":      ("audiobook_factory.tts_providers.dots_provider", "DotsTTSProvider"),
     "pocket":    ("audiobook_factory.tts_providers.pocket_provider", "PocketTTSProvider"),
     "kitten":    ("audiobook_factory.tts_providers.kitten_provider", "KittenTTSProvider"),
+    "silero":    ("audiobook_factory.tts_providers.silero_provider", "SileroProvider"),
+    "voxtral":   ("audiobook_factory.tts_providers.voxtral_provider", "VoxtralProvider"),
     "mock":      ("tests.fixtures.mock_provider", "MockTTSProvider"),
 }
 
@@ -55,6 +57,8 @@ _ALIASES: dict[str, str] = {
     "dots-tts": "dots", "dots.tts": "dots", "dotstts": "dots", "dots_tts": "dots",
     "pocket-tts": "pocket", "pockettts": "pocket", "kyutai-pocket": "pocket",
     "kitten-tts": "kitten", "kittentts": "kitten", "kitten-tts-2": "kitten", "kitten2": "kitten", "kittenml": "kitten",
+    "silero-tts": "silero", "sileromodels": "silero",
+    "voxtral-tts": "voxtral", "voxtral-4b": "voxtral", "crispasr": "voxtral",
     "dummy": "mock", "test": "mock",
 }
 
