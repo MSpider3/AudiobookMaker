@@ -34,6 +34,15 @@ def _fresh_manager():
     GPUPoolManager._instance = None
 
 
+@pytest.fixture(autouse=True)
+def _no_started_tasks():
+    from api import worker
+
+    worker._started.clear()
+    yield
+    worker._started.clear()
+
+
 def _loaded_pool(cfg: AudiobookConfig, busy: bool):
     pool = GPUPoolManager.instance().get_pool(
         cfg.tts_provider_name, lambda dev: MockTTSProvider.create_for_device(dev, cfg), min_vram_gb=0.0,
@@ -91,3 +100,45 @@ def test_preview_borrows_an_idle_pool_with_the_matching_key():
     pool = _loaded_pool(cfg, busy=False)
     assert pipeline_mod._pool_for_preview("mock", cfg) is pool
     assert pipeline_mod._pool_for_preview("mock") is pool, "no config: old behaviour"
+
+
+@pytest.mark.asyncio
+async def test_two_tasks_sent_together_same_engine_other_model_run_one_after_the_other():
+    """The first task's pool may still be loading (invisible to all_pools): the second must still wait."""
+    from api import worker
+    from api.worker import Task, _wait_for_other_providers_idle
+
+    first = AudiobookConfig(tts_provider_name="mock", tts_model_name="small")
+    second = AudiobookConfig(tts_provider_name="mock", tts_model_name="big")
+    t1 = Task(task_id="t1", config_dict={}, chapters=[], cancel_token=CancelToken())
+    t2 = Task(task_id="t2", config_dict={}, chapters=[], cancel_token=CancelToken())
+
+    await asyncio.gather(
+        asyncio.wait_for(_wait_for_other_providers_idle(first, t1), timeout=2.0),
+        asyncio.sleep(0),
+    )
+    waiter = asyncio.create_task(_wait_for_other_providers_idle(second, t2))
+    await asyncio.sleep(1.3)
+    assert not waiter.done(), "no fixed timeout and no pool yet: still waits for the running task"
+    worker._started.pop("t1")
+    await asyncio.wait_for(waiter, timeout=5.0)
+    assert "t2" in worker._started
+
+
+@pytest.mark.asyncio
+async def test_same_key_tasks_do_not_block_each_other_and_waiting_task_can_be_cancelled():
+    from api import worker
+    from api.worker import Task, _wait_for_other_providers_idle
+
+    cfg = AudiobookConfig(tts_provider_name="mock", tts_model_name="small")
+    other = AudiobookConfig(tts_provider_name="mock", tts_model_name="big")
+    t1 = Task(task_id="t1", config_dict={}, chapters=[], cancel_token=CancelToken())
+    t2 = Task(task_id="t2", config_dict={}, chapters=[], cancel_token=CancelToken())
+    t3 = Task(task_id="t3", config_dict={}, chapters=[], cancel_token=CancelToken())
+    await asyncio.wait_for(_wait_for_other_providers_idle(cfg, t1), timeout=2.0)
+    await asyncio.wait_for(_wait_for_other_providers_idle(cfg, t2), timeout=2.0)
+    waiter = asyncio.create_task(_wait_for_other_providers_idle(other, t3))
+    await asyncio.sleep(0.3)
+    t3.cancel_token.cancel()
+    await asyncio.wait_for(waiter, timeout=5.0)
+    assert "t3" not in worker._started

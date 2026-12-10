@@ -259,17 +259,24 @@ def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str |
     stash = tempfile.mkdtemp(prefix="abm_queue_")
 
     def drop_stash(item: BookItem) -> None:
-        folder = (item.payload or {}).get("folder", "")
-        if folder and os.path.dirname(folder) == stash:
+        payload = item.payload or {}
+        folder = payload.get("folder", "")
+        # A book that ran keeps its copies: its saved settings point at the cover and voice
+        # clip (Remake of an m4b needs them). Only never-run books are cleaned up.
+        if folder and not payload.get("ran") and os.path.dirname(folder) == stash:
             shutil.rmtree(folder, ignore_errors=True)
 
-    def run_book(item: BookItem, cancel: threading.Event) -> str:
-        p = item.payload
-        # A Generate click between two queued books owns the GPU: wait for it, do not fail the book.
+    def wait_for_gpu(cancel: threading.Event) -> None:
+        # A Generate click owns the GPU: wait for it, do not fail the book.
         while app_mod._active_local_run() is not None and not cancel.is_set():
             time.sleep(_POLL_SEC)
         if cancel.is_set():
             raise BookCancelled()
+
+    def run_book(item: BookItem, cancel: threading.Event) -> str:
+        p = item.payload
+        p["ran"] = True
+        wait_for_gpu(cancel)
         prep = app_mod._prepare_run(
             p["session"], None, p["book"], p["scan"], p["pages"], p["ocr"],
             None, None, p["choices"], p["cfg_vals"],
@@ -278,6 +285,8 @@ def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str |
             raise RuntimeError(prep.problem)
         if prep.show is not None:
             raise RuntimeError(prep.show[1])
+        # Extracting the book can take minutes: a Generate click may have started a run meanwhile.
+        wait_for_gpu(cancel)
         run = app_mod._start_run(prep.cfg, p["session"], prep.load_chapters)
         cancel_sent = False
         while not run.done:
