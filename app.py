@@ -77,6 +77,7 @@ _ROOT = os.path.dirname(os.path.abspath(__file__))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from audiobook_factory import chunk_store
 from audiobook_factory.text_extractor import (  # noqa: E402
     scan, extract,
     ScanResult, ExtractedChapter, ExtractionError,
@@ -2364,7 +2365,7 @@ def _redo_choices(data: dict[str, Any]) -> list[tuple[str, int]]:
     """``(label, chapter number)`` of the chapters already completed."""
     choices = []
     for entry in _chapter_entries(data):
-        if _is_completed(entry) and str(entry.get("num", "")).isdigit():
+        if _is_completed(entry) and chunk_store.is_index(entry.get("num", "")):
             choices.append((f"{entry['num']}. {entry.get('title', '')}", int(entry["num"])))
     return choices
 
@@ -2404,7 +2405,7 @@ def _chapters_from_progress(prog_path: str, nums: list[int]) -> list[ExtractedCh
     chapters = []
     for entry in _chapter_entries(_read_progress(prog_path)):
         num = entry.get("num")
-        if not str(num).isdigit() or int(num) not in wanted or not str(entry.get("text") or "").strip():
+        if not chunk_store.is_index(num) or int(num) not in wanted or not str(entry.get("text") or "").strip():
             continue
         chapters.append(ExtractedChapter(
             num=int(num), title=str(entry.get("title", "")),
@@ -2455,7 +2456,7 @@ def _load_cached_chapters_if_available(
                 continue
             num = c.get("num")
             chapters.append(ExtractedChapter(
-                num=int(num) if str(num).isdigit() else position,
+                num=int(num) if chunk_store.is_index(num) else position,
                 title=title,
                 text=c["text"],
                 sentences=c.get("sentences") or [],
@@ -2516,7 +2517,7 @@ def _apply_uploaded_progress(upload_path: str, dest_path: str) -> str:
         elif str(entry.get("num")) not in known_nums:
             chapters.append(entry)
             known_nums.add(str(entry.get("num")))
-    chapters.sort(key=lambda e: int(e["num"]) if str(e.get("num", "")).isdigit() else 10**9)
+    chapters.sort(key=lambda e: int(e["num"]) if chunk_store.is_index(e.get("num", "")) else 10**9)
     current["chapters"] = chapters
     for key in ("book_title", "book_path", "voice_file", "cover_image_b64"):
         if not current.get(key) and uploaded.get(key):
@@ -3381,7 +3382,7 @@ def _merge_chapter_entries(previous: list[dict[str, Any]], chapters: list[Extrac
         if id(entry) not in used and str(entry.get("num")) not in taken:
             merged.append(entry)
             taken.add(str(entry.get("num")))
-    merged.sort(key=lambda e: int(e["num"]) if str(e.get("num", "")).isdigit() else 10**9)
+    merged.sort(key=lambda e: int(e["num"]) if chunk_store.is_index(e.get("num", "")) else 10**9)
     return merged
 
 
@@ -3672,7 +3673,7 @@ def _prepare_run(
         return _Prepared(show=(running, f"🔗 **{running.book_title}** is already being generated — showing its progress."))
 
     if is_redo:
-        redo_nums = sorted({int(n) for n in (redo_nums or []) if str(n).lstrip("-").isdigit()})
+        redo_nums = sorted({int(n) for n in (redo_nums or []) if chunk_store.is_index(str(n).lstrip("-"))})
         if not redo_nums:
             return _Prepared(problem="⚠️ Choose at least one completed chapter to redo.")
     selected = list(ui.get("selected_chapters") or [])

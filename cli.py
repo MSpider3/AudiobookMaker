@@ -81,6 +81,7 @@ _ROOT = os.path.dirname(os.path.abspath(__file__))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from audiobook_factory import chunk_store
 from audiobook_factory.config import (
     _FALSE_WORDS, _TRUE_WORDS, QUALITY_PRESETS, AudiobookConfig, apply_preset, coerce_option, validate,
 )
@@ -1725,7 +1726,7 @@ def _print_dry_run(
     print(_config_summary(cfg))
     print()
 
-    redo = {int(n) for n in (cfg.redo_chapters or []) if str(n).isdigit()}
+    redo = {int(n) for n in (cfg.redo_chapters or []) if chunk_store.is_index(n)}
     header = f"  {'Num':>4}  {'Chapter':<40} {'Chars':>9} {'Words':>8}  {'Status':<11} {'Est. audio':>10}"
     print(_h(f"  Chapters ({len(numbered)})"))
     print(_h(header))
