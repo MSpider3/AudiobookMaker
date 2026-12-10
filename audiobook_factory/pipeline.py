@@ -545,20 +545,27 @@ def run_pipeline(
     cancel = cancel or CancelToken()
     guard = SessionGuard(cancel, config.output_dir, log_queue.put)  # no-op off Kaggle/Colab
     guard.start()
+    outcome: dict[str, list[int]] = {}
     try:
-        files = _run_pipeline(config, chapters, log_queue, prog_queue, cancel)
+        files = _run_pipeline(config, chapters, log_queue, prog_queue, cancel, outcome=outcome)
     except Exception as exc:  # cancellation is a BaseException and is not reported
-        if not (cancel and cancel.is_cancelled):
+        if not config.preview_mode and not cancel.is_cancelled:
             notify("failed", f"Audiobook failed: {config.book_title}", f"{type(exc).__name__}: {str(exc)[:300]}")
         raise
     finally:
         guard.finish()
     # A cancelled run returns normally with the files saved so far: not "done".
-    if not config.preview_mode and not (cancel and cancel.is_cancelled):
+    if config.preview_mode or cancel.is_cancelled:
+        return files
+    failed = outcome.get("failed_chapters", [])
+    elapsed = _format_hms(time.monotonic() - started)
+    if failed or not files:
         notify(
-            "done", f"Audiobook done: {config.book_title}",
-            f"{len(files)} file(s) in {_format_hms(time.monotonic() - started)}",
+            "partial", f"Audiobook incomplete: {config.book_title}",
+            f"{len(failed)} chapter(s) failed {failed[:20]}; {len(files)} file(s) in {elapsed}",
         )
+    else:
+        notify("done", f"Audiobook done: {config.book_title}", f"{len(files)} file(s) in {elapsed}")
     return files
 
 
@@ -568,12 +575,15 @@ def _run_pipeline(
     log_queue:   "queue.Queue[str]",
     prog_queue:  "queue.Queue[tuple[int,int]]",
     cancel:      CancelToken | None = None,
+    outcome:     dict[str, list[int]] | None = None,
 ) -> list[str]:
     """
     Run the full audiobook generation pipeline.
 
     Returns list of output file paths (one per chapter).
     In preview_mode returns an empty list (no audio files generated).
+    ``outcome``, if given, receives ``failed_chapters``: chapters of this run
+    without an output file.
     """
     _validate_config(config)
 
@@ -963,8 +973,10 @@ def _run_pipeline(
                 subtitle_futures, cancel, prog_path_out, tasks, log,
             )
 
+        if outcome is not None:
+            outcome["failed_chapters"] = sorted({num for num, _ in tasks} - set(output_order.values()))
         run_retail_check(config, output_files, log)
-        export_to_audiobookshelf(config, output_files, log)
+        _export_if_complete(config, output_files, missing, log)
         log(f"\n[Pipeline] ✅ Complete — {len(output_files)} file(s) generated.")
         return output_files
 
@@ -977,6 +989,18 @@ def _run_pipeline(
             for line in verifier.mismatches.report_lines():
                 log(f"[Pipeline] {line}")
             verifier.close()
+
+
+def _export_if_complete(
+    config: AudiobookConfig, files: list[str], missing: list[int], log: Callable[[str], None],
+) -> None:
+    """Audiobookshelf export of a finished book only: a partial book would look complete there."""
+    if not str(config.abs_library_dir or "").strip():
+        return
+    if missing or not files:
+        log(f"[Pipeline] ⚠ Audiobookshelf export skipped: the book is incomplete (chapter(s) {missing} missing).")
+        return
+    export_to_audiobookshelf(config, files, log)
 
 
 def _combine_single_file(

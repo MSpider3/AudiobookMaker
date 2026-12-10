@@ -114,3 +114,20 @@ def test_subtitle_futures_are_awaited_before_combining(book):
     cfg, audio, _subs, events, _root = book
     _run(cfg, audio)
     assert events == ["await", "combine"]
+
+
+def test_only_the_enabled_type_is_merged_and_removed(book):
+    cfg, audio, subs, _events, root = book
+    cfg.export_lrc = cfg.export_vtt = False
+    _run(cfg, audio)
+    assert (root / "Book.srt").exists() and not (root / "Book.lrc").exists() and not (root / "Book.vtt").exists()
+    for (_n, ext), path in subs.items():
+        assert os.path.exists(path) == (ext != ".srt"), path
+
+
+def test_type_whose_book_file_failed_keeps_its_chapter_files(book, monkeypatch):
+    cfg, audio, subs, _events, _root = book
+    monkeypatch.setattr(pipeline, "_write_book_subtitles", lambda *_a: [".srt"])
+    _run(cfg, audio)
+    for (_n, ext), path in subs.items():
+        assert os.path.exists(path) == (ext != ".srt"), path

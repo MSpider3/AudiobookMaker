@@ -17,10 +17,12 @@ import base64
 import json
 import logging
 import os
+import re
 import smtplib
 import ssl
 import threading
 import time
+import urllib.parse
 import urllib.request
 from email.message import EmailMessage
 from typing import Callable
@@ -36,6 +38,11 @@ _DEFAULT_TELEGRAM_API: str = "https://api.telegram.org"
 _DEFAULT_SMTP_PORT: int = 587
 _SMTP_SSL_PORT: int = 465
 _SECRET_ENV: tuple[str, ...] = ("ABM_TELEGRAM_BOT_TOKEN", "ABM_NTFY_TOKEN", "ABM_SMTP_PASSWORD")
+# Plain http is only accepted where a secret never leaves the machine.
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
+# Absolute paths in error text: quoted ones may hold spaces; both keep only the file name.
+_QUOTED_PATH = re.compile(r"""(['"])((?:[A-Za-z]:)?[\\/][^'"\n]*)\1""")
+_BARE_PATH = re.compile(r"(?<![\w.:/])(?:[A-Za-z]:)?[\\/](?:[^\s\\/'\"]+[\\/])+([^\s\\/'\"]*)")
 
 
 def _env(name: str) -> str:
@@ -63,6 +70,19 @@ def _header_value(text: str) -> str:
     return "=?UTF-8?B?" + base64.b64encode(text.encode("utf-8")).decode("ascii") + "?="
 
 
+def _is_private_channel(url: str) -> bool:
+    """True for https, or http to this machine."""
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    return scheme == "https" or (scheme == "http" and (parts.hostname or "") in _LOOPBACK_HOSTS)
+
+
+def _strip_paths(text: str) -> str:
+    """Replaces absolute file paths with their file names (messages leave the machine)."""
+    text = _QUOTED_PATH.sub(lambda m: m.group(1) + re.split(r"[\\/]", m.group(2))[-1] + m.group(1), text)
+    return _BARE_PATH.sub(lambda m: m.group(1), text)
+
+
 def _post(url: str, data: bytes, headers: dict[str, str]) -> None:
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=_TIMEOUT_S):
@@ -77,7 +97,9 @@ def _send_ntfy(title: str, message: str) -> None:
         raise ValueError("ABM_NTFY_URL must start with http:// or https://")
     headers = {"Title": _header_value(title)}
     token = _env("ABM_NTFY_TOKEN")
-    if token:
+    if token and not _is_private_channel(url):
+        logger.warning("[Notify] ABM_NTFY_TOKEN is not sent over plain http://; use an https:// ABM_NTFY_URL.")
+    elif token:
         headers["Authorization"] = f"Bearer {token}"
     _post(url, _cap(message, _MAX_CHARS).encode("utf-8"), headers)
 
@@ -87,6 +109,8 @@ def _send_telegram(title: str, message: str) -> None:
     if not (token and chat_id):
         return
     base = (_env("ABM_TELEGRAM_API_BASE") or _DEFAULT_TELEGRAM_API).rstrip("/")
+    if not _is_private_channel(base):
+        raise ValueError("ABM_TELEGRAM_API_BASE must use https:// (the bot token is in the URL)")
     body = json.dumps({"chat_id": chat_id, "text": _cap(f"{title}\n{message}", _TELEGRAM_MAX_CHARS)})
     _post(f"{base}/bot{token}/sendMessage", body.encode("utf-8"), {"Content-Type": "application/json"})
 
@@ -139,6 +163,7 @@ def notify(event: str, title: str, message: str) -> None:
     timeout, not three), and leftover threads die with the process.
     """
     try:
+        message = _strip_paths(message)
         threads = [
             threading.Thread(target=_run_channel, args=(n, f, title, message), daemon=True)
             for n, f in _CHANNELS

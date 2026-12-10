@@ -7,6 +7,7 @@ import http.server
 import json
 import logging
 import os
+import queue
 import sys
 import threading
 
@@ -95,6 +96,40 @@ def test_ntfy_rejects_non_http_url(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         notify_mod.notify("done", "t", "m")
     assert "ntfy" in caplog.text
+
+
+def _capture_posts(monkeypatch) -> list:
+    sent = []
+    monkeypatch.setattr(notify_mod, "_post", lambda url, data, headers: sent.append((url, headers)))
+    return sent
+
+
+def test_ntfy_token_is_not_sent_over_remote_plain_http(monkeypatch, caplog):
+    sent = _capture_posts(monkeypatch)
+    monkeypatch.setenv("ABM_NTFY_URL", "http://ntfy.example/topic")
+    monkeypatch.setenv("ABM_NTFY_TOKEN", _NTFY_TOKEN)
+    with caplog.at_level(logging.WARNING):
+        notify_mod.notify("done", "t", "m")
+    assert len(sent) == 1 and "Authorization" not in sent[0][1]
+    assert "https" in caplog.text and _NTFY_TOKEN not in caplog.text
+
+
+def test_telegram_refuses_a_plain_http_api_base(monkeypatch, caplog):
+    sent = _capture_posts(monkeypatch)
+    monkeypatch.setenv("ABM_TELEGRAM_API_BASE", "http://api.example")
+    monkeypatch.setenv("ABM_TELEGRAM_BOT_TOKEN", _BOT_TOKEN)
+    monkeypatch.setenv("ABM_TELEGRAM_CHAT_ID", "1")
+    with caplog.at_level(logging.WARNING):
+        notify_mod.notify("done", "t", "m")
+    assert sent == [] and "https" in caplog.text and _BOT_TOKEN not in caplog.text
+
+
+def test_absolute_paths_are_reduced_to_file_names(monkeypatch):
+    sent = []
+    monkeypatch.setattr(notify_mod, "_CHANNELS", (("x", lambda t, m: sent.append(m)),))
+    notify_mod.notify("failed", "t", "No such file: '/home/u/My Books/out.wav'; log C:\\Users\\u\\run.log "
+                                     "and /tmp/abm/x/y.txt, see https://ntfy.sh/topic")
+    assert sent == ["No such file: 'out.wav'; log run.log and y.txt, see https://ntfy.sh/topic"]
 
 
 def test_telegram_posts_json_to_bot_url_with_trimmed_chat_id(monkeypatch, fake_server):
@@ -229,7 +264,7 @@ def test_run_pipeline_notifies_done(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(pipeline, "notify", lambda *a: calls.append(a))
     monkeypatch.setattr(pipeline, "_run_pipeline", lambda *a, **k: ["a.wav", "b.wav"])
-    out = pipeline.run_pipeline(_config(tmp_path), [], None, None)
+    out = pipeline.run_pipeline(_config(tmp_path), [], queue.Queue(), None)
     assert out == ["a.wav", "b.wav"]
     assert calls[0][0] == "done" and "My Book" in calls[0][1] and "2" in calls[0][2]
 
@@ -243,7 +278,7 @@ def test_run_pipeline_notifies_failed_and_reraises(monkeypatch, tmp_path):
 
     monkeypatch.setattr(pipeline, "_run_pipeline", fail)
     with pytest.raises(RuntimeError):
-        pipeline.run_pipeline(_config(tmp_path), [], None, None)
+        pipeline.run_pipeline(_config(tmp_path), [], queue.Queue(), None)
     assert calls[0][0] == "failed" and "GPU exploded" in calls[0][2]
 
 
@@ -251,8 +286,53 @@ def test_run_pipeline_preview_mode_does_not_notify(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(pipeline, "notify", lambda *a: calls.append(a))
     monkeypatch.setattr(pipeline, "_run_pipeline", lambda *a, **k: [])
-    pipeline.run_pipeline(_config(tmp_path, preview_mode=True), [], None, None)
+    pipeline.run_pipeline(_config(tmp_path, preview_mode=True), [], queue.Queue(), None)
     assert calls == []
+
+
+def test_run_pipeline_with_failed_chapters_is_not_done(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(pipeline, "notify", lambda *a: calls.append(a))
+
+    def partial_run(*a, outcome=None, **k):
+        outcome["failed_chapters"] = [2, 5]
+        return ["a.wav"]
+
+    monkeypatch.setattr(pipeline, "_run_pipeline", partial_run)
+    pipeline.run_pipeline(_config(tmp_path), [], queue.Queue(), None)
+    assert calls[0][0] == "partial" and "2 chapter(s) failed" in calls[0][2]
+
+
+def test_run_pipeline_without_files_is_not_done(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(pipeline, "notify", lambda *a: calls.append(a))
+    monkeypatch.setattr(pipeline, "_run_pipeline", lambda *a, **k: [])
+    pipeline.run_pipeline(_config(tmp_path), [], queue.Queue(), None)
+    assert calls[0][0] == "partial" and "0 file(s)" in calls[0][2]
+
+
+def test_run_pipeline_preview_failure_does_not_notify(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(pipeline, "notify", lambda *a: calls.append(a))
+
+    def fail(*a, **k):
+        raise RuntimeError("preview broke")
+
+    monkeypatch.setattr(pipeline, "_run_pipeline", fail)
+    with pytest.raises(RuntimeError):
+        pipeline.run_pipeline(_config(tmp_path, preview_mode=True), [], queue.Queue(), None)
+    assert calls == []
+
+
+def test_hanging_channel_does_not_block_past_the_cap(monkeypatch):
+    import time
+    release = threading.Event()
+    monkeypatch.setattr(notify_mod, "_MAX_WAIT_S", 0.3)
+    monkeypatch.setattr(notify_mod, "_CHANNELS", (("hang", lambda t, m: release.wait(30)),))
+    start = time.monotonic()
+    notify_mod.notify("done", "t", "m")
+    assert time.monotonic() - start < 2.0
+    release.set()
 
 
 def test_run_pipeline_cancelled_run_does_not_notify(monkeypatch, tmp_path):
@@ -266,7 +346,7 @@ def test_run_pipeline_cancelled_run_does_not_notify(monkeypatch, tmp_path):
         return ["a.wav"]
 
     monkeypatch.setattr(pipeline, "_run_pipeline", cancelled_run)
-    assert pipeline.run_pipeline(_config(tmp_path), [], None, None, cancel) == ["a.wav"]
+    assert pipeline.run_pipeline(_config(tmp_path), [], queue.Queue(), None, cancel) == ["a.wav"]
     assert calls == []
 
 
