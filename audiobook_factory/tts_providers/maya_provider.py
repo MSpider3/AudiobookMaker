@@ -32,7 +32,10 @@ logger = logging.getLogger(__name__)
 
 _MODEL_ID: str = "maya-research/maya2-native"
 _SAMPLE_RATE: int = 24000
-_MAX_REFERENCE_SECONDS: float = 30.0   # upstream rejects longer clips
+_MIN_REFERENCE_SECONDS: float = 0.1    # upstream rejects clips outside 0.1-30 s
+_MAX_REFERENCE_SECONDS: float = 30.0
+# Devanagari to Malayalam: every Indian script upstream reads.
+_INDIC_FIRST, _INDIC_LAST = "\u0900", "\u0dff"
 # config.language (lower case) -> upstream language code.
 _LANGUAGE_CODES: dict[str, str] = {
     "english": "en", "hindi": "hi", "bengali": "bn", "tamil": "ta", "telugu": "te", "marathi": "mr",
@@ -102,13 +105,13 @@ class MayaTTSProvider(BaseTTSProvider):
             logger.info("[Maya] Ready on %s.", self._device)
 
     def cleanup(self) -> None:
-        with self._lock:
+        with self._lock:   # not while a chunk is being generated
             model, self._model, self._voices = self._model, None, {}
-        if model is not None:
-            try:
-                model.close()
-            except Exception as exc:
-                logger.debug("Maya engine did not close cleanly: %s", exc)
+            if model is not None:
+                try:
+                    model.close()
+                except Exception as exc:
+                    logger.debug("Maya engine did not close cleanly: %s", exc)
         import gc
         gc.collect()
         try:
@@ -137,14 +140,16 @@ class MayaTTSProvider(BaseTTSProvider):
         if key in self._voices:
             return self._voices[key]
         seconds = sf.info(path).duration
-        if seconds > _MAX_REFERENCE_SECONDS:
+        if not _MIN_REFERENCE_SECONDS <= seconds <= _MAX_REFERENCE_SECONDS:
             raise RuntimeError(
-                f"Maya 2 Native takes a reference clip of at most {_MAX_REFERENCE_SECONDS:.0f} s; this one is "
-                f"{seconds:.0f} s. Trim it to a clean 3-10 s passage and its transcript."
+                f"Maya 2 Native takes a reference clip of {_MIN_REFERENCE_SECONDS:g}-{_MAX_REFERENCE_SECONDS:.0f} s; "
+                f"this one is {seconds:.1f} s. Use a clean 3-10 s passage and its transcript."
             )
-        # The clip's language is not a setting: an ASCII transcript means an
-        # English clip (the usual narrator for an Indian-language book too).
-        clip_language = "en" if transcript.isascii() else book_language
+        # The clip's language is not a setting: a transcript with no Indian
+        # script is an English clip (the usual narrator for an Indian-language
+        # book too); curly quotes or accents do not change that.
+        indic = any(_INDIC_FIRST <= ch <= _INDIC_LAST for ch in transcript)
+        clip_language = book_language if indic else "en"
         voice_id = f"abm-{key[0][:12]}-{len(self._voices)}"
         self._model.register_voice(voice_id, ref_audio=path, ref_text=transcript, lang=clip_language)
         self._voices[key] = voice_id
@@ -158,7 +163,6 @@ class MayaTTSProvider(BaseTTSProvider):
         *,
         return_bytes: bool = False,
     ) -> tuple[str | bytes, float]:
-        self.ensure_ready()
         voice_path = self.resolve_voice_path(voice_ref)
         if not voice_path:
             raise RuntimeError("Maya 2 Native clones a voice: a reference clip is required.")
@@ -171,6 +175,7 @@ class MayaTTSProvider(BaseTTSProvider):
         if seed is not None and int(seed) >= 0:
             kwargs["seed"] = int(seed)
         with self._lock:
+            self._ensure_initialised()   # under the lock: a cleanup() cannot slip in between
             self.bind_device()
             voice = self._voice_id(voice_path, transcript, language)
             waveform = self._model.generate(text, lang=language, voice=voice, **kwargs)

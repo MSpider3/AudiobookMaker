@@ -214,7 +214,8 @@ class _FakeMaya:
         self.registered, self.requests, self.closed = [], [], False
 
     @classmethod
-    def from_pretrained(cls, ckpt, device="cuda", **config):
+    def from_pretrained(cls, ckpt, backbone_dir=None, mimi_dir=None, ecapa_dir=None, device="cuda", voices=True,
+                        **config):  # upstream's signature
         model = cls()
         model.ckpt, model.device_arg, model.config = ckpt, device, config
         cls.instances.append(model)
@@ -270,7 +271,13 @@ class TestMaya:
         assert registered["ref_text"] == "Reference words." and registered["lang"] == "en"
         assert all(r["voice"] == registered["voice_id"] for r in model.requests)
 
-    def test_a_non_ascii_transcript_takes_the_book_language(self, maya, tmp_path):
+    def test_curly_quotes_still_mean_an_english_clip(self, maya, tmp_path):
+        provider = get_tts_provider("maya", AudiobookConfig(language="Tamil", voice_transcript="It’s late — café."),
+                                    device="cpu")
+        provider.synthesize("Text.", _voice(tmp_path), return_bytes=True)
+        assert _FakeMaya.instances[-1].registered[0]["lang"] == "en"
+
+    def test_an_indian_script_transcript_takes_the_book_language(self, maya, tmp_path):
         provider = get_tts_provider("maya", AudiobookConfig(language="Hindi", voice_transcript="नमस्ते दुनिया"),
                                     device="cpu")
         provider.synthesize("Text.", _voice(tmp_path), return_bytes=True)
@@ -280,9 +287,10 @@ class TestMaya:
         with pytest.raises(RuntimeError, match="transcript"):
             _maya(voice_transcript="").synthesize("Text.", _voice(tmp_path), return_bytes=True)
 
-    def test_clips_over_thirty_seconds_are_refused(self, maya, tmp_path):
-        with pytest.raises(RuntimeError, match="30"):
-            _maya().synthesize("Text.", _voice(tmp_path, seconds=31.0, rate=8000), return_bytes=True)
+    @pytest.mark.parametrize("seconds", [31.0, 0.05])
+    def test_clips_outside_upstreams_range_are_refused(self, maya, tmp_path, seconds):
+        with pytest.raises(RuntimeError, match="0.1-30 s"):
+            _maya().synthesize("Text.", _voice(tmp_path, seconds=seconds, rate=8000), return_bytes=True)
 
     def test_unsupported_language_is_refused(self, maya, tmp_path):
         with pytest.raises(RuntimeError, match="Hindi"):
