@@ -65,6 +65,9 @@ ENGINE_SPEED_T4: dict[str, tuple[float, float | None]] = {
     "ming":      (0.61, 0.61 / 0.44),
     "breeze":    (0.9, None),
     "f5tts":     (1.9, None),
+    # Maya: Kaggle 2026-12, one 3-chapter book: 368 s on two T4s, 444 s on one, for ~615 s of
+    # audio; minus an assumed 120-150 s model load (not logged separately).
+    "maya":      (2.5, 1.3),
 }
 
 # Not offered in the UI or CLI help.

@@ -152,24 +152,37 @@ AudiobookMaker/
 | F5-TTS (`f5tts`) | CC-BY-NC-4.0 | **no** | 3 GB | no | optional | English / Chinese |
 | Breeze TTS 2 (`breeze`) | BreezeBlue Research and Non-Commercial | **no**, not even selling the audiobook | 9 GB | yes | **required** | English / Chinese, style instructions; the narrator clip must be in the book's language; shares the Qwen3-TTS environment |
 | Ming-3.0-TTS 0.5B (`ming`) | MIT | yes | 4 GB | no | **required** | 7 languages (zh, en, ja, ko, de, fr, es), 44.1 kHz; needs transformers 4.46.3 (own environment) |
+| Maya 2 Native (`maya`) | Apache-2.0 (Mimi codec CC-BY-4.0) | yes | 10 GB | no | **required** | English + 12 Indian languages (hi, bn, ta, te, mr, gu, kn, ml, pa, or, as); 24 kHz; narrator clip 0.1–30 s; own Python 3.12 environment |
 
 \* Estimated from weight sizes. Run `python cli.py --list-providers` for each engine's options and install command.
 
 **Engines installed side by side.** The engines pin incompatible `transformers` versions (Ming 4.46, IndexTTS 4.52, Qwen and Breeze 4.57, MOSS exactly 5.0.0, OmniVoice and Higgs 5.3+), and one Python process can load only one. So each engine that needs other versions gets an environment of its own, and the app runs it in a worker process with that environment's Python. Install any number of them; switching engines needs no reinstall:
 
 ```bash
-python -m audiobook_factory.engine_envs install higgs moss   # indextts | moss | omnivoice | fish | higgs | breeze | ming | f5tts
+python -m audiobook_factory.engine_envs install higgs moss   # indextts | moss | omnivoice | fish | higgs | breeze | ming | f5tts | maya
 python -m audiobook_factory.engine_envs list
 ```
 
 - An engine environment holds only what the engine pins differently (about 0.1–1 GB); torch and everything else come from the main environment. Environments live in `~/.cache/audiobookmaker/engines` (set `ABM_ENGINE_ENVS` to move them).
 - Qwen3-TTS runs in the main environment. Breeze does too (it shares Qwen's versions); `install breeze` only clones its code. Ming and Breeze run from a clone of their repository at a reviewed commit, which `install` makes for you.
+- Maya 2 Native needs Python 3.10–3.12 and torch 2.8 for CUDA 12.8, which the main environment (Kaggle: Python 3.13) cannot share. `install maya` builds it a separate environment with [uv](https://docs.astral.sh/uv/) on Python 3.12 (uv downloads that Python if needed); it shares no packages with the main one, so it takes about 5 GB.
 - When an engine is switched or the run ends, its worker process exits, which frees all of its GPU memory.
 - `requirements/tts-<engine>.txt` still lists each engine's packages, for installing one engine into an environment by hand.
 
 **The newest engines on Kaggle (2 × T4, 2026-10-26):**
 - **Breeze TTS 2:** word-perfect in English (0–5% word errors) and Chinese (0%) **when the narrator clip is in the book's language**; an English clip reading Chinese came out garbled. A 3.4-minute chapter took about 4 minutes on two T4s (≈0.9× real time); 8.8 GB per GPU.
 - **Ming-3.0-TTS 0.5B:** with transformers 4.46.3, 0–1.4% word errors in English and 0% in Chinese (Chinese clip); Japanese read with the English clip had 8–18% character errors. Unintelligible with Kaggle's default 4.57.3, so it needs its own environment (the provider refuses to run on another version). 0.44× real time per T4, 3.1 GB per GPU; a whole chapter on two T4s ran at 0.61× (synthesis only; the GPUs finished within 3 s of each other).
+
+**Maya 2 Native on Kaggle (2 × T4, 2026-12-10)**, three chapters of the English test book, the same 22-second narrator clip and Whisper scorer as Qwen3-TTS:
+
+| Engine | Word errors | Voice similarity | Words a minute | Two T4s, incl. model load | GPU memory |
+|---|---|---|---|---|---|
+| Qwen3-TTS | 2.2% | 0.989 | ~198 | 356 s for 475 s of audio | 14.5 GB |
+| Maya 2 Native, seed 1234 | 2.1–2.5% | 0.987 | ~152 | 368 s for 615 s of audio | 9.1 GB |
+| Maya 2 Native, no seed | 5.4% (2 GPUs), 10.6% (1 GPU) | 0.985–0.989 | | | |
+| Maya 2 Native, 6-second clip | 5.6–5.8% | 0.979 | | | |
+
+Most of Maya's extra errors are a sentence said twice, which the default duration check does not catch; use `verify_chunks = "asr"` (preset `best`) with it, and a clean 10–30 s clip. Chunk length (300 or 399 characters) made no difference. Word error rates include spelling differences such as "Tomas" heard as "Thomas".
 
 **Planned, needs bigger hardware: Fish Audio Drama-3** ([fishaudio/drama-3](https://huggingface.co/fishaudio/drama-3)). A 35B mixture-of-experts model (3B active) with multi-speaker dialogue, about 80 languages and voice cloning. Not added yet because it cannot run on Kaggle or Colab:
 - it needs at least 48 GB of GPU memory with its FP8 weights, and FP8 needs an Ada/Hopper GPU (compute capability 8.9+); on older GPUs it falls back to fp16 weights of about 70 GB, a path upstream has not tested;
@@ -234,6 +247,7 @@ Any engine marked "saved presets" can store a cloned or designed voice and reuse
 | Fish Audio S2 Pro (`fish`) | ✅ (transcript required) / inline tags / ❌ | 83 | 0.5× | Very expressive tags; 44.1 kHz | Non-commercial; 12 GB VRAM; slowest; Hindi not good |
 | Breeze TTS 2 (`breeze`) | ✅ (transcript required) / style instruction / ❌ | English, Chinese | ≈0.9× | Word-perfect English and Chinese in tests; batched | The clip must be in the book's language; non-commercial (not even selling the book); 9 GB VRAM |
 | Ming-3.0-TTS 0.5B (`ming`) | ✅ (transcript required) / ❌ / ❌ | 7 | 0.44× per GPU | MIT (commercial use); small; 44.1 kHz; word-perfect English and Chinese in tests | Needs its own environment (transformers 4.46.3); one chunk at a time; slow |
+| Maya 2 Native (`maya`) | ✅ (transcript required) / ❌ / ❌ | English + 12 Indian | ≈2.5× | Apache-2.0 (commercial use); Indian languages; calm ~150 words a minute; 9 GB VRAM | Sometimes says a sentence twice (use the Whisper chunk check); needs a 10–30 s clip; own Python 3.12 environment |
 | F5-TTS (`f5tts`) | ✅ / ❌ / ❌ | English, Chinese | 1.9× (short chapter) | Tiny (1.5 GB); fastest on a short chapter | Non-commercial; keeps only ~12 s of the narrator clip |
 
 **Measured on one 3-minute chapter** (chapter 1 of the English test book, 13 chunks, 2 × T4, one 22-second English narrator clip, October 2026; each engine except Qwen and Breeze in its own environment). A short chapter fills only one batch per GPU, so batched engines run slower here than on long chapters, where the speeds in the table above were measured.
