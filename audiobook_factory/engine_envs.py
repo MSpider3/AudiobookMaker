@@ -104,6 +104,10 @@ SETUPS: dict[str, EngineSetup] = {
     "voxcpm": EngineSetup(requirements="requirements/tts-voxcpm.txt", python="3.12"),
     # Python < 3.13 and torch 2.8 (CUDA 12.8).
     "dots": EngineSetup(requirements="requirements/tts-dots.txt", python="3.12"),
+    # Python 3.10-3.14, torch>=2.5: a venv of the main Python with the .pth fallback is enough.
+    "pocket": EngineSetup(requirements="requirements/tts-pocket.txt"),
+    # kittenml needs misaki>=0.9.4, which runs on Python <3.13 only (Kaggle's is 3.13).
+    "kitten": EngineSetup(requirements="requirements/tts-kitten.txt", python="3.12"),
 }
 
 
