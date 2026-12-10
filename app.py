@@ -136,6 +136,7 @@ _BITRATES: tuple[int, ...] = (64, 96, 128, 192, 256, 320)
 _CHANNELS: tuple[int, ...] = (1, 2)
 _QUANTIZATIONS: tuple[str, ...] = ("none", "int8")
 _PARALLEL_MODES: tuple[str, ...] = ("chunks", "chapters", "auto")
+_FOOTNOTE_MODES: tuple[str, ...] = ("skip", "inline", "end")
 _VERIFY_CHOICES: tuple[tuple[str, str], ...] = (
     ("Off", "off"),
     ("Duration check (free)", "duration"),
@@ -1132,7 +1133,7 @@ _UI_KEYS: tuple[str, ...] = (
     "batch_size", "gpu_count", "vram_headroom_gb", "max_chapter_retries",
     "parallel_mode", "torch_compile", "quantization",
     "sample_rate", "bitrate_kbps", "channels", "true_peak",
-    "force_reprocess", "export_text",
+    "force_reprocess", "export_text", "footnotes", "pdf_cleanup",
     # Output
     "single_file_mode", "export_lrc", "export_srt", "export_vtt",
     "regen_missing", "resume_incomplete_chunks",
@@ -1252,6 +1253,8 @@ def _build_config(
         single_file_mode=bool(get("single_file_mode")),
         max_chapter_retries=max(0, _num(ui.get("max_chapter_retries"), base.max_chapter_retries, int)),
         force_reprocess=bool(get("force_reprocess")),
+        footnotes=_one_of(ui.get("footnotes"), _FOOTNOTE_MODES, base.footnotes),
+        pdf_cleanup=base.pdf_cleanup if ui.get("pdf_cleanup") is None else bool(ui["pdf_cleanup"]),
         resume_incomplete_chunks=bool(get("resume_incomplete_chunks")),
         regen_missing=bool(get("regen_missing")),
         sample_rate=_num(ui.get("sample_rate"), base.sample_rate, int),
@@ -2521,7 +2524,7 @@ _RESTORE_SLOTS: tuple[str, ...] = (
     "batch_size", "gpu_count", "vram_headroom_gb", "max_chapter_retries",
     "parallel_mode", "torch_compile", "quantization",
     "sample_rate", "bitrate_kbps", "channels", "true_peak",
-    "export_text",
+    "export_text", "footnotes", "pdf_cleanup",
     "single_file_mode", "export_lrc", "export_srt", "export_vtt",
     "regen_missing", "resume_incomplete_chunks",
     "pronunciation_table", "epub_ocr", "page_ranges",
@@ -2768,6 +2771,7 @@ def _extraction_message(exc: Exception) -> str:
 
 def _extraction_key(
     path: str, selection: Any, page_ranges: Any, ocr: Any, language: Any = None,
+    footnotes: str = "skip", pdf_cleanup: bool = True,
 ) -> tuple[Any, ...] | None:
     """Identifies an extraction: same key, same chapters."""
     try:
@@ -2779,6 +2783,7 @@ def _extraction_key(
         tuple(selection or ()), tuple(page_ranges or ()), bool(ocr),
         # The language only steers OCR.
         _language_tag(language) if ocr else None,
+        footnotes, bool(pdf_cleanup),
     )
 
 
@@ -2790,6 +2795,8 @@ def _extract_chapters(
     cache: Any,
     log_fn: Callable[[str], None] | None = None,
     language: Any = None,
+    footnotes: str = "skip",
+    pdf_cleanup: bool = True,
 ) -> tuple[list[ExtractedChapter], dict[str, Any] | None, bool]:
     """Extracts the selected chapters, reusing this session's last extraction.
 
@@ -2800,7 +2807,7 @@ def _extract_chapters(
     tuple
         ``(chapters, cache entry, reused)``.
     """
-    key = _extraction_key(path, selection, page_ranges, ocr, language)
+    key = _extraction_key(path, selection, page_ranges, ocr, language, footnotes, pdf_cleanup)
     if key is not None and isinstance(cache, dict) and cache.get("key") == key and cache.get("chapters"):
         if log_fn:
             log_fn("📦 Reusing the chapters already extracted in this session.")
@@ -2808,7 +2815,7 @@ def _extract_chapters(
     chapters, _cover = extract(
         path, selections=selection, enable_ocr=bool(ocr),
         page_ranges=page_ranges, log_fn=log_fn or (lambda _msg: None),
-        language=_language_tag(language),
+        language=_language_tag(language), footnotes=footnotes, pdf_cleanup=pdf_cleanup,
     )
     chapters = list(chapters or [])
     return chapters, ({"key": key, "chapters": chapters} if key is not None and chapters else None), False
@@ -3191,6 +3198,8 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
             "true_peak": number("true_peak"),
             # "Force re-process" is a one-off instruction and is not restored.
             "export_text": flag("export_text"),
+            "footnotes": gr.update(value=_one_of(saved("footnotes"), _FOOTNOTE_MODES, base.footnotes)),
+            "pdf_cleanup": gr.update(value=base.pdf_cleanup if saved("pdf_cleanup") is None else bool(saved("pdf_cleanup"))),
             "single_file_mode": flag("single_file_mode"),
             "export_lrc": flag("export_lrc"),
             "export_srt": flag("export_srt"),
@@ -3616,7 +3625,10 @@ def _generate(
     _register_progress_owner(prog_path, session_id)
 
     language = cfg.language
-    extraction_key = _extraction_key(book_path, selection, page_ranges, epub_ocr, language) if book_path else None
+    extraction_key = (
+        _extraction_key(book_path, selection, page_ranges, epub_ocr, language, cfg.footnotes, cfg.pdf_cleanup)
+        if book_path else None
+    )
 
     def load_chapters(run: _Run) -> list[ExtractedChapter]:
         log = run.add_log
@@ -3631,11 +3643,13 @@ def _generate(
                 tag = _language_tag(language)
                 if page_ranges:
                     chapters, _ = extract(book_path, enable_ocr=bool(epub_ocr), page_ranges=page_ranges,
-                                          log_fn=log, language=tag)
+                                          log_fn=log, language=tag, footnotes=cfg.footnotes,
+                                          pdf_cleanup=cfg.pdf_cleanup)
                     wanted = set(redo_nums or [])
                     return [c for n, c in zip(_chapter_numbers(chapters), chapters) if n in wanted]
                 chapters, _ = extract(book_path, selections=list(redo_nums or []), enable_ocr=bool(epub_ocr),
-                                      log_fn=log, language=tag)
+                                      log_fn=log, language=tag, footnotes=cfg.footnotes,
+                                      pdf_cleanup=cfg.pdf_cleanup)
                 return list(chapters or [])
             if not cfg.force_reprocess:
                 if book_path and isinstance(chapters_cache, dict) and chapters_cache.get("key") == extraction_key \
@@ -3650,6 +3664,7 @@ def _generate(
                 return []
             chapters, _cache, _reused = _extract_chapters(
                 book_path, selection, page_ranges, epub_ocr, None, log, language=language,
+                footnotes=cfg.footnotes, pdf_cleanup=cfg.pdf_cleanup,
             )
             run.extraction_key = extraction_key
             return chapters
@@ -4257,6 +4272,13 @@ def build_app() -> gr.Blocks:
                 gr.Markdown("### Book processing")
                 with gr.Row():
                     C["epub_ocr"] = gr.Checkbox(label="OCR text inside images / scanned pages (EasyOCR)", value=False)
+                    C["footnotes"] = gr.Dropdown(
+                        choices=list(_FOOTNOTE_MODES), value=base.footnotes, label="Footnotes (EPUB)",
+                        info="skip: leave out. inline: read after the sentence. end: read under 'Notes.' at chapter end.",
+                    )
+                    C["pdf_cleanup"] = gr.Checkbox(
+                        label="Clean PDF text (page numbers, running headers, hyphenation)", value=base.pdf_cleanup,
+                    )
                     C["force_reprocess"] = gr.Checkbox(
                         label="Force re-process (ignore saved progress)", value=base.force_reprocess,
                     )

@@ -74,6 +74,7 @@ def _non_default_ui(tmp_path, **overrides) -> dict:
         "parallel_mode": "chapters", "torch_compile": True, "quantization": "int8",
         "sample_rate": 44100, "bitrate_kbps": 128, "channels": 2, "true_peak": -2.0,
         "force_reprocess": True, "export_text": True,
+        "footnotes": "inline", "pdf_cleanup": False,
         "single_file_mode": True, "export_lrc": False, "export_srt": True, "export_vtt": True,
         "regen_missing": False, "resume_incomplete_chunks": False,
         "pronunciation_file": str(fixes), "pronunciation_table": [["Hale", "Hayl"], ["", ""]],

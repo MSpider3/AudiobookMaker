@@ -936,6 +936,8 @@ def extract(
     page_ranges: list[tuple[int, int]] | None = None,
     log_fn=None,
     language: str | None = None,
+    footnotes: str = "skip",
+    pdf_cleanup: bool = False,
 ) -> tuple[list[ExtractedChapter], bytes | None]:
     """Full extraction. Returns (chapters, cover_data).
 
@@ -959,6 +961,13 @@ def extract(
     language : str | None
         Book language ("en", "fr", "zh-TW", …) for OCR. EPUB/MOBI fall back
         to the language in the book's metadata.
+    footnotes : str
+        EPUB/MOBI: ``"skip"`` leaves notes out, ``"inline"`` reads each right
+        after the sentence that cites it, ``"end"`` reads a chapter's notes
+        under a "Notes." line at its end.
+    pdf_cleanup : bool
+        PDF: drop page numbers and running headers, join hyphenated words and
+        rejoin paragraphs broken across lines or pages.
 
     Returns
     -------
@@ -980,17 +989,19 @@ def extract(
     ftype = _detect_type(path)
 
     if ftype == "epub":
-        return _extract_epub(path, selections, enable_ocr=enable_ocr, log=log, language=language)
+        return _extract_epub(path, selections, enable_ocr=enable_ocr, log=log, language=language,
+                             footnotes=footnotes)
     elif ftype == "mobi":
         return _extract_mobi(path, selections, enable_ocr=enable_ocr, log=log,
-                             language=language, page_ranges=page_ranges)
+                             language=language, page_ranges=page_ranges, footnotes=footnotes,
+                             pdf_cleanup=pdf_cleanup)
     elif ftype == "txt":
         return _extract_txt(path, log=log, selections=selections), None
     elif ftype in ("html", "markdown"):
         return _extract_html_book(path, ftype, selections, log=log, language=language), None
     else:
         return _extract_paged(path, ftype, page_ranges, log=log, selections=selections,
-                              enable_ocr=enable_ocr, language=language), None
+                              enable_ocr=enable_ocr, language=language, pdf_cleanup=pdf_cleanup), None
 
 
 # ── EPUB extraction ───────────────────────────────────────────────────────────
@@ -1016,6 +1027,7 @@ def _extract_epub(
     enable_ocr: bool,
     log,
     language: str | None = None,
+    footnotes: str = "skip",
 ) -> tuple[list[ExtractedChapter], bytes | None]:
     _assert_zip_safe(path)
     from ebooklib import epub
@@ -1034,7 +1046,7 @@ def _extract_epub(
     # They are applied BEFORE conversion, so unselected chapters cost nothing.
     chapters, _skipped, _toc_entries = DocumentIngestor().ingest_epub(
         path, MLClassifier(), TextNormalizer(), enable_ocr=enable_ocr,
-        selections=selections, book=book, language=language,
+        selections=selections, book=book, language=language, footnotes=footnotes,
     )
 
     cover_data: bytes | None = None
@@ -1261,15 +1273,18 @@ def _extract_mobi(
     log,
     language: str | None = None,
     page_ranges: list[tuple[int, int]] | None = None,
+    footnotes: str = "skip",
+    pdf_cleanup: bool = False,
 ) -> tuple[list[ExtractedChapter], bytes | None]:
     from audiobook_factory.extractor_engine import TextNormalizer, select_sections  # type: ignore
 
     with _unpacked_mobi(path) as (kind, unpacked):
         if kind == "epub":
-            return _extract_epub(unpacked, selections, enable_ocr=enable_ocr, log=log, language=language)
+            return _extract_epub(unpacked, selections, enable_ocr=enable_ocr, log=log, language=language,
+                                 footnotes=footnotes)
         if kind == "pdf":
             return _extract_paged(unpacked, "pdf", page_ranges, log=log, selections=selections,
-                                  enable_ocr=enable_ocr, language=language), None
+                                  enable_ocr=enable_ocr, language=language, pdf_cleanup=pdf_cleanup), None
         ingestor, sections, _title, _author, book_language, cover = _mobi7_plan(unpacked)
         # Images of a classic MOBI live on disk, not in an EPUB container, so
         # image OCR is not available on this path.
@@ -1546,6 +1561,7 @@ def _extract_paged(
     selections: list[int] | list[str] | None = None,
     enable_ocr: bool = False,
     language: str | None = None,
+    pdf_cleanup: bool = False,
 ) -> list[ExtractedChapter]:
     from audiobook_factory.extractor_engine import TextNormalizer  # type: ignore
 
@@ -1554,7 +1570,8 @@ def _extract_paged(
     if ftype == "pdf":
         # No DocumentIngestor here: this path never touches Docling.
         return _extract_pdf_ranges(path, page_ranges, None, normalizer, log,
-                                   selections=selections, enable_ocr=enable_ocr, language=language)
+                                   selections=selections, enable_ocr=enable_ocr, language=language,
+                                   pdf_cleanup=pdf_cleanup)
     elif ftype == "docx":
         return _extract_docx(path, page_ranges, normalizer, log, selections=selections)
     elif ftype == "odt":
@@ -1998,11 +2015,13 @@ def _extract_pdf_ranges(
     selections: list[int] | list[str] | None = None,
     enable_ocr: bool = False,
     language: str | None = None,
+    pdf_cleanup: bool = False,
 ):
     """Extracts a PDF by page range, or by detected chapter when no range is given.
 
     ``ingestor`` is unused and only kept so existing callers keep working.
     """
+    from audiobook_factory.pdf_cleanup import clean_blocks
     from audiobook_factory.text_processing import smart_sentence_splitter
 
     # ── Resource-safety caps (pre-auth anonymous surface) ──────────────────
@@ -2028,8 +2047,8 @@ def _extract_pdf_ranges(
                 ocr_blocks = _pdf_ocr_blocks(doc, pages, language, log) if enable_ocr else []
                 if not ocr_blocks:
                     raise ExtractionError(_SCANNED_PDF_MESSAGE)
-                return ocr_blocks
-            return blocks
+                blocks = ocr_blocks
+            return clean_blocks(blocks) if pdf_cleanup else blocks
 
         if not page_ranges:
             # Whole document, split into chapters where an outline or headings exist.

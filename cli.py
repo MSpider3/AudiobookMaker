@@ -150,6 +150,7 @@ _VALUE_FLAGS: tuple[tuple[str, str], ...] = (
     ("batch_size", "batch_size"),
     ("gpu_count", "gpu_count"),
     ("verify", "verify_chunks"),
+    ("footnotes", "footnotes"),
 )
 # argparse destination → (AudiobookConfig field, value set when the flag is present).
 _SWITCH_FLAGS: tuple[tuple[str, str, bool], ...] = (
@@ -157,6 +158,7 @@ _SWITCH_FLAGS: tuple[tuple[str, str, bool], ...] = (
     ("no_resume_chunks", "resume_incomplete_chunks", False),
     ("no_pack_sentences", "pack_sentences", False),
     ("no_normalize_text", "normalize_speech_text", False),
+    ("no_pdf_cleanup", "pdf_cleanup", False),
     ("single_file", "single_file_mode", True),
     ("redo_flagged", "redo_flagged", True),
 )
@@ -671,6 +673,12 @@ def _build_parser() -> argparse.ArgumentParser:
     nar.add_argument("--verify", choices=["off", "duration", "asr"], default=None,
                      help="Check every chunk and re-synthesize failures: by duration/silence "
                           "(free) or by transcribing it with Whisper (asr).")
+
+    nar.add_argument("--footnotes", choices=["skip", "inline", "end"], default=None,
+                     help="EPUB footnotes: skip them (default), read each after its sentence, "
+                          "or read them under 'Notes.' at the end of the chapter.")
+    nar.add_argument("--no-pdf-cleanup", action="store_true", default=False,
+                     help="Keep PDF page numbers, running headers and line-end hyphenation as extracted.")
 
     nar.add_argument("--preset", choices=list(QUALITY_PRESETS), default=None,
                      help="Quality preset; your own flags win over it. "
@@ -1542,6 +1550,7 @@ def _load_chapters(
                 book_path,
                 selections=selection_titles or None,
                 log_fn=lambda message: print(" ", message),
+                footnotes=cfg.footnotes, pdf_cleanup=cfg.pdf_cleanup,
             )
         except Exception as exc:
             raise _CliError(f"Could not extract chapters from '{book_path}': {exc}") from exc
