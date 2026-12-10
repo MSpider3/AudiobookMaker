@@ -22,6 +22,7 @@ Speakers"; model list ``models.yml``).
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import tempfile
@@ -95,14 +96,25 @@ def _cache_dir() -> str:
         os.path.expanduser("~"), ".cache", "audiobookmaker", "silero")
 
 
-def _download(url: str, destination: str) -> None:
-    """Fetches *url* to *destination* (atomically); raises on any failure."""
+# sha256 of the files on models.silero.ai, recorded on Kaggle (2026-12). Models not listed are not checked.
+_SHA256: dict[str, str] = {
+    "v3_en": "02b71034d9f13bc4001195017bac9db1c6bb6115e03fea52983e8abcff13b665",
+    "v5_cis_base": "ba41b18f6a707ad93605a162998865e7c087153d2e010a26dd02229dab0e672a",
+}
+
+
+def _download(url: str, destination: str, sha256: str | None = None) -> None:
+    """Fetches *url* to *destination* (atomically); raises on any failure or a *sha256* mismatch."""
     os.makedirs(os.path.dirname(destination), exist_ok=True)
     handle, partial = tempfile.mkstemp(dir=os.path.dirname(destination), suffix=".part")
+    digest = hashlib.sha256()
     try:
         with os.fdopen(handle, "wb") as out, urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT_S) as reply:
             while block := reply.read(1 << 20):
+                digest.update(block)
                 out.write(block)
+        if sha256 and digest.hexdigest() != sha256:
+            raise OSError(f"checksum mismatch: got {digest.hexdigest()}, expected {sha256}")
         os.replace(partial, destination)
     finally:
         if os.path.exists(partial):
@@ -195,7 +207,9 @@ class SileroProvider(BaseTTSProvider):
                 url = f"{_BASE_URL}/{_MODEL_FOLDERS[model_id]}/{model_id}.pt"
                 logger.info("[Silero] Downloading %s ...", url)
                 try:
-                    _download(url, path)
+                    if model_id not in _SHA256:
+                        logger.warning("[Silero] No pinned checksum for %s; the download is not verified.", model_id)
+                    _download(url, path, _SHA256.get(model_id))
                 except OSError as exc:
                     raise RuntimeError(f"Silero model {model_id} could not be downloaded from {url}: {exc}") from exc
             try:

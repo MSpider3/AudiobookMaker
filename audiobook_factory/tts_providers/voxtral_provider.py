@@ -32,6 +32,7 @@ import logging
 import os
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -101,6 +102,24 @@ def _fetch(url: str, destination: str, sha256: str) -> None:
     finally:
         if os.path.exists(partial):
             os.remove(partial)
+
+
+def _cuda12_lib_dirs() -> list[str]:
+    """Folders of the pip ``nvidia-*-cu12`` runtime libraries the CUDA build of CrispASR links against.
+
+    Kaggle's system CUDA is 13, so without these the binary quietly falls back to the CPU (~10x slower).
+    """
+    found: list[str] = []
+    for root in sys.path:
+        for sub, lib in (("cuda_runtime", "libcudart.so.12"), ("cublas", "libcublas.so.12")):
+            folder = os.path.join(root or ".", "nvidia", sub, "lib")
+            if folder not in found and os.path.exists(os.path.join(folder, lib)):
+                found.append(folder)
+    return found
+
+
+def _cuda_fallback_reason(stderr: str) -> str:
+    return next((line.strip() for line in stderr.splitlines() if "CUDA backend not available" in line), "")
 
 
 def _unpack(archive: str, folder: str) -> None:
@@ -269,8 +288,9 @@ class VoxtralProvider(BaseTTSProvider):
         env = dict(os.environ)
         if self._device.startswith("cuda"):
             env["CUDA_VISIBLE_DEVICES"] = str(self._cuda_index())
+        cuda_libs = _cuda12_lib_dirs() if self._device.startswith("cuda") else []
         env["LD_LIBRARY_PATH"] = os.pathsep.join(
-            p for p in (os.path.dirname(self._binary or ""), env.get("LD_LIBRARY_PATH", "")) if p)
+            p for p in (os.path.dirname(self._binary or ""), *cuda_libs, env.get("LD_LIBRARY_PATH", "")) if p)
         with tempfile.TemporaryDirectory(prefix="abm_voxtral_") as scratch:
             wav = os.path.join(scratch, "out.wav")
             try:
@@ -281,6 +301,9 @@ class VoxtralProvider(BaseTTSProvider):
             if result.returncode != 0 or not os.path.exists(wav):
                 tail = (result.stderr or result.stdout or "").strip()[-600:]
                 raise RuntimeError(f"CrispASR exited with {result.returncode} on {self._device}: {tail}")
+            if self._device.startswith("cuda") and "CUDA backend not available" in (result.stderr or ""):
+                logger.warning("[Voxtral] CrispASR ran on the CPU, not %s (about 10x slower): %s", self._device,
+                               _cuda_fallback_reason(result.stderr))
             audio, rate = sf.read(wav, dtype="float32")
         if int(rate) != _SAMPLE_RATE:
             logger.warning("[Voxtral] CrispASR wrote %d Hz, not the documented %d Hz; using %d.",

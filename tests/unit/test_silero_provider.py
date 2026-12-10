@@ -45,7 +45,7 @@ def silero(monkeypatch, tmp_path):
     monkeypatch.setenv("ABM_SILERO_DIR", str(tmp_path))
     state = {"downloads": [], "loaded": [], "speakers": None}
 
-    def fake_download(url, destination):
+    def fake_download(url, destination, sha256=None):
         state["downloads"].append(url)
         with open(destination, "wb") as fh:
             fh.write(b"model")
@@ -140,12 +140,42 @@ class TestSilero:
     def test_download_failure_names_the_model_and_url(self, monkeypatch, tmp_path):
         monkeypatch.setenv("ABM_SILERO_DIR", str(tmp_path))
 
-        def refuse(url, destination):
+        def refuse(url, destination, sha256=None):
             raise OSError("offline")
 
         monkeypatch.setattr(sp, "_download", refuse)
         with pytest.raises(RuntimeError, match=r"v3_en could not be downloaded from https://models\.silero\.ai"):
             _silero().ensure_ready()
+
+    def test_pinned_checksum_mismatch_keeps_no_file(self, monkeypatch, tmp_path):
+        import hashlib
+        import io
+
+        class Reply(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        monkeypatch.setattr(sp.urllib.request, "urlopen", lambda url, timeout: Reply(b"model"))
+        target = tmp_path / "v3_en.pt"
+        with pytest.raises(OSError, match="checksum mismatch"):
+            sp._download("https://example.invalid/v3_en.pt", str(target), "0" * 64)
+        assert list(tmp_path.iterdir()) == []
+        sp._download("https://example.invalid/v3_en.pt", str(target), hashlib.sha256(b"model").hexdigest())
+        assert target.read_bytes() == b"model"
+
+    def test_english_model_download_is_checked(self, silero, monkeypatch):
+        seen = []
+
+        def download(url, destination, sha256=None):
+            seen.append(sha256)
+            open(destination, "wb").close()
+
+        monkeypatch.setattr(sp, "_download", download)
+        _silero().ensure_ready()
+        assert seen == [sp._SHA256["v3_en"]]
 
     def test_missing_omegaconf_gives_the_install_command(self, monkeypatch, tmp_path):
         monkeypatch.setenv("ABM_SILERO_DIR", str(tmp_path))

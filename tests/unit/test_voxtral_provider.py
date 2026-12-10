@@ -105,6 +105,23 @@ class TestVoxtral:
         assert "-ng" not in command and command[command.index("--seed") + 1] == "7"
         assert kwargs["env"]["CUDA_VISIBLE_DEVICES"] == "1"
 
+    def test_gpu_run_finds_the_pip_cuda12_libraries(self, crisp, monkeypatch, tmp_path):
+        site = tmp_path / "site"
+        for sub, lib in (("cuda_runtime", "libcudart.so.12"), ("cublas", "libcublas.so.12")):
+            (site / "nvidia" / sub / "lib").mkdir(parents=True)
+            (site / "nvidia" / sub / "lib" / lib).write_bytes(b"")
+        monkeypatch.setattr(vp.sys, "path", [str(site)])
+        _voxtral(device="cuda:0").synthesize("Text.", b"", return_bytes=True)
+        paths = crisp["calls"][0][1]["env"]["LD_LIBRARY_PATH"].split(os.pathsep)
+        assert str(site / "nvidia" / "cuda_runtime" / "lib") in paths
+        assert str(site / "nvidia" / "cublas" / "lib") in paths
+
+    def test_cpu_fallback_of_the_cuda_build_is_warned_about(self, crisp, caplog):
+        crisp["stderr"] = "CUDA backend not available, running on CPU: libcudart.so.12: cannot open\n"
+        with caplog.at_level("WARNING"):
+            _voxtral(device="cuda:0").synthesize("Text.", b"", return_bytes=True)
+        assert "ran on the CPU" in caplog.text and "libcudart.so.12" in caplog.text
+
     @pytest.mark.parametrize("language, voice", [("French", "fr_female"), ("Hindi", "hi_female"), ("English", "neutral_female")])
     def test_book_language_picks_the_default_voice(self, crisp, language, voice):
         _voxtral(language=language).synthesize("Text.", b"", return_bytes=True)
