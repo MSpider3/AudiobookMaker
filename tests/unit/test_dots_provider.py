@@ -49,6 +49,9 @@ def dots(monkeypatch):
     monkeypatch.setitem(sys.modules, "dots_tts", package)
     monkeypatch.setitem(sys.modules, "dots_tts.runtime", runtime)
     _FakeRuntime.loads, _FakeRuntime.calls = [], []
+    # The provider may set the KV backend variable; restore it after the test.
+    monkeypatch.setenv("DOTS_TTS_DELAYED_DIT_BACKEND", "x")
+    monkeypatch.delenv("DOTS_TTS_DELAYED_DIT_BACKEND")
 
 
 def _voice() -> bytes:
@@ -130,3 +133,67 @@ def test_missing_package_names_the_install_command(monkeypatch):
 def test_missing_reference_clip_is_an_error(dots):
     with pytest.raises(RuntimeError, match="reference clip"):
         _provider().synthesize("Hello.", b"", return_bytes=True)
+
+
+def test_optimised_runtime_is_requested_on_cuda_only(dots):
+    get_tts_provider("dots", AudiobookConfig(), device="cuda:0").synthesize("Hello.", _voice(), return_bytes=True)
+    _provider().synthesize("Hello.", _voice(), return_bytes=True)
+    assert _FakeRuntime.loads[0].get("optimize") is True
+    assert "optimize" not in _FakeRuntime.loads[1]
+
+
+def test_optimize_option_off_loads_the_plain_runtime(dots):
+    get_tts_provider("dots", AudiobookConfig(tts_options={"optimize": False}), device="cuda:0").synthesize(
+        "Hello.", _voice(), return_bytes=True)
+    assert "optimize" not in _FakeRuntime.loads[0]
+
+
+def test_failed_optimised_load_falls_back_to_the_plain_runtime(dots, monkeypatch):
+    real = _FakeRuntime.from_pretrained.__func__
+
+    def flaky(cls, model, **kwargs):
+        if kwargs.get("optimize"):
+            raise RuntimeError("compile failed")
+        return real(cls, model, **kwargs)
+
+    monkeypatch.setattr(_FakeRuntime, "from_pretrained", classmethod(flaky))
+    provider = get_tts_provider("dots", AudiobookConfig(), device="cuda:0")
+    provider.synthesize("Hello.", _voice(), return_bytes=True)
+    assert [("optimize" in load) for load in _FakeRuntime.loads] == [False]
+    provider.synthesize("Hello.", _voice(), return_bytes=True)
+    assert len(_FakeRuntime.loads) == 1   # stays loaded, no retry of the optimised path
+
+
+def test_failed_optimised_generate_reloads_plain_but_oom_is_not_masked(dots, monkeypatch):
+    original = _FakeRuntime.generate
+    state = {"fail": "compile error"}
+
+    def generate(self, **kwargs):
+        if state["fail"] and "optimize" in _FakeRuntime.loads[-1]:
+            raise RuntimeError(state["fail"])
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(_FakeRuntime, "generate", generate)
+    provider = get_tts_provider("dots", AudiobookConfig(), device="cuda:0")
+    provider.synthesize("Hello.", _voice(), return_bytes=True)
+    assert "optimize" in _FakeRuntime.loads[0] and "optimize" not in _FakeRuntime.loads[1]
+
+    oom = get_tts_provider("dots", AudiobookConfig(), device="cuda:0")
+    state["fail"] = "CUDA out of memory"
+    with pytest.raises(RuntimeError, match="out of memory"):
+        oom.synthesize("Hello.", _voice(), return_bytes=True)
+
+
+def test_long_reference_clip_is_warned_about_once(dots, caplog):
+    buffer = io.BytesIO()
+    sf.write(buffer, np.zeros(22050 * 20, dtype=np.float32), 22050, format="WAV")
+    provider = _provider()
+    with caplog.at_level("WARNING"):
+        provider.synthesize("Hello.", buffer.getvalue(), return_bytes=True)
+        provider.synthesize("Hello.", buffer.getvalue(), return_bytes=True)
+    assert caplog.text.count("~10 s is enough") == 1
+
+
+def test_info_notes_the_slow_t4():
+    info = provider_info("dots")
+    assert "Slow on a T4" in info.description and "newer GPU" in info.description
