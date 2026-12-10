@@ -486,3 +486,14 @@ class TestRestore:
         listy = tmp_path / "list.json"
         listy.write_text(json.dumps([1, 2, 3] * 10), encoding="utf-8")
         assert "Failed to parse" in app.on_progress_upload_handler(str(listy))[0]
+
+
+def test_multi_user_library_folder_must_stay_inside_the_output_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "_OUTPUT_DIR", str(tmp_path / "out"))
+    cfg = app.AudiobookConfig(book_title="B", abs_library_dir=str(tmp_path / "elsewhere"))
+    monkeypatch.delenv("ABM_MULTI_USER", raising=False)
+    assert app._contain_library_dir(cfg).abs_library_dir == str(tmp_path / "elsewhere")
+    monkeypatch.setenv("ABM_MULTI_USER", "1")
+    assert app._contain_library_dir(cfg).abs_library_dir == ""
+    inside = app.AudiobookConfig(book_title="B", abs_library_dir=str(tmp_path / "out" / "lib"))
+    assert app._contain_library_dir(inside).abs_library_dir == str(tmp_path / "out" / "lib")

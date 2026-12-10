@@ -175,6 +175,19 @@ def _place(src: str, dst: str) -> None:
         shutil.copy2(src, dst)
 
 
+_IMAGE_MAGIC: tuple[bytes, ...] = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a")
+
+
+def looks_like_image(path: str) -> bool:
+    """True for JPEG, PNG, GIF and WebP files, judged by their first bytes."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(12)
+    except OSError:
+        return False
+    return head.startswith(_IMAGE_MAGIC) or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+
+
 def export_to_audiobookshelf(config, files: list[str], log: Callable[[str], None] = logger.info) -> str:
     """Lays the finished book out as <library>/<Author>/<Series>/<Title>/.
 
@@ -197,7 +210,7 @@ def export_to_audiobookshelf(config, files: list[str], log: Callable[[str], None
         for src in files:
             _place(src, os.path.join(book_dir, os.path.basename(src)))
         cover = config.cover_image
-        if cover and os.path.isfile(cover):
+        if cover and os.path.isfile(cover) and looks_like_image(cover):
             ext = os.path.splitext(cover)[1].lower() or ".jpg"
             shutil.copyfile(cover, os.path.join(book_dir, "cover" + ext))
         meta = {

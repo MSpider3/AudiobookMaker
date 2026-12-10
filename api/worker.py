@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from audiobook_factory.config import QUALITY_PRESETS, apply_preset, validate
 from audiobook_factory.pipeline import AudiobookConfig, CancelToken, run_pipeline
+from audiobook_factory.book_metadata import looks_like_image
 from audiobook_factory.utils import is_inside as _is_inside
 from audiobook_factory.text_extractor import ExtractedChapter
 
@@ -206,6 +207,8 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
 
     for name in _PATH_FIELDS:
         _require_regular_file(getattr(cfg, name, None), name)
+    if cfg.cover_image and not looks_like_image(cfg.cover_image):
+        raise ConfigError("invalid_cover", "cover_image is not a JPEG, PNG, GIF or WebP image.", "cover_image")
 
     if cfg.tts_options:
         try:

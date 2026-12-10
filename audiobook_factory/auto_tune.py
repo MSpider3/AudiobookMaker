@@ -18,6 +18,8 @@ the floor defaults to ``verify_min_voice_similarity``.
 """
 from __future__ import annotations
 
+from audiobook_factory.utils import md_escape
+
 import logging
 import os
 import re
@@ -224,7 +226,7 @@ def format_table(takes: list[Take], best: Take | None = None, floor: float | Non
     rows = ["| Take | Word errors | Voice similarity | Settings |", "|---|---|---|---|"]
     for t in takes:
         if not t.ok:
-            rows.append(f"| {t.label} | failed: {t.error[:60]} | | |")
+            rows.append(f"| {t.label} | failed: {md_escape(t.error[:60])} | | |")
             continue
         errors = f"{t.word_error:.0%}" if t.word_error is not None else "?"
         sim = f"{t.similarity:.2f}" if t.similarity is not None else "n/a"

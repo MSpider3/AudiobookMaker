@@ -358,3 +358,21 @@ def test_notebooks_have_notify_secrets_cell(name):
     import ast
     ast.parse(cells[0])
     assert "ABM_SMTP_PASSWORD" in cells[0] and "os.environ" in cells[0]
+
+
+def test_a_redirect_is_not_followed_so_the_token_is_not_forwarded(monkeypatch, fake_server):
+    url, seen, state = fake_server
+    state["status"] = 302
+    monkeypatch.setenv("ABM_NTFY_URL", url + "/topic")
+    monkeypatch.setenv("ABM_NTFY_TOKEN", _NTFY_TOKEN)
+    import urllib.error
+    with pytest.raises(urllib.error.HTTPError):
+        notify_mod._send_ntfy("t", "m")
+    assert len(seen) == 1
+
+
+def test_ntfy_topic_url_and_telegram_chat_id_are_redacted(monkeypatch):
+    monkeypatch.setenv("ABM_NTFY_URL", "https://ntfy.example.org/very-secret-topic")
+    monkeypatch.setenv("ABM_TELEGRAM_CHAT_ID", "987654321")
+    out = notify_mod._redact("failed https://ntfy.example.org/very-secret-topic chat 987654321")
+    assert "very-secret-topic" not in out and "987654321" not in out and "ntfy.example.org" in out

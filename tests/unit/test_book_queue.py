@@ -512,3 +512,10 @@ def test_removing_a_book_that_ran_keeps_its_copies_for_a_later_remake(monkeypatc
     q.remove(fresh.id)
     assert os.path.isdir(ran.payload["folder"]), "a book that ran keeps its cover and voice copies"
     assert not os.path.exists(fresh.payload["folder"])
+
+
+def test_markdown_escape_defuses_images_links_and_html():
+    from audiobook_factory.utils import md_escape
+    out = md_escape("![x](https://evil.example/a.png) <img src=x> [l](u)")
+    assert "![" not in out and "](" not in out and "<img" not in out
+    assert md_escape("plain words") == "plain words"

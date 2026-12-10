@@ -22,12 +22,15 @@ skip behaviour.
 from __future__ import annotations
 
 import copy
+import logging
 import posixpath
 import re
 from typing import Any, Mapping
 from urllib.parse import unquote
 
 from bs4 import BeautifulSoup, NavigableString
+
+logger = logging.getLogger(__name__)
 
 NOTE_MODES: tuple[str, ...] = ("skip", "inline", "end")
 
@@ -47,7 +50,9 @@ _ABBREVIATION = re.compile(
     re.I,
 )
 _TOKEN_FMT: str = "ABMNOTE{:04d}X"
-_TOKEN = re.compile(r"ABMNOTE\d{4}X")
+_TOKEN = re.compile(r"ABMNOTE\d+X")   # {:04d} grows past 9999
+_MAX_REFS_PER_CHAPTER: int = 2000
+_MAX_NOTE_CHARS_PER_CHAPTER: int = 200_000
 _MAX_NOTE_CHARS: int = 1500
 _TAIL_WINDOW: int = 64   # shortcut: a run of more than 64 blank characters before a note is not seen as a sentence end
 _NOTES_HEADING: str = "Notes."
@@ -183,6 +188,8 @@ class NoteSession:
     def __init__(self, notes: EpubNotes) -> None:
         self._notes = notes
         self.found: list[tuple[str, str]] = []   # (token or "", note text), in reading order
+        self._note_chars = 0
+        self._warned = False
 
     def collect(self, soup: BeautifulSoup, name: str) -> None:
         """Swaps resolvable note references of *soup* for tokens (inline) or nothing (end).
@@ -196,9 +203,15 @@ class NoteSession:
         for link in soup.find_all("a", href=True):
             if not is_note_ref(link) or any(id(parent) in typed_bodies for parent in link.parents):
                 continue
+            if len(self.found) >= _MAX_REFS_PER_CHAPTER or self._note_chars >= _MAX_NOTE_CHARS_PER_CHAPTER:
+                if not self._warned:   # an untrusted EPUB could make this quadratic
+                    self._warned = True
+                    logger.warning("[epub_notes] %s: note limit reached; the remaining references are left as they are.", name)
+                continue
             text, target_name, frag = self._notes.lookup(link["href"], name)
             if not text:
                 continue
+            self._note_chars += len(text)
             if target_name == name:
                 target = ids.get(frag) or names.get(frag)
                 if target is not None and id(target) in removed:

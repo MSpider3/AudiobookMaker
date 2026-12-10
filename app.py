@@ -1303,7 +1303,20 @@ def _build_config(
         pronunciation_map=_merge_pronunciation(ui.get("pronunciation_file"), ui.get("pronunciation_table")),
     )
     validate(cfg)   # the same checks as the CLI and the API; the controls keep values in range
-    return cfg
+    return _contain_library_dir(cfg)
+
+
+def _contain_library_dir(cfg: AudiobookConfig) -> AudiobookConfig:
+    """In multi-user mode the Audiobookshelf folder must lie inside the output folder (as in the API)."""
+    library = (cfg.abs_library_dir or "").strip()
+    if not library or not _multi_user_enabled():
+        return cfg
+    library = os.path.realpath(os.path.expanduser(library) if os.path.isabs(os.path.expanduser(library))
+                               else os.path.join(_OUTPUT_DIR, library))
+    if _is_inside(library, _OUTPUT_DIR):
+        return dataclasses.replace(cfg, abs_library_dir=library)
+    logger.warning("Audiobookshelf folder outside the output folder ignored in multi-user mode.")
+    return dataclasses.replace(cfg, abs_library_dir="")
 
 
 def _voice_problem(cfg: AudiobookConfig) -> str | None:
