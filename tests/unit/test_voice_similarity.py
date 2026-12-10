@@ -202,12 +202,16 @@ class TestModelSpecificFloor:
         assert voice_similarity.floor_for(voice_similarity._ECAPA_BACKEND, 0.7) == 0.7
         assert voice_similarity.floor_for(voice_similarity._WAVLM_BACKEND, 0.5) == voice_similarity._WAVLM_DEFAULT_FLOOR
 
+    def test_a_changed_setting_applies_to_wavlm_too(self):
+        assert voice_similarity.floor_for(voice_similarity._WAVLM_BACKEND, 0.7) == 0.7
+        assert voice_similarity.floor_for(voice_similarity._ECAPA_BACKEND, 0.5) == 0.5
+
     def test_loaded_model_reports_and_logs_its_floor(self, monkeypatch, caplog):
         model = voice_similarity.VoiceSimilarity()
         monkeypatch.setattr(model, "_load", lambda: setattr(model, "backend", voice_similarity._WAVLM_BACKEND))
         with caplog.at_level(logging.INFO):
             assert model.floor(0.5) == voice_similarity._WAVLM_DEFAULT_FLOOR
-        assert any(voice_similarity._WAVLM_BACKEND in r.message and "0.86" in r.message for r in caplog.records)
+        assert any(voice_similarity._WAVLM_BACKEND in r.message and "0.86" in r.message and "default" in r.message for r in caplog.records)
 
     def test_wavlm_score_between_the_two_floors_is_flagged_with_the_wavlm_floor(self, monkeypatch, narrator):
         _WavlmFake.built = _WavlmFake.closed = 0
