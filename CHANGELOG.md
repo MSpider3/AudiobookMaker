@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### 🔧 Changed
 - **Whisper chunk check reads numbers either way**: "Chapter Two" heard as "Chapter 2" no longer counts as 50% wrong, so chapter titles are not re-synthesized twice and flagged for nothing.
+- **Whisper hears long audio in one long-form pass** (chunk check and Qwen reference transcription) instead of the pipeline's experimental 30 s windows, which can write the overlap of two windows twice.
 - `AudiobookConfig` moved to `audiobook_factory/config.py` with range checks (`validate()`); `pipeline.py` re-exports it.
 - **GPU engine workers use one CPU thread** (`OMP_NUM_THREADS` / `MKL_NUM_THREADS`, unless you set them): two engines side by side on Kaggle's 4 vCPUs ran ~5% faster, one engine alone the same.
 
