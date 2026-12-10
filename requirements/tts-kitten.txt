@@ -1,0 +1,19 @@
+# ─── AudiobookMaker — Kitten TTS 2 provider (tts_provider_name = "kitten") ────
+# Provider: audiobook_factory/tts_providers/kitten_provider.py
+# Upstream: https://github.com/KittenML/KittenTTS  (PyPI kittenml 0.9.9)
+#
+# Install with:  python -m audiobook_factory.engine_envs install kitten
+# That builds an environment of its own with uv on Python 3.12: kittenml needs
+# misaki>=0.9.4, which supports Python <3.13 only (Kaggle's main Python is 3.13).
+# torch 2.8.0 for CUDA 12.8, as for Maya (runs on a Tesla T4).
+#
+# Weights (1.7B, ~2 GB) download on first use; no Hugging Face login needed.
+# Licence: code Apache-2.0; the 1.7B weights are under the Stellon Labs
+# Community License (commercial use only below USD 1M annual revenue or
+# cumulative funding, attribution required). The mini/nano/pico licence is disputed.
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.8.0
+torchaudio==2.8.0
+kittenml==0.9.9
+soundfile
+numpy

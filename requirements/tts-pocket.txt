@@ -1,0 +1,13 @@
+# ─── AudiobookMaker — Pocket TTS provider (tts_provider_name = "pocket") ──────
+# Provider: audiobook_factory/tts_providers/pocket_provider.py
+# Upstream: https://github.com/kyutai-labs/pocket-tts  (PyPI pocket-tts 4.0.1; Python 3.10-3.14, torch>=2.5)
+#
+# Install with:  python -m audiobook_factory.engine_envs install pocket
+# torch comes from the main environment (the engine's venv falls back to it).
+#
+# Voice cloning needs the gated model kyutai/pocket-tts: accept its terms at
+# https://huggingface.co/kyutai/pocket-tts and log in (hf auth login / HF_TOKEN).
+# Without access the ungated kyutai/pocket-tts-without-voice-cloning is used:
+# built-in voices only. Licence: code MIT, weights CC-BY-4.0 (attribution: Kyutai).
+pocket-tts==4.0.1
+soundfile
