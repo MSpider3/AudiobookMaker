@@ -741,6 +741,7 @@ class HiggsAudioProvider(BaseTTSProvider):
         self._dtype_override: str | None = dtype_override
         self._dtype_fallback: str | None = None
         self._lock = threading.RLock()
+        self._unfinished_takes: dict[int, Any] = {}
 
         self._model: Any = None            # transformers Qwen3Model
         self._codec: Any = None            # transformers HiggsAudioV2TokenizerModel
@@ -1752,6 +1753,10 @@ class HiggsAudioProvider(BaseTTSProvider):
             lengths = counts.tolist()
             rows_cpu = rows.cpu()
         del past, output, hidden, rows
+        # Keep the truncated take of an unfinished row: the last retry falls back to it.
+        for row in range(batch):
+            if not finished[row] and lengths[row] > 0:
+                self._unfinished_takes[id(jobs[row])] = rows_cpu[row, :lengths[row]].clone()
         return [
             rows_cpu[row, :lengths[row]].clone() if finished[row] else None
             for row in range(batch)
@@ -1797,18 +1802,25 @@ class HiggsAudioProvider(BaseTTSProvider):
             "clip, a smaller max_len, or free the GPU."
         )
 
-    def _generate_one(self, job: _Job, reference: _Reference | None, settings: _Settings) -> Any:
+    def _generate_one(
+        self, job: _Job, reference: _Reference | None, settings: _Settings, allow_truncated: bool = False,
+    ) -> Any:
         """Generates one chunk, re-sampling when it runs into its frame budget.
 
         Raises
         ------
         RuntimeError
-            If every attempt failed to reach the end-of-audio code.
+            If every attempt failed to reach the end-of-audio code and no
+            truncated take was kept.
         """
         result = self._generate_resilient([job], reference, settings)[0]
-        return result if result is not None else self._retry_unfinished(job, reference, settings)
+        return result if result is not None else self._retry_unfinished(
+            job, reference, settings, allow_truncated
+        )
 
-    def _retry_unfinished(self, job: _Job, reference: _Reference | None, settings: _Settings) -> Any:
+    def _retry_unfinished(
+        self, job: _Job, reference: _Reference | None, settings: _Settings, allow_truncated: bool = False,
+    ) -> Any:
         """Re-samples a chunk that did not end within its frame budget."""
         for attempt in range(1, _TOKEN_LIMIT_RETRIES + 1):
             logger.warning(
@@ -1818,6 +1830,15 @@ class HiggsAudioProvider(BaseTTSProvider):
             result = self._generate_resilient([job], reference, settings, attempt)[0]
             if result is not None:
                 return result
+        truncated = self._unfinished_takes.get(id(job)) if allow_truncated else None
+        if truncated is not None:
+            # Do not fail the whole batch; the chunk verifier rejects a bad take by duration.
+            logger.warning(
+                "[Higgs] Chunk never finished within %d frames after %d attempts on %s; "
+                "returning the truncated take. Text starts %r.",
+                job.budget, _TOKEN_LIMIT_RETRIES + 1, self._device, _plain_text(job.text)[:60],
+            )
+            return truncated
         raise RuntimeError(
             f"Higgs Audio v3 never reached the end of the audio for a chunk within {job.budget} frames "
             f"({job.budget / self._frame_rate:.0f} s) after {_TOKEN_LIMIT_RETRIES + 1} attempts on "
@@ -1842,6 +1863,7 @@ class HiggsAudioProvider(BaseTTSProvider):
         settings = self._settings()
         reference = self._resolve_reference(voice_ref, texts, settings)
         jobs = self._prepare_jobs(texts, reference, settings)
+        self._unfinished_takes = {}
         delayed: list[Any] = [None] * len(jobs)
         # Batch chunks of similar length together; a batch runs as long as its longest row.
         order = sorted(range(len(jobs)), key=lambda index: jobs[index].budget)
@@ -1850,7 +1872,7 @@ class HiggsAudioProvider(BaseTTSProvider):
             outputs = self._generate_resilient([jobs[index] for index in group], reference, settings)
             for index, output in zip(group, outputs):
                 delayed[index] = output if output is not None else self._retry_unfinished(
-                    jobs[index], reference, settings
+                    jobs[index], reference, settings, allow_truncated=True
                 )
         return [self._decode(rows) for rows in delayed]
 

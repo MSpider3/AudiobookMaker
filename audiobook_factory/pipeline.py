@@ -33,6 +33,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, CancelledError
 from dataclasses import dataclass, field, fields, MISSING
 from typing import Callable, Any, TYPE_CHECKING
 
+import regex  # third-party; unlike `re` it supports a match timeout
 import soundfile as sf
 
 if TYPE_CHECKING:
@@ -108,6 +109,10 @@ _COVER_FORMATS: tuple[str, ...] = ("m4b", "m4a", "mp4", "mp3", "flac")
 
 _MIN_SPEED: float = 0.5
 _MAX_SPEED: float = 2.0
+_MAX_PRONUNCIATION_PATTERN_CHARS: int = 200
+# Per pattern per call: generous for normal rules on a chapter, short enough that a ReDoS pattern cannot stall a worker.
+_PRONUNCIATION_REGEX_TIMEOUT_SEC: float = 1.0
+_MAX_TRANSCRIPT_BYTES: int = 64 * 1024
 # Range of FFmpeg's atempo filter in a single stage.
 
 _ETA_REPORT_INTERVAL_SEC: float = 60.0
@@ -193,7 +198,7 @@ def _get_chapter_parallelism(
 ) -> int:
     """Returns the number of chapters to process simultaneously.
 
-    When parallel_mode="chunks" (default): returns 1, meaning one
+    When parallel_mode="chunks": returns 1, meaning one
     chapter is processed at a time with ALL GPUs splitting its chunks
     via Stage A's static contiguous distribution. pinned_device=None
     must be passed to the chapter pipeline for this to take effect.
@@ -202,14 +207,14 @@ def _get_chapter_parallelism(
     multiple chapters run simultaneously with each chapter pinned to
     one GPU. Each chapter uses only its assigned GPU.
 
-    When parallel_mode="auto": returns pool.device_count as the upper
-    bound; how many GPUs each chapter really gets is decided per chapter
-    by ``_gpus_wanted`` (see ``_run_chapters_auto``).
+    When parallel_mode="auto" (default): returns pool.device_count as the
+    upper bound; how many GPUs each chapter really gets is decided per
+    chapter by ``_gpus_wanted`` (see ``_run_chapters_auto``).
 
     Args:
         pool: The active ProviderPool with device count information.
         config: AudiobookConfig controlling parallelism mode.
-                If None, defaults to "chunks" behavior.
+                If None, defaults to "auto" behavior.
 
     Returns:
         Integer >= 1. Number of concurrent chapter pipelines.
@@ -220,7 +225,7 @@ def _get_chapter_parallelism(
     if _MAX_PARALLEL_CHAPTERS > 0:
         return min(_MAX_PARALLEL_CHAPTERS, pool.device_count)
 
-    parallel_mode = getattr(config, "parallel_mode", "chunks")
+    parallel_mode = getattr(config, "parallel_mode", "auto")
 
     if parallel_mode == "chapters":
         logger.info(
@@ -291,7 +296,7 @@ class AudiobookConfig:
     channels:            int   = 1        # Audio channels (1 = mono, 2 = stereo)
 
     # ── Parallelism & Hardware Optimization ───────────────────────────────────
-    parallel_mode:       str   = "chunks" # "chunks" | "chapters" | "auto"
+    parallel_mode:       str   = "auto"   # "chunks" | "chapters" | "auto"
     gpu_count:           int   = 0       # 0 = auto-detect at runtime
     vram_headroom_gb:    float = 2.0     # GB reserved VRAM headroom for dynamic batching
 
@@ -469,11 +474,24 @@ class CancelToken:
 # ══════════════════════════════════════════════════════════════════════════════
 
 def _apply_pronunciation(text: str, pron_map: dict) -> str:
-    """Apply all regex search-replace pairs to *text* before TTS."""
+    """Apply all regex search-replace pairs to *text* before TTS.
+
+    Over-long patterns are treated as literal strings. Other patterns run
+    under a per-call timeout (``regex`` package), so a catastrophic pattern
+    such as ``(a+)+$`` cannot hang the worker: on timeout it is applied as a
+    literal string instead.
+    """
     for pattern, replacement in pron_map.items():
+        if len(pattern) > _MAX_PRONUNCIATION_PATTERN_CHARS:
+            logger.warning("[pipeline] Pronunciation pattern treated as literal (too long): %.60r", pattern)
+            text = text.replace(pattern, replacement)
+            continue
         try:
-            text = re.sub(pattern, replacement, text)
-        except re.error:
+            text = regex.sub(pattern, replacement, text, timeout=_PRONUNCIATION_REGEX_TIMEOUT_SEC)
+        except TimeoutError:
+            logger.warning("[pipeline] Pronunciation pattern timed out; treated as literal: %.60r", pattern)
+            text = text.replace(pattern, replacement)
+        except regex.error:
             # Treat as literal string if the pattern is invalid.
             text = text.replace(pattern, replacement)
     return text
@@ -643,13 +661,19 @@ def _run_chapters_auto(
                 state.wait(timeout=0.5)
 
 
-def _transcript_from_file(value: str) -> str | None:
+def _transcript_from_file(value: str, voice_file: str = "") -> str | None:
     """Returns the text of *value* when it names a readable text file, else None.
 
     A transcript field holds the words spoken in the reference clip, but a
     path to a ``.txt`` file is an easy thing to put there instead. Taken
     literally the path becomes the "words" of the clip, and cloning engines
     then cut chunks short, ramble or go silent.
+
+    Only a ``.txt`` file of at most ``_MAX_TRANSCRIPT_BYTES`` that sits in
+    the same directory as the voice clip is read (an empty file gives ``""``).
+    An existing file that is refused also gives ``""`` with a warning, so the
+    path itself never becomes the transcript and the field cannot be used to
+    read arbitrary server files. ``None`` means the value is not a file path.
     """
     candidate = value.strip()
     if not candidate or "\n" in candidate or len(candidate) > _MAX_PATH_LIKE_TRANSCRIPT_CHARS:
@@ -658,10 +682,16 @@ def _transcript_from_file(value: str) -> str | None:
     if not os.path.isfile(path):
         return None
     try:
-        with open(path, encoding="utf-8-sig", errors="replace") as fh:
+        resolved = Path(path).resolve()
+        allowed = voice_file and resolved.parent == Path(voice_file).resolve().parent
+        if resolved.suffix.lower() != ".txt" or not allowed or resolved.stat().st_size > _MAX_TRANSCRIPT_BYTES:
+            logger.warning("[pipeline] Ignoring transcript file %s: must be a .txt (max %d bytes) next to the voice clip.",
+                           resolved.name, _MAX_TRANSCRIPT_BYTES)
+            return ""
+        with open(resolved, encoding="utf-8-sig", errors="replace") as fh:
             return fh.read().strip()
     except OSError:
-        return None
+        return ""
 
 
 def _clip_seconds(path: str) -> float | None:
@@ -671,6 +701,14 @@ def _clip_seconds(path: str) -> float | None:
         return info.frames / float(info.samplerate) if info.samplerate else None
     except Exception:
         return None
+
+
+def _file_size(value: str) -> int:
+    """Size in bytes of the file at *value* (``~`` expanded), or -1 when unreadable."""
+    try:
+        return os.path.getsize(os.path.expanduser(value.strip()))
+    except OSError:
+        return -1
 
 
 def _resolve_voice_transcript(config: AudiobookConfig, log: Callable[[str], None]) -> None:
@@ -684,12 +722,21 @@ def _resolve_voice_transcript(config: AudiobookConfig, log: Callable[[str], None
     transcript = (getattr(config, "voice_transcript", "") or "").strip()
     if not transcript:
         return
-    from_file = _transcript_from_file(transcript)
+    from_file = _transcript_from_file(transcript, config.voice_file or "")
     if from_file is not None:
-        log(
-            f"[Pipeline] The voice transcript is a file path; using the text inside "
-            f"{os.path.basename(transcript)} ({len(from_file.split())} words)."
-        )
+        name = os.path.basename(transcript)
+        # An accepted but empty .txt is "empty"; any other "" came from a refused file.
+        refused = not from_file and not (name.lower().endswith(".txt") and _file_size(transcript) == 0)
+        if refused:
+            log(
+                f"[Pipeline] ⚠ Ignoring the voice transcript file {name}: it must be a .txt of at "
+                "most 64 KiB next to the voice clip. Using no transcript."
+            )
+        else:
+            log(
+                f"[Pipeline] The voice transcript is a file path; using the text inside "
+                f"{name} ({len(from_file.split())} words)."
+            )
         config.voice_transcript = transcript = from_file
         if not transcript:
             return
@@ -841,7 +888,7 @@ def run_pipeline(
         combined_path = _combined_book_path(config)
         if os.path.exists(combined_path) and all(
             status_by_num.get(num) == "completed" for num, _ in tasks
-        ):
+        ) and not _chapter_files_on_disk(config, tasks):
             log(f"[Pipeline] ⏩ Already complete: {os.path.basename(combined_path)}")
             progress(total, total)
             return [combined_path]
@@ -862,112 +909,115 @@ def run_pipeline(
         ),
         min_vram_gb=engine.min_vram_gb,
         gpu_count_override=config.gpu_count,
+        # Taken with the pool so another engine cannot evict it before the run starts.
+        begin_job=True,
     )
     log(f"[Pipeline] Devices : {', '.join(pool.devices)}")
 
-    verifier = ChunkVerifier(
-        mode=getattr(config, "verify_chunks", "duration"),
-        language=config.language,
-        speed=config.speed if engine.supports_speed else 1.0,
-        asr_model=getattr(config, "verify_asr_model", "openai/whisper-large-v3-turbo"),
-        max_error_rate=getattr(config, "verify_max_wer", 0.3),
-    )
-    if verifier.enabled:
-        log(f"[Pipeline] Chunk verification: {verifier.mode}")
-
-    output_files: list[str] = []
-    output_order: dict[str, int] = {}
-    _lock = threading.Lock()
-
-    def _sort_outputs() -> None:
-        # Filenames are "Chapter 10 - …", which sorts before "Chapter 2 - …"
-        # lexicographically, so order by chapter number instead.
-        output_files.sort(key=lambda p: (output_order.get(p, 0), p))
-
+    verifier: Any = None
     subtitle_futures: list[tuple[int, concurrent.futures.Future]] = []
-    subtitle_futures_lock = threading.Lock()
-
-    positions = {num: position for position, (num, _) in enumerate(tasks, 1)}
-    chapter_progress = {num: 0.0 for num, _ in tasks}
-    eta = _EtaTracker(
-        {
-            num: max(1, len(chapter.text or "") or sum(len(s) for s in (chapter.sentences or [])))
-            for num, chapter in tasks
-            if status_by_num.get(num) != "completed" or config.force_reprocess or num in redo
-        },
-        log,
-    )
-
-    def _update_chapter_prog(num, frac):
-        with _lock:
-            chapter_progress[num] = frac
-            sum_frac = sum(chapter_progress.values())
-            progress(sum_frac, total)
-            eta.update(num, frac)
-
-    def _process(num_chapter, pinned_device: str | tuple[str, ...] | None = None):
-        num, chapter = num_chapter
-        position = positions[num]
-        if cancel.is_cancelled:
-            return None
-
-        ch_status = status_by_num.get(num, "pending")
-        forced = config.force_reprocess or num in redo
-
-        if ch_status == "completed" and not forced:
-            log(f"[Chapter {position}/{total}] ⏩ Already completed. Skipping.")
-            _update_chapter_prog(num, 1.0)
-            # Find the existing file to return its path
-            safe_name = make_safe_filename(chapter.title, num, config.output_dir, f".{config.output_format}")
-            existing_path = os.path.join(config.output_dir, safe_name)
-            if os.path.exists(existing_path):
-                with _lock:
-                    output_files.append(existing_path)
-                    output_order[existing_path] = num
-                return existing_path
-            # File is missing — check user's preference
-            if not getattr(config, "regen_missing", True):
-                log(f"  [Ch{num}] ⚠ Warning: Marked 'completed' but file not found. Skipping (regen_missing=False).")
-                return None
-            log(f"  [Ch{num}] ⚠ Warning: Marked 'completed' but file not found. Re-generating.")
-
-        log(f"\n[Chapter {position}/{total}] '{chapter.title}'")
-        if forced and ch_status == "completed":
-            for p in [prog_path_out, prog_path_tmp]:
-                update_chapter_status(p, num, "pending", reset_chunks=True)
-        try:
-            path = _process_chapter_with_retry(
-                config=config,
-                chapter=chapter,
-                idx=num,
-                total=total,
-                log=log,
-                cancel=cancel,
-                pool=pool,
-                prog_cb=lambda f: _update_chapter_prog(num, f),
-                pinned_device=pinned_device,
-                subtitle_futures=subtitle_futures,
-                subtitle_futures_lock=subtitle_futures_lock,
-                prog_path_out=prog_path_out,
-                prog_path_tmp=prog_path_tmp,
-                verifier=verifier,
-                post_speed=post_speed,
-                discard_cache=forced,
-            )
-            if path:
-                with _lock:
-                    if path not in output_files:
-                        output_files.append(path)
-                    output_order[path] = num
-                status_by_num[num] = "completed"
-                log(f"[Chapter {position}/{total}] ✅ → {os.path.basename(path)}")
-            return path
-        finally:
-            _update_chapter_prog(num, 1.0)
-
-    # Until the run ends the pool stays loaded, even between chapters.
-    pool.begin_job()
+    # Until the run ends the pool stays loaded, even between chapters
+    # (begin_job was taken by get_pool above); end_job runs in the finally below.
     try:
+        verifier = ChunkVerifier(
+            mode=getattr(config, "verify_chunks", "duration"),
+            language=config.language,
+            speed=config.speed if engine.supports_speed else 1.0,
+            asr_model=getattr(config, "verify_asr_model", "openai/whisper-large-v3-turbo"),
+            max_error_rate=getattr(config, "verify_max_wer", 0.3),
+        )
+        if verifier.enabled:
+            log(f"[Pipeline] Chunk verification: {verifier.mode}")
+
+        output_files: list[str] = []
+        output_order: dict[str, int] = {}
+        _lock = threading.Lock()
+
+        def _sort_outputs() -> None:
+            # Filenames are "Chapter 10 - …", which sorts before "Chapter 2 - …"
+            # lexicographically, so order by chapter number instead.
+            output_files.sort(key=lambda p: (output_order.get(p, 0), p))
+
+        subtitle_futures_lock = threading.Lock()
+
+        positions = {num: position for position, (num, _) in enumerate(tasks, 1)}
+        chapter_progress = {num: 0.0 for num, _ in tasks}
+        eta = _EtaTracker(
+            {
+                num: max(1, len(chapter.text or "") or sum(len(s) for s in (chapter.sentences or [])))
+                for num, chapter in tasks
+                if status_by_num.get(num) != "completed" or config.force_reprocess or num in redo
+            },
+            log,
+        )
+
+        def _update_chapter_prog(num, frac):
+            with _lock:
+                chapter_progress[num] = frac
+                sum_frac = sum(chapter_progress.values())
+                progress(sum_frac, total)
+                eta.update(num, frac)
+
+        def _process(num_chapter, pinned_device: str | tuple[str, ...] | None = None):
+            num, chapter = num_chapter
+            position = positions[num]
+            if cancel.is_cancelled:
+                return None
+
+            ch_status = status_by_num.get(num, "pending")
+            forced = config.force_reprocess or num in redo
+
+            if ch_status == "completed" and not forced:
+                log(f"[Chapter {position}/{total}] ⏩ Already completed. Skipping.")
+                _update_chapter_prog(num, 1.0)
+                # Find the existing file to return its path
+                safe_name = make_safe_filename(chapter.title, num, config.output_dir, f".{config.output_format}")
+                existing_path = os.path.join(config.output_dir, safe_name)
+                if os.path.exists(existing_path):
+                    with _lock:
+                        output_files.append(existing_path)
+                        output_order[existing_path] = num
+                    return existing_path
+                # File is missing — check user's preference
+                if not getattr(config, "regen_missing", True):
+                    log(f"  [Ch{num}] ⚠ Warning: Marked 'completed' but file not found. Skipping (regen_missing=False).")
+                    return None
+                log(f"  [Ch{num}] ⚠ Warning: Marked 'completed' but file not found. Re-generating.")
+
+            log(f"\n[Chapter {position}/{total}] '{chapter.title}'")
+            if forced and ch_status == "completed":
+                for p in [prog_path_out, prog_path_tmp]:
+                    update_chapter_status(p, num, "pending", reset_chunks=True)
+            try:
+                path = _process_chapter_with_retry(
+                    config=config,
+                    chapter=chapter,
+                    idx=num,
+                    total=total,
+                    log=log,
+                    cancel=cancel,
+                    pool=pool,
+                    prog_cb=lambda f: _update_chapter_prog(num, f),
+                    pinned_device=pinned_device,
+                    subtitle_futures=subtitle_futures,
+                    subtitle_futures_lock=subtitle_futures_lock,
+                    prog_path_out=prog_path_out,
+                    prog_path_tmp=prog_path_tmp,
+                    verifier=verifier,
+                    post_speed=post_speed,
+                    discard_cache=forced,
+                )
+                if path:
+                    with _lock:
+                        if path not in output_files:
+                            output_files.append(path)
+                        output_order[path] = num
+                    status_by_num[num] = "completed"
+                    log(f"[Chapter {position}/{total}] ✅ → {os.path.basename(path)}")
+                return path
+            finally:
+                _update_chapter_prog(num, 1.0)
+
         max_parallel = _get_chapter_parallelism(pool, config)
         if max_parallel > 1 and config.parallel_mode == "auto":
             batch_size = _chapter_batch_size(pool, config)
@@ -1041,7 +1091,14 @@ def run_pipeline(
         _log_run_summary(prog_path_out, tasks, log)
 
         # ── Single File Mode (Combine all chapters) ───────────────────────────────
-        if config.single_file_mode and len(output_files) > 1:
+        missing = _chapters_missing_output(status_by_num, tasks, output_order)
+        if config.single_file_mode and len(output_files) > 1 and missing:
+            logger.warning(
+                "[Pipeline] Not combining: chapter(s) %s did not finish; keeping the %d chapter file(s).",
+                missing, len(output_files),
+            )
+            log(f"[Pipeline] ⚠ Single-file output skipped: chapter(s) {missing} missing or failed. Chapter files kept.")
+        elif config.single_file_mode and len(output_files) > 1:
             log("\n[Pipeline] 📦 Combining chapters into a single file...")
             titles = {num: chapter.title for num, chapter in tasks}
             try:
@@ -1053,7 +1110,10 @@ def run_pipeline(
                     try:
                         os.remove(p)
                     except OSError as exc:
-                        logger.debug("Could not remove chapter file %s: %s", p, exc)
+                        log(
+                            f"[Pipeline] ⚠ Could not delete chapter file {os.path.basename(p)} ({exc}). "
+                            "Delete it by hand, or re-runs will not see the book as already complete."
+                        )
                 output_files = [full_path]
             except Exception as e:
                 log(f"[Pipeline] ❌ Failed to combine: {e}")
@@ -1066,7 +1126,35 @@ def run_pipeline(
         for p in [prog_path_out, prog_path_tmp]:
             _finalize_progress_file(p, chapters)
         _await_subtitle_futures(subtitle_futures, cancel)
-        verifier.close()
+        if verifier is not None:
+            verifier.close()
+
+
+def _chapter_files_on_disk(config: AudiobookConfig, tasks: list[tuple[int, ExtractedChapter]]) -> bool:
+    """True when any per-chapter output file of *tasks* still exists (a partial single-file run left it)."""
+    for num, chapter in tasks:
+        name = make_safe_filename(chapter.title, num, config.output_dir, f".{config.output_format}")
+        if os.path.exists(os.path.join(config.output_dir, name)):
+            return True
+    return False
+
+
+def _chapters_missing_output(
+    status_by_num: dict[int, str],
+    tasks: list[tuple[int, ExtractedChapter]],
+    output_order: dict[str, int],
+) -> list[int]:
+    """Chapters a combined book would silently lack.
+
+    Every chapter of this run must have an output file. A chapter outside
+    this run that is marked completed means this is a subset run of a larger
+    book, so combining would overwrite the whole book with part of it. Stale
+    pending entries from an earlier, different selection don't count.
+    """
+    produced = set(output_order.values())
+    run_nums = {num for num, _ in tasks}
+    finished_elsewhere = {n for n, status in status_by_num.items() if n not in run_nums and status == "completed"}
+    return sorted((run_nums - produced) | finished_elsewhere)
 
 
 def _clamp_speed(speed: Any) -> float:
@@ -2186,7 +2274,8 @@ def _pool_for_preview(provider_name: str) -> Any:
 
     manager = GPUPoolManager.instance()
     pools = manager.all_pools()
-    busy = [name for name, pool in pools.items() if not pool.is_idle]
+    # Includes a pool still loading, which all_pools() leaves out.
+    busy = manager.busy_providers()
     if busy:
         raise RuntimeError(
             f"A book is being generated with {', '.join(busy)}. Test the voice after it finishes "

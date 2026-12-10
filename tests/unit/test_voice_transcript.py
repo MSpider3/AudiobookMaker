@@ -53,7 +53,7 @@ class TestTranscriptGivenAsAPath:
     def test_byte_order_mark_is_dropped(self, tmp_path):
         sidecar = tmp_path / "narrator.txt"
         sidecar.write_text(_WORDS, encoding="utf-8-sig")
-        assert _transcript_from_file(str(sidecar)) == _WORDS
+        assert _transcript_from_file(str(sidecar), str(tmp_path / "narrator.wav")) == _WORDS
 
     def test_ordinary_text_is_not_treated_as_a_path(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)

@@ -2058,8 +2058,8 @@ class QwenTTSProvider(BaseTTSProvider):
 
         A row that fills its whole budget never emitted end-of-speech. It is
         regenerated alone with twice the budget (which also rescues a text
-        that really was that long); if it fills that too, the chunk fails
-        rather than returning babble.
+        that really was that long); if it fills that too, the truncated take
+        is returned with a warning so the other rows survive.
         """
         budget = self._batch_budget(texts)
         wavs, sample_rate = self._call(plan, texts, budget)
@@ -2074,10 +2074,11 @@ class QwenTTSProvider(BaseTTSProvider):
             )
             retried, _ = self._call(plan, [texts[index]], retry_budget, seed_offset=1)
             if len(retried[0]) / samples_per_frame >= retry_budget - _BUDGET_HIT_TOLERANCE:
-                raise _RunawayGenerationError(
-                    f"Qwen3-TTS did not finish a {len(texts[index])}-char chunk within "
-                    f"{retry_budget} codec tokens ({retry_budget / _CODEC_FRAME_RATE_HZ:.0f} s) on "
-                    f"{self._device}: runaway generation. Text starts: {texts[index][:60]!r}"
+                # Keep the truncated take; the chunk verifier rejects it by duration.
+                logger.warning(
+                    "[QwenTTS] Chunk %d of the batch (%d chars) did not finish within %d codec "
+                    "tokens on %s (runaway); returning the truncated take. Text starts: %r",
+                    index, len(texts[index]), retry_budget, self._device, texts[index][:60],
                 )
             wavs[index] = retried[0]
         return wavs, sample_rate
@@ -2407,6 +2408,14 @@ class QwenTTSProvider(BaseTTSProvider):
             import flash_attn  # type: ignore # noqa: F401
         except ImportError:
             logger.info("[QwenTTS] flash_attn not found; using SDPA attention.")
+            return "sdpa"
+        # FA2 needs Ampere or newer (compute capability >= 8.0); T4 is 7.5.
+        try:
+            capability = tuple(torch.cuda.get_device_capability(self._device))
+        except Exception:  # noqa: BLE001 - no usable CUDA device: fall back
+            capability = (0, 0)
+        if not torch.cuda.is_available() or capability < (8, 0):
+            logger.info("[QwenTTS] GPU capability %s < 8.0; using SDPA attention.", capability)
             return "sdpa"
         logger.info("[QwenTTS] flash_attn detected; using FlashAttention 2.")
         return "flash_attention_2"

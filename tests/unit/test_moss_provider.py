@@ -656,6 +656,19 @@ class TestAllowlist:
             (_LOCAL, "main"), (_CODEC_V1, "main"),
         ]
 
+    @pytest.mark.parametrize("revision", ["", "main", "a" * 40])
+    def test_revision_option_accepts_main_or_a_full_commit_sha(self, world, revision):
+        provider = _provider(world, tts_options={"model_revision": revision})
+        model, _codec = provider._revisions(_LOCAL)
+        assert model == (revision or mp._MODEL_SPECS[_LOCAL].revision)
+
+    @pytest.mark.parametrize("revision", ["dev", "MAIN", "ABCDEF0123" * 4, "refs/pr/1", "abc1234", "a" * 39, "a" * 41, "g" * 40])
+    def test_revision_option_rejects_branches_and_short_shas_before_download(self, world, revision):
+        provider = _provider(world, tts_options={"model_revision": revision})
+        with pytest.raises(ValueError, match="model_revision"):
+            provider.ensure_ready()
+        assert world.downloads == []
+
 
 # ── Generation keywords ───────────────────────────────────────────────────────
 

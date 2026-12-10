@@ -576,11 +576,11 @@ class TestMultiGPUScheduling(unittest.TestCase):
         result = _get_chapter_parallelism(pool, config)
         self.assertEqual(result, 1)
 
-    def test_none_config_defaults_to_chunks_behavior(self):
-        """None config must behave like parallel_mode='chunks'."""
+    def test_none_config_defaults_to_auto_behavior(self):
+        """None config must behave like parallel_mode='auto' (upper bound = device count)."""
         pool = self._make_mock_pool(2)
         result = _get_chapter_parallelism(pool, None)
-        self.assertEqual(result, 1)
+        self.assertEqual(result, 2)
 
     def test_max_parallel_chapters_override_respected(self):
         """_MAX_PARALLEL_CHAPTERS > 0 must override config."""

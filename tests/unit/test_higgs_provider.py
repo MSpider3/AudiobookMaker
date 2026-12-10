@@ -1064,19 +1064,26 @@ class TestGeneration:
         provider.synthesize("word " * 10, env.voice, return_bytes=True)
         assert calls[2].jobs[0].budget < default, "the budget follows the text length"
 
-    def test_runaway_generation_is_bounded_then_raises(self, env):
+    def test_runaway_generation_is_bounded_then_returned_truncated(self, env, caplog):
         provider = env.make_provider(seed=5)
         provider.ensure_ready()
         FakeBackbone.instances[0].never_end = True
         calls = spy_groups(provider)
-        with pytest.raises(RuntimeError) as error:
-            provider.synthesize("Hello there.", env.voice, return_bytes=True)
-        assert "max_new_tokens" in str(error.value)
+        with caplog.at_level("WARNING"):
+            audio, duration = provider.synthesize("Hello there.", env.voice, return_bytes=True)
+        assert duration > 0 and audio
+        assert "truncated take" in caplog.text
         assert [call.attempt for call in calls] == [0, 1, 2], "re-sampled with a shifted seed before giving up"
         budget = calls[0].jobs[0].budget
         assert budget < 300
         assert len(FakeBackbone.instances[0].step_inputs) == 3 * (budget - 1), "each attempt stops at the budget"
-        assert FakeCodec.instances[0].decoded == [], "no audio is fabricated for an unfinished chunk"
+
+    def test_unfinished_chunks_in_a_batch_are_all_returned(self, env):
+        provider = env.make_provider()
+        provider.ensure_ready()
+        FakeBackbone.instances[0].never_end = True
+        results = provider.synthesize_batch(["Hello there.", "Another chunk of text."], env.voice)
+        assert len(results) == 2 and all(duration > 0 for _, duration in results)
 
     def test_a_retry_can_rescue_an_unfinished_chunk(self, env):
         provider = env.make_provider()
@@ -1295,6 +1302,15 @@ class TestVoices:
         provider = env.make_provider(voice_preset=str(path))
         with pytest.raises(ValueError, match="not a Higgs Audio v3 voice preset"):
             provider.synthesize("Hello there.", env.voice, return_bytes=True)
+
+    def test_smart_voice_still_raises_on_a_runaway(self, env):
+        provider = env.make_provider(seed=42)
+        provider.ensure_ready()
+        FakeBackbone.instances[0].never_end = True
+        with pytest.raises(RuntimeError, match="max_new_tokens"):
+            provider.synthesize("The first chunk of the book.", b"", return_bytes=True)
+        cache_dir = env.tmp_path / hp._VOICE_CACHE_DIR_NAME
+        assert not cache_dir.exists() or not [n for n in os.listdir(cache_dir) if n.startswith("higgs_smart_")]
 
     def test_smart_voice_is_invented_once_and_shared(self, env):
         first = env.make_provider(seed=42)
