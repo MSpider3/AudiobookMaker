@@ -1,0 +1,17 @@
+# ─── AudiobookMaker — VoxCPM2 provider (tts_provider_name = "voxcpm") ─────────
+# Provider: audiobook_factory/tts_providers/voxcpm_provider.py
+# Upstream: https://github.com/OpenBMB/VoxCPM  (model: openbmb/VoxCPM2)
+#
+# Install with:  python -m audiobook_factory.engine_envs install voxcpm
+# That builds an environment of its own with uv on Python 3.12: voxcpm 2.0.3
+# needs Python <3.13 (Kaggle's main Python is 3.13). torch is pinned to the
+# CUDA 12.8 build like Maya's, so it runs on Kaggle/Colab T4 drivers.
+#
+# Weights (~4.6 GB, bf16 checkpoint) download on first use. Licence: Apache-2.0
+# (code and weights), not gated. The denoiser (ModelScope) is not loaded.
+--extra-index-url https://download.pytorch.org/whl/cu128
+voxcpm==2.0.3
+torch==2.8.0
+torchaudio==2.8.0
+soundfile
+numpy
