@@ -38,6 +38,10 @@ _PROVIDERS: dict[str, tuple[str, str]] = {
     "drama3":    ("audiobook_factory.tts_providers.drama3_provider", "Drama3Provider"),
     "silero":    ("audiobook_factory.tts_providers.silero_provider", "SileroProvider"),
     "voxtral":   ("audiobook_factory.tts_providers.voxtral_provider", "VoxtralProvider"),
+    "kokoro":    ("audiobook_factory.tts_providers.kokoro_provider", "KokoroProvider"),
+    "magpie":    ("audiobook_factory.tts_providers.magpie_provider", "MagpieProvider"),
+    "phonon":    ("audiobook_factory.tts_providers.phonon_provider", "PhononProvider"),
+    "phonon40":  ("audiobook_factory.tts_providers.phonon_provider", "Phonon40Provider"),
     "mock":      ("tests.fixtures.mock_provider", "MockTTSProvider"),
 }
 
@@ -61,6 +65,10 @@ _ALIASES: dict[str, str] = {
     "drama-3": "drama3", "drama_3": "drama3", "fish-drama-3": "drama3", "drama": "drama3",
     "silero-tts": "silero", "sileromodels": "silero",
     "voxtral-tts": "voxtral", "voxtral-4b": "voxtral", "crispasr": "voxtral",
+    "kokoro-82m": "kokoro", "kokoro82m": "kokoro", "kokoro-tts": "kokoro",
+    "phonon-31m": "phonon", "phonon31m": "phonon", "phonon-31m-en": "phonon", "gradium-phonon": "phonon",
+    "phonon-40m": "phonon40", "phonon40m": "phonon40", "phonon-40m-multilingual": "phonon40",
+    "magpie-tts": "magpie", "magpietts": "magpie", "nemo-magpie": "magpie", "magpie-tts-multilingual": "magpie",
     "dummy": "mock", "test": "mock",
 }
 

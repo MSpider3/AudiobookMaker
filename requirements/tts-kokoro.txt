@@ -1,0 +1,23 @@
+# ─── AudiobookMaker — Kokoro-82M provider (tts_provider_name = "kokoro") ──────
+# Provider: audiobook_factory/tts_providers/kokoro_provider.py
+# Upstream: https://github.com/hexgrad/kokoro  (PyPI kokoro 0.9.4, misaki 0.9.4: Python >=3.10,<3.13)
+#
+# Install with:  python -m audiobook_factory.engine_envs install kokoro
+# That builds an environment of its own with uv on Python 3.12 (Kaggle's main Python is 3.13).
+# torch 2.8.0 for CUDA 12.8, as for Maya/Kitten (runs on a Tesla T4); the model also runs on CPU.
+#
+# System package: espeak-ng (apt-get install espeak-ng). The pip package espeakng-loader (a misaki
+# dependency) bundles a copy that misaki uses first, so this is a fallback.
+# en_core_web_sm is installed here because misaki would otherwise download it with pip at run time,
+# which a uv environment may not have. misaki[zh] adds Mandarin (pure Python); Japanese (misaki[ja]:
+# pyopenjtalk + a unidic download) is left out.
+#
+# Weights (hexgrad/Kokoro-82M, ~330 MB) download on first use; no Hugging Face login needed.
+# Licence: Apache-2.0 (code and weights).
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.8.0
+kokoro==0.9.4
+misaki[zh]==0.9.4
+en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+soundfile
+numpy

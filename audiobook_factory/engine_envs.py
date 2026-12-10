@@ -23,6 +23,7 @@ Usage::
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import logging
@@ -31,12 +32,14 @@ import shutil
 import site
 import subprocess
 import sys
+import tarfile
 import time
+import urllib.request
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["ENVS_DIR", "SETUPS", "EngineSetup", "env_python", "engine_env_vars", "is_installed",
+__all__ = ["ENVS_DIR", "SETUPS", "EngineSetup", "BinarySetup", "env_python", "engine_env_vars", "is_installed",
            "runs_in_own_env", "install", "remove", "install_command"]
 
 _ROOT: str = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -44,6 +47,33 @@ ENVS_DIR: str = os.environ.get("ABM_ENGINE_ENVS") or os.path.join(
     os.path.expanduser("~"), ".cache", "audiobookmaker", "engines")
 _MANIFEST: str = "abm-engine.json"
 _BASE_PTH: str = "_abm_base_packages.pth"
+
+
+@dataclass(frozen=True)
+class BinarySetup:
+    """A prebuilt program an engine runs as a subprocess (no Python package).
+
+    Attributes
+    ----------
+    archives : dict[str, tuple[str, str]]
+        ``{"cuda": (URL, SHA-256), "cpu": (URL, SHA-256)}``: the ``.tar.gz``
+        release archives. The CUDA one is used when ``nvidia-smi`` exists.
+    executable : str
+        File name of the program inside the archive.
+    env_var : str
+        Environment variable that will hold the program's path.
+    pull : tuple[str, ...]
+        Arguments of a command run once to download the models ("" = none).
+    model_dir_var : str
+        Environment variable the program reads its model folder from; set to
+        a folder next to the program ("" = none).
+    """
+
+    archives: dict
+    executable: str
+    env_var: str
+    pull: tuple[str, ...] = ()
+    model_dir_var: str = ""
 
 
 @dataclass(frozen=True)
@@ -67,6 +97,9 @@ class EngineSetup:
         A Python version (e.g. "3.12") for an engine the main Python cannot
         run. Its environment is built with uv and shares no packages with the
         main one. "" = a venv of the main Python with the ``.pth`` fallback.
+    binary : BinarySetup | None
+        A prebuilt program to download, check and unpack (an engine that
+        runs a command-line tool).
     """
 
     requirements: str = ""
@@ -75,6 +108,7 @@ class EngineSetup:
     own_env: bool = True
     env: dict = field(default_factory=dict)
     python: str = ""
+    binary: BinarySetup | None = None
 
 
 SETUPS: dict[str, EngineSetup] = {
@@ -112,6 +146,24 @@ SETUPS: dict[str, EngineSetup] = {
     "silero": EngineSetup(requirements="requirements/tts-silero.txt"),
     # Voxtral: a CrispASR binary and a GGUF, downloaded (sha256-checked) by the provider on first use.
     "voxtral": EngineSetup(own_env=False),
+    # kokoro 0.9.4 and misaki 0.9.4 need Python <3.13.
+    # ptts 0.8.4: Rust wheel (abi3, Python >=3.9) that needs only numpy; Phonon runs on the CPU.
+    "phonon": EngineSetup(requirements="requirements/tts-phonon.txt"),
+    "phonon40": EngineSetup(requirements="requirements/tts-phonon.txt"),
+    # NVIDIA NeMo-Speech.cpp v0.3.1 prebuilt CLI (Linux x86_64; the CUDA archive supports Turing/sm75) and
+    # the MagpieTTS GGUF it pulls itself. SHA-256 = the release's *.tar.gz.sha256 files.
+    "magpie": EngineSetup(own_env=False, binary=BinarySetup(
+        archives={
+            "cuda": ("https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.3.1/"
+                     "nemo-speech-0.3.1-linux-x86_64-cuda.tar.gz",
+                     "b9e5e436bb0e1b1958f1a1ddaacf99f68631f0dde7cfb11ecba33464b4f6396a"),
+            "cpu": ("https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.3.1/"
+                    "nemo-speech-0.3.1-linux-x86_64-cpu.tar.gz",
+                    "3613e32436ed8a760b6faafdb70121c53fe2a39341df33182fd946685d712e68"),
+        },
+        executable="nemo-speech", env_var="ABM_NEMO_SPEECH_BIN", pull=("pull", "magpie"),
+        model_dir_var="NEMO_SPEECH_MODEL_DIR")),
+    "kokoro": EngineSetup(requirements="requirements/tts-kokoro.txt", python="3.12"),
 }
 
 
@@ -192,6 +244,70 @@ def _isolated_env(venv: str, python: str, version: str, log: callable) -> list[s
     return [sys.executable, "-m", "uv", "pip", "install", "--python", python, "--index-strategy", "unsafe-best-match"]
 
 
+def _find_executable(folder: str, name: str) -> str | None:
+    """Path of the file called *name* anywhere under *folder*, or None."""
+    for root, _, files in os.walk(folder):
+        if name in files:
+            return os.path.join(root, name)
+    return None
+
+
+def _download(url: str, destination: str, log: callable) -> None:
+    """Downloads *url* (HTTPS only) to *destination*."""
+    if not url.startswith("https://"):
+        raise RuntimeError(f"Refusing a non-HTTPS download: {url}")
+    log(f"$ download {url}")
+    urllib.request.urlretrieve(url, destination)
+
+
+def _sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _extract_tar(archive: str, folder: str) -> None:
+    """Unpacks a .tar.gz, refusing absolute paths and ``..``."""
+    with tarfile.open(archive, "r:gz") as tar:
+        for member in tar.getmembers():
+            parts = member.name.replace("\\", "/").split("/")
+            if member.name.startswith(("/", "\\")) or ".." in parts:
+                raise RuntimeError(f"Unsafe path in the archive: {member.name}")
+        tar.extractall(folder, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+
+
+def _install_binary(spec: BinarySetup, folder: str, log: callable) -> dict[str, str]:
+    """Downloads and checks the program, runs its model pull; returns the variables it needs."""
+    flavour = "cuda" if shutil.which("nvidia-smi") else "cpu"
+    url, digest = spec.archives[flavour]
+    target = os.path.join(folder, "bin", f"{flavour}-{digest[:8]}")
+    executable = _find_executable(target, spec.executable)
+    if executable is None:
+        os.makedirs(target, exist_ok=True)
+        archive = os.path.join(folder, os.path.basename(url))
+        _download(url, archive, log)
+        try:
+            if _sha256(archive) != digest:
+                raise RuntimeError(f"Checksum mismatch for {url}: expected SHA-256 {digest}")
+            _extract_tar(archive, target)
+        finally:
+            if os.path.exists(archive):
+                os.remove(archive)
+        executable = _find_executable(target, spec.executable)
+        if executable is None:
+            raise RuntimeError(f"{spec.executable} not found in {url}")
+        os.chmod(executable, 0o755)
+    variables = {spec.env_var: executable}
+    if spec.model_dir_var:
+        variables[spec.model_dir_var] = os.path.join(folder, "models")
+        os.makedirs(variables[spec.model_dir_var], exist_ok=True)
+    if spec.pull:
+        _run([executable, *spec.pull], log, dict(os.environ, **variables))
+    return variables
+
+
 def install(engine: str, log: callable = print) -> dict:
     """Installs *engine* into its own environment (or clones what it needs).
 
@@ -216,6 +332,9 @@ def install(engine: str, log: callable = print) -> dict:
             _run(["git", "clone", "-q", url, clone], log)
         _run(["git", "-C", clone, "checkout", "-q", commit], log)
         manifest["env"][variable] = clone
+
+    if setup.binary:
+        manifest["env"].update(_install_binary(setup.binary, folder, log))
 
     if setup.own_env:
         venv = os.path.join(folder, "venv")
