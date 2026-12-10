@@ -60,6 +60,11 @@ _MIN_LONG_LIMIT_SEC: float = 4.0
 # second, so any ratio is meaningless: the model's own lead-in and trailing
 # silence alone can run a second or two. Babbling past 4 s is still caught.
 _MAX_SCORE: float = 9.0
+# Speaker embeddings of 1-3 word chunks ("No.", "And then?") score 0.4 against the narrator
+# although the voice is right (GPU run); real chunks of one voice score ~0.78.
+MIN_VOICE_CHECK_SECONDS: float = 2.0
+# Whisper plus the speaker model, when a UI-side trial scores takes.
+SCORING_MIN_FREE_GB: float = 3.0
 # Cap on the score of a take that has audio. Kept below the chapter pipeline's
 # fatal score (10.0), which is reserved for unreadable, empty or silent audio:
 # a too-long "Yes." must be kept and flagged, never fail the chapter.
@@ -326,6 +331,7 @@ class ChunkVerifier:
         # shared model every GPU worker queued behind the others' transcripts.
         self._models: dict[str, tuple[Any, str]] = {}
         self._failed: set[str] = set()
+        self.last_error: str = ""   # why the last ASR load failed, for callers that report it
         self._locks: dict[str, threading.Lock] = {}
         self._guard = threading.Lock()
         # Advisory only: repeated word mix-ups become pronunciation suggestions.
@@ -408,13 +414,18 @@ class ChunkVerifier:
             return self._locks.setdefault(device, threading.Lock())
 
     @staticmethod
-    def _freest_device() -> str:
-        """The CUDA device with most free memory, or "cpu"."""
+    def _freest_device(min_free_gb: float = 0.0) -> str:
+        """The CUDA device with most free memory, or "cpu" (also when none has *min_free_gb* free)."""
         try:
             import torch
             if torch.cuda.is_available():
                 free = [torch.cuda.mem_get_info(i)[0] for i in range(torch.cuda.device_count())]
-                return f"cuda:{max(range(len(free)), key=free.__getitem__)}"
+                best = max(range(len(free)), key=free.__getitem__)
+                if free[best] < min_free_gb * 1024 ** 3:
+                    logger.info("[verify] No GPU has %.1f GB free (best: %.1f GB); scoring on the CPU.",
+                                min_free_gb, free[best] / 1024 ** 3)
+                    return "cpu"
+                return f"cuda:{best}"
         except Exception as exc:
             logger.debug("Could not probe CUDA for the ASR verifier: %s", exc)
         return "cpu"
@@ -464,6 +475,7 @@ class ChunkVerifier:
                     self._models[device] = self._load_asr(device)
             except Exception as exc:
                 self._failed.add(device)
+                self.last_error = str(exc) or type(exc).__name__
                 logger.warning(
                     "[verify] Could not load ASR model %s on %s (%s). "
                     "Falling back to duration-only verification there.", self.asr_model, device, exc,
@@ -568,6 +580,9 @@ class ChunkVerifier:
         return ChunkVerdict(True, "", rate_of_error)
 
     def _check_voice(self, samples: Any, rate: int, device: str | None, verdict: ChunkVerdict) -> ChunkVerdict:
+        if len(samples) / float(rate) < MIN_VOICE_CHECK_SECONDS:
+            logger.debug("[verify] Chunk under %.1f s: voice check skipped, counted as passed.", MIN_VOICE_CHECK_SECONDS)
+            return verdict
         similarity = self._voice_score(samples, rate, device)
         floor = self._voice_floor if self._voice_floor is not None else self.min_voice_similarity
         if similarity is None or similarity >= floor:

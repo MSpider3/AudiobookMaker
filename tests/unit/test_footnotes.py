@@ -136,3 +136,9 @@ class TestConfig:
         with pytest.raises(ValueError, match="footnotes"):
             validate(AudiobookConfig(footnotes="margin"))
         validate(AudiobookConfig(footnotes="inline"))
+
+
+def test_note_with_a_removed_marker_link_leaves_no_stray_period():
+    from bs4 import BeautifulSoup
+    block = BeautifulSoup('<p><a role="doc-backlink" href="#ref1">1</a>. The old stone arch fell.</p>', "html.parser").p
+    assert epub_notes.note_text(block) == "The old stone arch fell."
