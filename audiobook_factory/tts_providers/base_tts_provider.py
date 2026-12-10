@@ -206,6 +206,14 @@ class BaseTTSProvider(ABC):
         self.config = config
 
     @classmethod
+    def cache_key_extra(cls, config: "AudiobookConfig") -> str:
+        """A setting the provider picks at run time that changes the audio, for the chunk cache key.
+
+        Empty when the config alone decides the sound, which is every engine but a few.
+        """
+        return ""
+
+    @classmethod
     def info(cls) -> ProviderInfo:
         """Returns this provider's capability description."""
         if cls.INFO is not None:

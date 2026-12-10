@@ -1541,10 +1541,20 @@ def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str]) -> st
             config.repetition_penalty, config.speed, config.nfe_step,
             config.seed, config.quantization,
             sorted((str(k), str(v)) for k, v in (getattr(config, "tts_options", None) or {}).items()),
-        ],
+        ] + ([extra] if (extra := _provider_cache_extra(config)) else []),  # only when set: old keys stay valid
         ensure_ascii=False,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _provider_cache_extra(config: AudiobookConfig) -> str:
+    """The engine's run-time choice that changes the audio (see ``BaseTTSProvider.cache_key_extra``)."""
+    try:
+        from audiobook_factory.tts_providers import provider_class
+        return provider_class(config.tts_provider_name).cache_key_extra(config)
+    except Exception as exc:  # an unknown engine fails later, with a clearer message
+        logger.debug("No cache-key extra for %s: %s", config.tts_provider_name, exc)
+        return ""
 
 
 def _chapter_temp_dir(config: AudiobookConfig, idx: int) -> str:

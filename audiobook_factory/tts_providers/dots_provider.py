@@ -152,6 +152,12 @@ class DotsTTSProvider(BaseTTSProvider):
         # Upstream refuses half precision on CPU.
         return value if value in _PRECISIONS and self._is_cuda() else "float32"
 
+    @classmethod
+    def cache_key_extra(cls, config: "AudiobookConfig") -> str:
+        # Clip-only chunks must not be reused by a run that keeps the transcript (a bigger GPU).
+        probe = cls(config)
+        return "clip-only" if probe._use_optimize() and probe._is_small_gpu() else ""
+
     def _use_optimize(self) -> bool:
         return bool(self.option("optimize", True)) and self._is_cuda() and not self._eager_only
 
