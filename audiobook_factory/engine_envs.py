@@ -102,6 +102,8 @@ SETUPS: dict[str, EngineSetup] = {
     "chatterbox": EngineSetup(requirements="requirements/tts-chatterbox.txt", python="3.12"),
     # voxcpm 2.0.3 needs Python <3.13.
     "voxcpm": EngineSetup(requirements="requirements/tts-voxcpm.txt", python="3.12"),
+    # Python < 3.13 and torch 2.8 (CUDA 12.8).
+    "dots": EngineSetup(requirements="requirements/tts-dots.txt", python="3.12"),
 }
 
 

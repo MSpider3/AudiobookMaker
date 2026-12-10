@@ -1,0 +1,124 @@
+"""
+test_dots_provider.py
+=====================
+dots.tts against a fake ``dots_tts.runtime``: no GPU, network or weights.
+The fake mirrors ``DotsTtsRuntime.from_pretrained`` / ``generate`` of dots.tts 0.3.1.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import sys
+import types
+
+import numpy as np
+import pytest
+import soundfile as sf
+import torch
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from audiobook_factory import engine_envs
+from audiobook_factory.pipeline import AudiobookConfig
+from audiobook_factory.tts_providers import get_tts_provider, provider_info
+
+
+class _FakeRuntime:
+    loads: list[dict] = []
+    calls: list[dict] = []
+
+    @classmethod
+    def from_pretrained(cls, model_name_or_path, *, precision="bfloat16", **kwargs):
+        cls.loads.append({"model": model_name_or_path, "precision": precision, **kwargs})
+        return cls()
+
+    def generate(self, **kwargs):
+        type(self).calls.append(kwargs)
+        return {"audio": torch.full((1, 48000), 0.1), "sample_rate": 48000}
+
+
+@pytest.fixture
+def dots(monkeypatch):
+    runtime = types.ModuleType("dots_tts.runtime")
+    runtime.DotsTtsRuntime = _FakeRuntime
+    package = types.ModuleType("dots_tts")
+    package.runtime = runtime
+    monkeypatch.setitem(sys.modules, "dots_tts", package)
+    monkeypatch.setitem(sys.modules, "dots_tts.runtime", runtime)
+    _FakeRuntime.loads, _FakeRuntime.calls = [], []
+
+
+def _voice() -> bytes:
+    buffer = io.BytesIO()
+    sf.write(buffer, (0.2 * np.sin(np.linspace(0, 300, 22050))).astype(np.float32), 22050, format="WAV")
+    return buffer.getvalue()
+
+
+def _provider(**settings):
+    return get_tts_provider("dots", AudiobookConfig(**settings), device="cpu")
+
+
+def test_registry_aliases_and_env_setup_point_at_the_provider():
+    assert provider_info("dots-tts").name == "dots" == provider_info("dots.tts").name
+    setup = engine_envs.SETUPS["dots"]
+    assert setup.python == "3.12" and os.path.exists(os.path.join(_ROOT, setup.requirements))
+
+
+def test_info_declares_apache_clone_with_optional_transcript():
+    info = provider_info("dots")
+    assert info.commercial_use and info.license == "Apache-2.0" and info.native_sample_rate == 48000
+    assert info.transcript == "optional" and not info.supports_voice_preset
+    assert info.default_model in info.models
+
+
+def test_clone_with_transcript_passes_the_prompt_and_defaults_to_float32(dots):
+    audio, seconds = _provider(voice_transcript="Reference words.").synthesize("Hello.", _voice(), return_bytes=True)
+    assert seconds == pytest.approx(1.0) and isinstance(audio, bytes)
+    assert _FakeRuntime.loads == [{"model": "dots-studio/dots.tts-soar", "precision": "float32"}]
+    call = _FakeRuntime.calls[0]
+    assert call["text"] == "Hello." and call["prompt_text"] == "Reference words."
+    assert call["num_steps"] == 10 and call["guidance_scale"] == pytest.approx(1.2)
+
+
+def test_without_transcript_falls_back_to_x_vector_mode(dots, caplog):
+    with caplog.at_level("WARNING"):
+        _provider().synthesize("Hello.", _voice(), return_bytes=True)
+    assert _FakeRuntime.calls[0]["prompt_text"] is None
+    assert "x-vector only" in caplog.text
+
+
+def test_mf_model_gets_no_sampling_overrides(dots):
+    _provider(tts_model_name="dots-studio/dots.tts-mf").synthesize("Hello.", _voice(), return_bytes=True)
+    call = _FakeRuntime.calls[0]
+    assert "num_steps" not in call and "guidance_scale" not in call
+    assert _FakeRuntime.loads[0]["model"] == "dots-studio/dots.tts-mf"
+
+
+def test_foreign_model_name_falls_back_to_default(dots):
+    _provider(tts_model_name="someone/else").synthesize("Hello.", _voice(), return_bytes=True)
+    assert _FakeRuntime.loads[0]["model"] == "dots-studio/dots.tts-soar"
+
+
+def test_model_loads_once_for_many_chunks_and_cleanup_drops_it(dots):
+    provider = _provider()
+    for _ in range(3):
+        provider.synthesize("Hello.", _voice(), return_bytes=True)
+    assert len(_FakeRuntime.loads) == 1
+    provider.cleanup()
+    provider.synthesize("Hello.", _voice(), return_bytes=True)
+    assert len(_FakeRuntime.loads) == 2
+
+
+def test_missing_package_names_the_install_command(monkeypatch):
+    monkeypatch.setitem(sys.modules, "dots_tts", None)
+    monkeypatch.setitem(sys.modules, "dots_tts.runtime", None)
+    with pytest.raises(RuntimeError, match="engine_envs install dots"):
+        _provider().synthesize("Hello.", _voice(), return_bytes=True)
+
+
+def test_missing_reference_clip_is_an_error(dots):
+    with pytest.raises(RuntimeError, match="reference clip"):
+        _provider().synthesize("Hello.", b"", return_bytes=True)
