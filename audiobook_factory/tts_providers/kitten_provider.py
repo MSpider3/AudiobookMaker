@@ -178,8 +178,16 @@ class KittenTTSProvider(BaseTTSProvider):
                 request["reference_text"] = transcript
         else:
             requested = str(getattr(self.config, "tts_timbre", "") or "").strip()
-            known = {name.lower(): name for name in (*_PRESETS, *(v for _, v in _LANGUAGES.values() if v))}
-            request["voice"] = known.get(requested.lower()) or code_voice or _DEFAULT_VOICE
+            language_voices = {v.lower(): v for _, v in _LANGUAGES.values() if v}
+            known = {**{name.lower(): name for name in _PRESETS}, **language_voices}
+            voice = known.get(requested.lower())
+            if code_voice and voice not in language_voices.values():
+                # Upstream: "the voice carries the language"; an English voice reads German badly.
+                if voice:
+                    self._warn_once(f"voice:{voice}", "[Kitten] '%s' is an English voice; using the '%s' voice "
+                                    "for this book's language.", voice, code_voice)
+                voice = code_voice
+            request["voice"] = voice or _DEFAULT_VOICE
         seed = getattr(self.config, "seed", -1)
         if seed is not None and int(seed) >= 0:
             request["advanced"] = {"seed": int(seed)}

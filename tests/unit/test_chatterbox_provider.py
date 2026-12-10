@@ -76,7 +76,7 @@ class TestChatterbox:
         audio, duration = _provider(language=language).synthesize("Some text.", _voice(), return_bytes=True)
         request = _FakeChatterbox.instances[-1].requests[-1]
         assert request["language_id"] == code and request["text"] == "Some text."
-        assert os.path.isfile(request["audio_prompt_path"]) or request["audio_prompt_path"]
+        assert os.path.isfile(request["audio_prompt_path"])
         assert duration == pytest.approx(1.0) and sf.info(io.BytesIO(audio)).samplerate == 24000
 
     def test_unsupported_language_is_refused(self, chatterbox):
@@ -84,8 +84,21 @@ class TestChatterbox:
             _provider(language="Klingon").synthesize("Text.", _voice(), return_bytes=True)
 
     def test_a_reference_clip_is_required(self, chatterbox):
-        with pytest.raises(Exception):
+        with pytest.raises(RuntimeError, match="reference clip is required"):
             _provider().synthesize("Text.", b"", return_bytes=True)
+        assert not _FakeChatterbox.instances   # refused before loading the model
+
+    def test_a_take_at_upstreams_token_cap_is_reported(self, chatterbox, monkeypatch, caplog):
+        import torch
+
+        with caplog.at_level("WARNING"):
+            _provider().synthesize("Short.", _voice(), return_bytes=True)   # 1 s
+        assert "40 s limit" not in caplog.text
+        # 999 tokens x 960 samples: what upstream returns when generation hit its 1000-token cap.
+        monkeypatch.setattr(_FakeChatterbox, "generate", lambda self, *a, **k: torch.full((1, 999 * 960), 0.1))
+        with caplog.at_level("WARNING"):
+            _, duration = _provider().synthesize("A very long chunk.", _voice(), return_bytes=True)
+        assert duration == pytest.approx(39.96) and "40 s limit" in caplog.text
 
     def test_registry_alias_and_info(self):
         info = get_tts_provider("chatterbox-v3", AudiobookConfig(), device="cpu").INFO

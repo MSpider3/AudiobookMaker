@@ -1000,11 +1000,13 @@ def _pick_speaker(info: Any, current: Any) -> str | None:
     voices = list(getattr(info, "preset_voices", ()) or ())
     if not voices:
         return None
-    # Older files stored "[English] ryan"; the engine now lists "Ryan".
-    wanted = str(current or "").split()[-1].lower() if str(current or "").strip() else ""
-    for voice in voices:
-        if voice.lower() == wanted:
-            return voice
+    current = str(current or "").strip().lower()
+    # Older files stored "[English] ryan"; the engine now lists "Ryan". Labels
+    # with spaces ("cosette (Non-commercial use only)") must match whole.
+    for wanted in (current, current.split()[-1] if current else ""):
+        for voice in voices:
+            if voice.lower() == wanted:
+                return voice
     return voices[0]
 
 

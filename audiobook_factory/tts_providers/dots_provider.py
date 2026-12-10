@@ -106,7 +106,6 @@ class DotsTTSProvider(BaseTTSProvider):
     ) -> None:
         super().__init__(config)
         self._device = device or getattr(config, "device", "cuda")
-        self._dtype_override = dtype_override
         self._runtime: Any = None
         self._loaded_key: tuple[str, str] | None = None
         self._lock = threading.RLock()
@@ -116,7 +115,9 @@ class DotsTTSProvider(BaseTTSProvider):
         return self._device
 
     def _precision(self) -> str:
-        value = str(self._dtype_override or self.option("precision", "float32"))
+        # Not dtype_override: that is the pipeline's device-wide hint (float16 on a T4), and
+        # half precision is untested here; the user's precision option decides.
+        value = str(self.option("precision", "float32"))
         aliases = {"fp32": "float32", "fp16": "float16", "bf16": "bfloat16"}
         value = aliases.get(value.lower(), value.lower())
         # Upstream refuses half precision on CPU.

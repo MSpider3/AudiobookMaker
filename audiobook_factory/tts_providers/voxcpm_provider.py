@@ -96,8 +96,8 @@ class VoxCPMProvider(BaseTTSProvider):
     ) -> None:
         super().__init__(config)
         self._device = device or getattr(config, "device", "cuda")
-        self._dtype_override = dtype_override
         self._model: Any = None
+        self._loaded_dtype: str = ""
         self._model_dir: str | None = None   # patched snapshot, removed in cleanup()
         self._lock = threading.RLock()
 
@@ -106,7 +106,9 @@ class VoxCPMProvider(BaseTTSProvider):
         return self._device
 
     def _dtype_name(self) -> str:
-        name = str(self._dtype_override or self.option("dtype", _DEFAULT_DTYPE)).strip().lower()
+        # Not dtype_override: that is the pipeline's device-wide hint (float16 on a T4), and
+        # upstream warns that half precision drifts; the user's dtype option decides.
+        name = str(self.option("dtype", _DEFAULT_DTYPE)).strip().lower()
         if name not in _DTYPES:
             self._warn_once(f"dtype:{name}", "[VoxCPM] Unknown dtype '%s'; using %s.", name, _DEFAULT_DTYPE)
             return _DEFAULT_DTYPE
@@ -131,8 +133,10 @@ class VoxCPMProvider(BaseTTSProvider):
 
     def _ensure_initialised(self) -> None:
         with self._lock:
-            if self._model is not None:
+            dtype_name = self._dtype_name()
+            if self._model is not None and self._loaded_dtype == dtype_name:
                 return
+            self.cleanup()   # a changed dtype option needs a reload
             try:
                 from voxcpm import VoxCPM  # type: ignore
                 from huggingface_hub import snapshot_download
@@ -141,7 +145,6 @@ class VoxCPMProvider(BaseTTSProvider):
                     f"VoxCPM2 is not installed ({exc}). Run: python -m audiobook_factory.engine_envs install voxcpm"
                 ) from exc
             self.bind_device()
-            dtype_name = self._dtype_name()
             model_id = self.resolve_model_id()
             logger.info("[VoxCPM] Loading %s on %s (%s)...", model_id, self._device, dtype_name)
             folder = self._patched_snapshot(snapshot_download(repo_id=model_id), dtype_name)
@@ -151,7 +154,7 @@ class VoxCPMProvider(BaseTTSProvider):
             except Exception:
                 shutil.rmtree(folder, ignore_errors=True)
                 raise
-            self._model_dir = folder
+            self._model_dir, self._loaded_dtype = folder, dtype_name
             logger.info("[VoxCPM] Ready on %s.", self._device)
 
     def cleanup(self) -> None:

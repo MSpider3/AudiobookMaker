@@ -123,6 +123,14 @@ class TestKittenLarge:
         request = _FakeKitten.instances[0].requests[0]
         assert request["voice"] == "German" and request["normalize"] is False
 
+    def test_english_voice_on_another_language_uses_that_languages_voice(self, kitten, caplog):
+        # The UI always fills the speaker with the first preset (Bella), an English voice.
+        with caplog.at_level("WARNING"):
+            _kitten(language="German", tts_timbre="Bella").synthesize("Guten Morgen.", b"", return_bytes=True)
+        assert _FakeKitten.instances[0].requests[0]["voice"] == "German" and "English voice" in caplog.text
+        _kitten(language="German", tts_timbre="spanish").synthesize("Hola.", b"", return_bytes=True)
+        assert _FakeKitten.instances[1].requests[0]["voice"] == "Spanish"   # a language voice is the user's call
+
     def test_unsupported_language_is_refused(self, kitten):
         with pytest.raises(RuntimeError, match="does not speak"):
             _kitten(language="Klingon").synthesize("Hello.", b"", return_bytes=True)
