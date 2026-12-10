@@ -24,13 +24,13 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from audiobook_factory.engine_trial import TrialResult, TrialVariant
+from audiobook_factory.engine_trial import TrialRefused, TrialResult, TrialVariant
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "Take", "TuneReport", "slice_text", "candidate_variants", "pick_best",
-    "run_auto_tune", "voice_similarity_scorer", "format_table",
+    "run_auto_tune", "voice_similarity_scorer", "format_table", "stop_if_busy",
 ]
 
 _SLICE_SECONDS: float = 150.0          # middle of the 2-3 minute window
@@ -96,6 +96,9 @@ def candidate_variants(engine: str, base: dict[str, Any], info: Any = None) -> l
         }
         return TrialVariant(engine=engine, label=label, overrides=overrides)
 
+    # The user's own settings are tried as they are; only the variants are clamped.
+    current = TrialVariant(engine=engine, label="current", overrides={"temperature": temp, "top_p": top_p})
+
     def cfg_extra(factor: float) -> dict[str, Any]:
         if cfg_option is None:
             return {}
@@ -104,7 +107,7 @@ def candidate_variants(engine: str, base: dict[str, Any], info: Any = None) -> l
         return {"tts_options": {**options, cfg_option.key: value}}
 
     variants = [
-        make("current", temp, top_p),
+        current,
         make("steadier", temp * 0.7, top_p - 0.1, **cfg_extra(1 + _OPTION_STEP)),
         make("livelier", temp * 1.3, top_p + 0.1, **cfg_extra(1 - _OPTION_STEP)),
     ]
@@ -151,18 +154,29 @@ def pick_best(takes: list[Take], floor: float) -> tuple[Take | None, str]:
     )
 
 
-def voice_similarity_scorer(device: str = "cpu") -> tuple[Callable[[str, str], float | None], float, Callable[[], None]]:
-    """``(score(reference_wav, take_wav) -> cosine or None, default floor, close)``.
+def voice_similarity_scorer(
+    device: str = "cpu",
+) -> tuple[Callable[[str, str], float | None], Callable[[float | None], float], Callable[[], None]]:
+    """``(score(reference_wav, take_wav) -> cosine or None, floor_for(configured), close)``.
 
     Wraps the shared :class:`voice_similarity.VoiceSimilarity` (ECAPA, WavLM-sv
     fallback). The score is None when no speaker model can be loaded.
+    ``floor_for`` maps the user's floor (None: the config default) to the
+    loaded model's scale, as the chunk verifier does.
     """
     import soundfile as sf
     from audiobook_factory.config import AudiobookConfig
     from audiobook_factory.voice_similarity import VoiceSimilarity
 
     model = VoiceSimilarity(device)
-    floor = float(AudiobookConfig().verify_min_voice_similarity)
+
+    def floor_for(configured: float | None) -> float:
+        value = float(AudiobookConfig().verify_min_voice_similarity if configured is None else configured)
+        try:
+            return model.floor(value)
+        except Exception as exc:  # no speaker model: nothing is scored, the floor is unused
+            logger.info("No speaker model for the floor (%s); using %.2f.", exc, value)
+            return value
 
     def read(path: str) -> tuple[Any, int]:
         samples, rate = sf.read(path, dtype="float32", always_2d=True)
@@ -177,7 +191,7 @@ def voice_similarity_scorer(device: str = "cpu") -> tuple[Callable[[str, str], f
             logger.warning("No speaker model available (%s); similarity is not scored.", exc)
             return None
 
-    return score, floor, model.close
+    return score, floor_for, model.close
 
 
 @dataclass
@@ -218,9 +232,17 @@ def _default_trial(variants: list[TrialVariant], voice: str, transcript: str, te
     return try_engines(variants, voice, transcript, text, out_dir, language, device, log=logger.info)
 
 
-def _default_wer(results: list[TrialResult], text: str, language: str, device: str) -> None:
+def _default_wer(results: list[TrialResult], text: str, language: str, device: str,
+                 check: Callable[[], None] | None = None) -> None:
     from audiobook_factory.engine_trial import score_with_whisper
-    score_with_whisper(results, text, language, device)
+    score_with_whisper(results, text, language, device, check)
+
+
+def stop_if_busy(check: Callable[[], str] | None) -> None:
+    """Raises ``TrialRefused`` when *check* returns a reason (e.g. the backend started a book)."""
+    reason = check() if check else ""
+    if reason:
+        raise TrialRefused(f"Stopped: {reason.removeprefix('⚠️').strip()}")
 
 
 def run_auto_tune(
@@ -239,12 +261,15 @@ def run_auto_tune(
     trial: Callable[..., list[TrialResult]] = _default_trial,
     wer_fn: Callable[..., None] = _default_wer,
     similarity: Callable[[str, str], float | None] | None = None,
+    check: Callable[[], str] | None = None,
 ) -> TuneReport:
     """Tries the candidate settings on a slice of chapter 1 and scores them.
 
     Holds the GPU for the whole run (``guard``, default
     :func:`engine_trial.gpu_exclusive`), so it is refused while a book is
-    generating and no book starts in the middle of it. The model hooks
+    generating and no book starts in the middle of it. *check* returns a
+    reason to stop ("" to go on); it runs before each take is scored, and the
+    models of this process are freed when it stops. The model hooks
     (``trial``, ``wer_fn``, ``similarity``) are injectable for tests.
 
     Raises
@@ -261,24 +286,34 @@ def run_auto_tune(
         raise ValueError("There is no text to tune on.")
     os.makedirs(out_dir, exist_ok=True)
     variants = candidate_variants(engine, base, info)
-    default_floor = _FALLBACK_FLOOR
+
+    def resolve_floor(configured: float | None) -> float:
+        return _FALLBACK_FLOOR if configured is None else configured
+
     close: Callable[[], None] = lambda: None  # noqa: E731
     with (guard or gpu_exclusive)():
-        results = trial(variants, voice, transcript, sample, out_dir, language, device)
-        wer_fn(results, sample, language, device)
-        if similarity is None:
-            similarity, default_floor, close = voice_similarity_scorer("cpu")
-        takes = []
-        for variant, result in zip(variants, results):
-            take = Take(label=variant.label, overrides=variant.overrides, wav_path=result.wav_path,
-                        ok=result.ok, error=result.error, word_error=result.word_error)
-            if result.ok:
-                try:
-                    take.similarity = similarity(voice, result.wav_path)
-                except Exception as exc:
-                    logger.warning("Voice similarity failed for %s: %s", variant.label, exc)
-            takes.append(take)
-        close()
-    used_floor = default_floor if floor is None else floor
+        try:
+            results = trial(variants, voice, transcript, sample, out_dir, language, device)
+            stop_if_busy(check)
+            if check is None:
+                wer_fn(results, sample, language, device)
+            else:
+                wer_fn(results, sample, language, device, check=lambda: stop_if_busy(check))
+            if similarity is None:
+                similarity, resolve_floor, close = voice_similarity_scorer("cpu")
+            takes = []
+            for variant, result in zip(variants, results):
+                take = Take(label=variant.label, overrides=variant.overrides, wav_path=result.wav_path,
+                            ok=result.ok, error=result.error, word_error=result.word_error)
+                if result.ok:
+                    stop_if_busy(check)
+                    try:
+                        take.similarity = similarity(voice, result.wav_path)
+                    except Exception as exc:
+                        logger.warning("Voice similarity failed for %s: %s", variant.label, exc)
+                takes.append(take)
+            used_floor = resolve_floor(floor)
+        finally:
+            close()
     best, warning = pick_best(takes, used_floor)
     return TuneReport(text=sample, takes=takes, best=best, warning=warning, floor=used_floor)

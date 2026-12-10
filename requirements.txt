@@ -69,7 +69,10 @@ websockets
 # ── Optional: chunk verification with speech recognition (verify_chunks="asr") ──
 # faster-whisper      # the recogniser (transformers' Whisper is used without it)
 
-# ── Optional: voice-consistency check (verify_voice) ─────────────────────────
-# speechbrain         # ECAPA speaker model (Apache-2.0); without it microsoft/wavlm-base-plus-sv via transformers is used
+# ── Voice-consistency check (verify_voice) ───────────────────────────────────
+speechbrain>=1.1.0  # ECAPA speaker model (Apache-2.0); needs torch/torchaudio>=2.7.1. If it fails to import
+                    # (e.g. torchaudio>=2.9, https://github.com/speechbrain/speechbrain/issues/3012) the app falls
+                    # back to microsoft/wavlm-base-plus-sv via transformers, with its own similarity floor.
+# ── Optional: more voice-check languages ─────────────────────────────────────
 # pypinyin            # Chinese books: compare by sound, so homophones are not errors
 # pykakasi            # Japanese books: compare by reading, so kanji/kana choices are not errors

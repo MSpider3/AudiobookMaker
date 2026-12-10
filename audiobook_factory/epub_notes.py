@@ -48,6 +48,7 @@ _ABBREVIATION = re.compile(
 _TOKEN_FMT: str = "ABMNOTE{:04d}X"
 _TOKEN = re.compile(r"ABMNOTE\d{4}X")
 _MAX_NOTE_CHARS: int = 1500
+_TAIL_WINDOW: int = 64   # shortcut: a run of more than 64 blank characters before a note is not seen as a sentence end
 _NOTES_HEADING: str = "Notes."
 _FOOTNOTE_PREFIX: str = "Footnote:"
 _EXTERNAL = ("http:", "https:", "mailto:", "ftp:", "data:", "javascript:")
@@ -108,6 +109,21 @@ def note_text(block: Any) -> str:
     return text if len(text) <= _MAX_NOTE_CHARS else ""
 
 
+def _anchor_index(soup: BeautifulSoup) -> tuple[dict[str, Any], dict[str, Any], dict[int, int]]:
+    """``(first element by id, first <a> by name, document order by element)`` in one pass."""
+    ids: dict[str, Any] = {}
+    names: dict[str, Any] = {}
+    order: dict[int, int] = {}
+    for i, tag in enumerate(soup.find_all(True)):
+        order[id(tag)] = i
+        tag_id = tag.get("id")
+        if tag_id:
+            ids.setdefault(tag_id, tag)
+        if tag.name == "a" and tag.get("name"):
+            names.setdefault(tag["name"], tag)
+    return ids, names, order
+
+
 def _sentence(text: str) -> str:
     return text if _ENDED.search(text) else text.rstrip() + "."
 
@@ -129,6 +145,8 @@ class EpubNotes:
         self.mode = mode
         self._docs = docs
         self._soups: dict[str, BeautifulSoup] = {}
+        self._indexes: dict[str, tuple[dict[str, Any], dict[str, Any], dict[int, int]]] = {}
+        self._texts: dict[tuple[str, str], str] = {}   # (file, fragment) -> note text, "" when none
 
     def lookup(self, href: str, current: str) -> tuple[str | None, str, str]:
         """Resolves a link to ``(note text or None, file name, fragment id)``."""
@@ -141,14 +159,16 @@ class EpubNotes:
             name = posixpath.normpath(posixpath.join(posixpath.dirname(current), path)).lstrip("/")
         if not frag or name not in self._docs:
             return None, name, frag
-        soup = self._soups.get(name)
-        if soup is None:
-            soup = self._soups[name] = _parse(self._docs[name])
-        target = soup.find(id=frag) or soup.find("a", attrs={"name": frag})
-        if target is None:
-            return None, name, frag
-        text = note_text(note_block(target))
-        return (text or None), name, frag
+        key = (name, frag)
+        if key not in self._texts:
+            soup = self._soups.get(name)
+            if soup is None:
+                soup = self._soups[name] = _parse(self._docs[name])
+                self._indexes[name] = _anchor_index(soup)
+            ids, names, _order = self._indexes[name]
+            target = ids.get(frag) or names.get(frag)
+            self._texts[key] = "" if target is None else note_text(note_block(target))
+        return (self._texts[key] or None), name, frag
 
     def session(self) -> NoteSession:
         """A fresh collector for one chapter."""
@@ -167,9 +187,10 @@ class NoteSession:
 
         Note bodies that stand in this document are removed from it.
         """
+        ids, names, order = _anchor_index(soup)
         typed_bodies = {id(tag) for tag in soup.find_all(True) if is_note_body(tag)}
         bodies: list[Any] = []
-        order = {id(tag): i for i, tag in enumerate(soup.find_all(True))}
+        removed: set[int] = set()        # links and holders already swapped out: the old tree search no longer found them
         for link in soup.find_all("a", href=True):
             if not is_note_ref(link) or any(id(parent) in typed_bodies for parent in link.parents):
                 continue
@@ -177,7 +198,9 @@ class NoteSession:
             if not text:
                 continue
             if target_name == name:
-                target = soup.find(id=frag) or soup.find("a", attrs={"name": frag})
+                target = ids.get(frag) or names.get(frag)
+                if target is not None and id(target) in removed:
+                    target = None
                 if target is not None:         # (a split chapter may not hold it: the text still reads)
                     if order.get(id(target), 0) < order.get(id(link), 0):
                         continue               # a back link from a note body, not a reference
@@ -185,6 +208,7 @@ class NoteSession:
             parent = link.parent
             holder = parent if parent is not None and parent.name == "sup" \
                 and parent.get_text(strip=True) == link.get_text(strip=True) else link
+            removed.update((id(link), id(holder)))
             if self._notes.mode == "inline":
                 token = _TOKEN_FMT.format(len(self.found))
                 self.found.append((token, text))
@@ -215,7 +239,7 @@ def _place_inline(text: str, token: str, note: str) -> str:
         return text
     before, after = text[:index], text[index + len(token):]
     inserted = f" {_FOOTNOTE_PREFIX} {_sentence(note)}"
-    ended = _ENDED.search(before)
+    ended = _ENDED.search(before, max(0, len(before) - _TAIL_WINDOW))   # only the tail can end the text
     if ended and _ends_sentence(before, ended.start()):  # "...end.<token> Next": the sentence is already over
         return before.rstrip() + inserted + (after if not after or after[:1].isspace() else " " + after)
     match = next((m for m in _SENTENCE_END.finditer(after) if _ends_sentence(after, m.start())), None)

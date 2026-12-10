@@ -321,6 +321,7 @@ class ChunkVerifier:
         self._voice_models: dict[str, Any] = {}
         self._voice_ref: Any = None
         self._voice_failed: bool = False
+        self._voice_floor: float | None = None   # the loaded model's floor; None until it is known
         # One Whisper per device, each behind its own lock: with a single
         # shared model every GPU worker queued behind the others' transcripts.
         self._models: dict[str, tuple[Any, str]] = {}
@@ -352,7 +353,11 @@ class ChunkVerifier:
                     import soundfile as sf
                     clip, clip_rate = sf.read(self.voice_file, dtype="float32")
                     self._voice_ref = model.embed(clip, clip_rate)
-                return float(model.similarity_to(self._voice_ref, samples, rate))
+                score = float(model.similarity_to(self._voice_ref, samples, rate))
+                if self._voice_floor is None:
+                    floor = getattr(model, "floor", None)
+                    self._voice_floor = floor(self.min_voice_similarity) if floor else self.min_voice_similarity
+                return score
             except Exception as exc:
                 self._voice_failed = True  # log once, accept every chunk from here on
                 logger.warning("[verify] Voice check unavailable (%s); not checking the voice.", exc)
@@ -564,13 +569,14 @@ class ChunkVerifier:
 
     def _check_voice(self, samples: Any, rate: int, device: str | None, verdict: ChunkVerdict) -> ChunkVerdict:
         similarity = self._voice_score(samples, rate, device)
-        if similarity is None or similarity >= self.min_voice_similarity:
+        floor = self._voice_floor if self._voice_floor is not None else self.min_voice_similarity
+        if similarity is None or similarity >= floor:
             return verdict
         # Badness grows with the gap below the floor; capped like every other score.
         return ChunkVerdict(
             False,
-            f"voice differs from the narrator (similarity {similarity:.2f}, floor {self.min_voice_similarity:.2f})",
-            min(_MAX_SCORE, 1.0 + (self.min_voice_similarity - similarity) * 5.0),
+            f"voice differs from the narrator (similarity {similarity:.2f}, floor {floor:.2f})",
+            min(_MAX_SCORE, 1.0 + (floor - similarity) * 5.0),
         )
 
     def close(self) -> None:

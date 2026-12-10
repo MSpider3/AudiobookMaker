@@ -249,8 +249,11 @@ def _free_gpu() -> None:
 
 
 def score_with_whisper(results: list[TrialResult], text: str, language: str = "English",
-                       device: str = "cuda:0") -> None:
-    """Fills ``word_error`` and ``heard`` of each result with a Whisper transcript."""
+                       device: str = "cuda:0", check: Callable[[], None] | None = None) -> None:
+    """Fills ``word_error`` and ``heard`` of each result with a Whisper transcript.
+
+    *check* runs before each result and may raise to stop (Whisper is freed either way).
+    """
     from audiobook_factory.chunk_verifier import ChunkVerifier, error_rate
     import soundfile as sf
 
@@ -259,6 +262,8 @@ def score_with_whisper(results: list[TrialResult], text: str, language: str = "E
         for result in results:
             if not result.ok:
                 continue
+            if check is not None:
+                check()
             samples, rate = sf.read(result.wav_path, dtype="float32")
             heard = verifier._transcribe(samples, rate, device) or ""
             result.heard = heard

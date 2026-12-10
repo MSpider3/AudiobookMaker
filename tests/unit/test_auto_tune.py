@@ -215,3 +215,64 @@ class TestTryEnginesForms:
         assert len(_FakeProvider.instances) == 1
         assert _FakeProvider.instances[0].config.temperature == 0.7 and _FakeProvider.instances[0].cleaned
         assert [os.path.basename(r.wav_path) for r in results] == ["a.wav", "b.wav"]
+
+
+class TestCurrentTakeIsKeptAsIs:
+
+    def test_zero_temperature_stays_zero_for_current_but_variants_are_clamped(self):
+        variants = auto_tune.candidate_variants("e", {"temperature": 0.0, "top_p": 0.8})
+        assert variants[0].label == "current" and variants[0].overrides["temperature"] == 0.0
+        assert all(v.overrides["temperature"] >= 0.05 for v in variants[1:])
+
+
+class TestStopWhenBackendBusy:
+
+    def _run(self, tmp_path, check, scored, closed, **kw):
+        def similarity(ref, wav):
+            scored.append(wav)
+            return 0.9
+        return auto_tune.run_auto_tune(
+            _SENTENCE * 40, "qwen", {}, "v.wav", "", str(tmp_path), floor=0.5, guard=_NoGuard,
+            trial=_fake_trial, wer_fn=kw.get("wer_fn", lambda results, *a, **k: [setattr(r, "word_error", 0.1) for r in results]),
+            similarity=similarity, check=check,
+        )
+
+    def test_busy_before_scoring_stops_with_a_clear_message(self, tmp_path):
+        scored = []
+        with pytest.raises(TrialRefused, match="Stopped: The backend is generating"):
+            self._run(tmp_path, lambda: "⚠️ The backend is generating a book.", scored, [])
+        assert scored == []
+
+    def test_busy_between_takes_stops_the_scoring_and_frees_the_models(self, tmp_path, monkeypatch):
+        scored, closed = [], []
+        monkeypatch.setattr(auto_tune, "voice_similarity_scorer", lambda device: (
+            lambda ref, wav: scored.append(wav) or 0.9, lambda c: c, lambda: closed.append(True)))
+        answers = iter(["", "", "", "busy now"])   # after the trial, then before takes 1, 2, 3
+        with pytest.raises(TrialRefused, match="busy now"):
+            auto_tune.run_auto_tune(
+                _SENTENCE * 40, "qwen", {}, "v.wav", "", str(tmp_path), floor=0.5, guard=_NoGuard,
+                trial=_fake_trial, wer_fn=lambda results, *a, **k: [setattr(r, "word_error", 0.1) for r in results],
+                check=lambda: next(answers),
+            )
+        assert len(scored) == 2 and closed == [True]
+
+    def test_idle_backend_runs_to_the_end(self, tmp_path):
+        report = self._run(tmp_path, lambda: "", [], [])
+        assert report.best is not None
+
+    def test_wer_step_gets_the_check_so_whisper_can_stop_between_takes(self, tmp_path):
+        seen = []
+        self._run(tmp_path, lambda: "", [], [], wer_fn=lambda results, *a, check=None, **k: seen.append(check))
+        assert callable(seen[0])
+
+
+class TestFloorFollowsTheLoadedModel:
+
+    def test_scorer_floor_is_used_in_the_report(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(auto_tune, "voice_similarity_scorer",
+                            lambda device: (lambda ref, wav: 0.7, lambda configured: 0.86, lambda: None))
+        report = auto_tune.run_auto_tune(
+            _SENTENCE * 40, "qwen", {}, "v.wav", "", str(tmp_path), floor=0.5, guard=_NoGuard,
+            trial=_fake_trial, wer_fn=_fake_wer({"current": 0.1, "steadier": 0.1, "livelier": 0.1, "very steady": 0.1}),
+        )
+        assert report.floor == 0.86 and report.best is not None and "close enough" in report.warning
