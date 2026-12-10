@@ -272,7 +272,10 @@ def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str |
             remove_btn = gr.Button("🗑️ Remove")
             clear_btn = gr.Button("Clear all not running")
 
-    def on_add(request: Any, file_obj: Any, scan_res: Any, pages: Any, ocr: Any, choices: Any,
+    # No ``request`` parameter: Gradio injects one only when it is annotated
+    # ``gr.Request``, and an ``Any`` one shifted every input by one. The browser
+    # token is the session id anyway (``_get_session_id`` prefers it).
+    def on_add(file_obj: Any, scan_res: Any, pages: Any, ocr: Any, choices: Any,
                token: Any, *cfg_vals: Any) -> tuple[Any, str]:
         ui = app_mod._ui_values(cfg_vals)
         title = str(ui.get("book_title") or "").strip()
@@ -287,7 +290,7 @@ def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str |
         voice = app_mod._file_path(ui.get("voice_file"))
         values = dict(ui, voice_file=_stash_copy(voice, folder) or ui.get("voice_file"))
         payload = {
-            "session": app_mod._get_session_id(request, token),
+            "session": app_mod._get_session_id(None, token),
             "book": _stash_copy(book_path, folder), "scan": scan_res, "pages": pages, "ocr": ocr,
             "choices": choices, "cfg_vals": tuple(values[key] for key in app_mod._UI_KEYS),
         }

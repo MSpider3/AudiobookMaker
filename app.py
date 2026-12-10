@@ -2129,15 +2129,31 @@ def _start_run(
     return run
 
 
+def _book_busy(book_dir: str) -> bool:
+    """True while this book is generating: a run of this UI, or a backend task for its title.
+
+    shortcut: a CLI run of the same book is not seen; it needs a lock file in the book folder.
+    """
+    if _active_run_for(book_dir) is not None:
+        return True
+    title = (_read_progress(os.path.join(book_dir, _PROGRESS_FILE_NAME)).get("settings") or {}).get("book_title")
+    return bool(title) and is_api_healthy() and _find_backend_task(str(title)) is not None
+
+
 def _remake_chunks(book_dir: str, redo_map: dict[int, list[int]], request: Any) -> str:
     """Starts a run that remakes the chunks of ``redo_map`` with the settings the book was made with."""
     prog_path = os.path.join(book_dir, _PROGRESS_FILE_NAME)
     session_id = _get_session_id(request)
     if not _owns_progress(prog_path, session_id):
         return "⚠️ Access denied: this book belongs to another session."
-    if _active_run_for(book_dir) is not None or (not is_api_healthy() and _active_local_run() is not None):
+    if _book_busy(book_dir) or (not is_api_healthy() and _active_local_run() is not None):
         return "⚠️ A book is being generated. Wait for it to finish or cancel it first."
-    settings = dict(_read_progress(prog_path).get("settings") or {})
+    data = _read_progress(prog_path)
+    # The run takes every chapter of the book: an unfinished one would be generated
+    # in full, which is not what "remake this chunk" asks for.
+    if any(isinstance(c, dict) and c.get("status") != "completed" for c in data.get("chapters") or []):
+        return "⚠️ This book is not finished. Resume it on the Generate tab first, then remake chunks."
+    settings = dict(data.get("settings") or {})
     settings.update(
         output_dir=book_dir, redo_chunks=redo_map, redo_flagged=False, redo_chapters=[],
         force_reprocess=False, preview_mode=False,
@@ -4523,10 +4539,11 @@ def build_app() -> gr.Blocks:
             ui_queue.mount(sys.modules[__name__], C, client_token)   # local only; hidden elsewhere
             import ui_sampler  # noqa: E402  (the Sampler and Auto-tune tab)
             ui_sampler.build_tab(sys.modules[__name__], C, _UI_KEYS)
-            with gr.Tab("✂️ Chunks"):
-                ui_chunk_editor.build(ui_chunk_editor.Hooks(
-                    _OUTPUT_DIR, lambda book_dir: _active_run_for(book_dir) is not None, _remake_chunks,
-                ))
+            # Not in multi-user mode: the tab lists, edits and deletes the chunks of every
+            # book under the output folder, with no owner check.
+            if not _multi_user_enabled():
+                with gr.Tab("✂️ Chunks"):
+                    ui_chunk_editor.build(ui_chunk_editor.Hooks(_OUTPUT_DIR, _book_busy, _remake_chunks))
 
         # ══════════════════════════════════════════════════════════════════
         # EVENT WIRING

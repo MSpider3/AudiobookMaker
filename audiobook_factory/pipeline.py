@@ -760,10 +760,31 @@ def _run_pipeline(
             progress(total, total)
             return [combined_path]
 
+    # A chunk redo of a combined single-file book rebuilds every chapter from its
+    # kept chunks (the chapter files are gone). A chapter with neither (chunks
+    # deleted by "Finish book", an archive saved without chunks, a book made
+    # before chunks were kept) would be re-synthesized whole, so nothing starts.
+    if config.single_file_mode and not config.force_reprocess and not redo and redo_flagged \
+            and os.path.exists(_combined_book_path(config)):
+        unrebuildable = [
+            num for num, chapter in tasks
+            if not os.path.exists(os.path.join(config.output_dir, make_safe_filename(
+                chapter.title, num, config.output_dir, f".{config.output_format}")))
+            and _flagged_redo_problem(config, chapter, num, redo_flagged.get(num, [])) is not None
+        ]
+        if unrebuildable:
+            log(
+                "[Pipeline] ⚠ Can't remake chunks: chapter(s) "
+                + ", ".join(str(num) for num in unrebuildable)
+                + " of the combined book have neither a chapter file nor kept chunks, so the book can't be "
+                "rebuilt from them. Redo the whole chapter(s) instead."
+            )
+            progress(total, total)
+            return [_combined_book_path(config)]
+
     # ── Shared TTS Provider / GPU Pool Setup ──────────────────────────────────
     from audiobook_factory.chunk_verifier import ChunkVerifier
     from audiobook_factory.gpu_pool import GPUPoolManager
-    from audiobook_factory.tts_providers.registry import canonical_name as canonical_provider_name
 
     # Free the Voice Studio's cached preview model (if any) before the
     # real generation run claims GPU memory for its own provider pool —
@@ -780,10 +801,7 @@ def _run_pipeline(
         # Taken with the pool so another engine cannot evict it before the run starts.
         begin_job=True,
         # A second book on the same engine with another model/precision must reload.
-        load_key=(
-            canonical_provider_name(config.tts_provider_name), config.tts_model_name,
-            config.quantization, recommended_dtype, config.gpu_count,
-        ),
+        load_key=_pool_load_key(config, recommended_dtype),
     )
     log(f"[Pipeline] Devices : {', '.join(pool.devices)}")
 
@@ -1761,6 +1779,21 @@ def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str]) -> st
         ensure_ascii=False,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _pool_load_key(config: AudiobookConfig, dtype: str) -> tuple:
+    """What a loaded job pool depends on besides the engine name (``get_pool(load_key=...)``).
+
+    Engine options are in it whole: some only act when the model loads (higgs
+    ``dtype``, indextts ``use_deepspeed``, fish ``low_ram_load``...) and the
+    options carry no such marker. A book that differs only in a sampling
+    option therefore reloads too: slower, never the wrong model.
+    """
+    from audiobook_factory.tts_providers.registry import canonical_name
+
+    options = json.dumps(config.tts_options or {}, sort_keys=True, default=str)
+    return (canonical_name(config.tts_provider_name), config.tts_model_name, config.quantization,
+            dtype, config.gpu_count, options)
 
 
 def _chapter_temp_dir(config: AudiobookConfig, idx: int) -> str:

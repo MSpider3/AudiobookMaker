@@ -6,15 +6,20 @@ before a full run; and auto-tune the sampling settings on chapter 1.
 
 The logic (``plan_sample``, ``run_sample``) is plain Python so it is tested
 without Gradio; ``build_tab`` only wires it to the app's own helpers, which
-are passed in as the ``app`` module (no import cycle). Trials hold the GPU
-(``engine_trial.gpu_exclusive``) and are refused while a book generates.
+are passed in as the ``app`` module (no import cycle). Takes are spoken through
+the app's Test Voice path (``preview_trial``): the backend's model when the
+backend is up (it owns the GPU then), else the shared preview model here, under
+``engine_trial.gpu_exclusive``. Both are refused while a book generates.
 """
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import logging
 import os
 import re
 import tempfile
+import time
 from typing import Any, Callable
 
 from audiobook_factory import auto_tune
@@ -22,7 +27,7 @@ from audiobook_factory.engine_trial import TrialRefused, TrialResult, TrialVaria
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["MODE_BOOK", "MODE_ENGINES", "plan_sample", "run_sample", "build_tab"]
+__all__ = ["MODE_BOOK", "MODE_ENGINES", "plan_sample", "run_sample", "preview_trial", "backend_problem", "build_tab"]
 
 MODE_BOOK: str = "Start of the book, current settings"
 MODE_ENGINES: str = "One paragraph, several engines"
@@ -64,6 +69,80 @@ def run_sample(
         return trial(items, voice, transcript, sample, out_dir, language, device, log=logger.info)
 
 
+def _safe_name(name: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in name) or "take"
+
+
+def preview_trial(
+    synthesize: Callable[[Any, str], bytes], cfg: Any, release: Callable[[], None] | None = None,
+) -> Callable[..., list[TrialResult]]:
+    """A ``trial`` (same call as ``try_engines``) that speaks each take with *synthesize*.
+
+    *synthesize* is the app's ``_synthesize_preview(cfg, text)``: it uses the
+    backend's model when the backend is up, so the sampler never loads a second
+    model next to it. A take of the book's own engine keeps every setting of
+    *cfg* (model size, quantization...) plus the take's overrides; another
+    engine starts from its recommended settings. *release* runs after the last
+    take (frees the local preview model before Whisper loads).
+    """
+    from audiobook_factory.engine_trial import _variant_config
+
+    def trial(items: list, voice: str, transcript: str, text: str, out_dir: str,
+              language: str = "English", device: str = "cuda:0", log: Any = None) -> list[TrialResult]:
+        import soundfile as sf
+
+        os.makedirs(out_dir, exist_ok=True)
+        results: list[TrialResult] = []
+        try:
+            for item in items:
+                variant = item if isinstance(item, TrialVariant) else TrialVariant(engine=str(item))
+                result = TrialResult(engine=variant.engine, label=variant.label, settings=dict(variant.overrides))
+                results.append(result)
+                try:
+                    if variant.engine == cfg.tts_provider_name:
+                        overrides = dict(variant.overrides)
+                        options = {**(cfg.tts_options or {}), **(overrides.pop("tts_options", None) or {})}
+                        take_cfg = dataclasses.replace(cfg, **overrides, tts_options=options)
+                    else:
+                        take_cfg = _variant_config(variant, voice, transcript, language)
+                    started = time.time()
+                    wav = synthesize(take_cfg, text)
+                    result.synth_seconds = time.time() - started
+                    result.wav_path = os.path.join(out_dir, _safe_name(variant.label or variant.engine) + ".wav")
+                    with open(result.wav_path, "wb") as fh:
+                        fh.write(wav)
+                    result.audio_seconds = round(sf.info(result.wav_path).duration, 1)
+                    result.ok = True
+                except Exception as exc:  # one failing take must not stop the others
+                    result.error = str(exc) or type(exc).__name__
+                    logger.info("Sample take %s failed: %s", variant.label or variant.engine, result.error)
+        finally:
+            if release is not None:
+                release()
+        return results
+
+    return trial
+
+
+def backend_problem(app: Any) -> str:
+    """Why a trial cannot run because of the backend ("" when it can).
+
+    With the backend up its model is used for the takes; it must not be
+    generating a book (scoring loads Whisper here, next to it).
+    """
+    if not app.is_api_healthy():
+        return ""
+    try:
+        r = app._api_request("GET", "/api/v1/tasks", timeout=5)
+        busy = r.status_code != 200 or any(
+            t.get("status") in ("queued", "running") for t in (r.json().get("tasks") or [])
+        )
+    except Exception as exc:
+        logger.info("Could not list backend tasks: %s", exc)
+        busy = True
+    return "⚠️ The backend is generating a book. Try again after it finishes." if busy else ""
+
+
 def _current_variant(cfg: Any) -> TrialVariant:
     return TrialVariant(cfg.tts_provider_name, "current", {
         "temperature": cfg.temperature, "top_p": cfg.top_p, "speed": cfg.speed,
@@ -91,9 +170,18 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
         active = app._active_local_run()
         if active is not None:
             return None, f"⚠️ '{active.book_title}' is being generated. Try again after it finishes."
-        if app.is_api_healthy():
-            return None, "⚠️ The backend is running and holds the GPU. Stop it, or use Test Voice."
+        problem = backend_problem(app)
+        if problem:
+            return None, problem
         return cfg, app._voice_problem(cfg) or ""
+
+    def hooks(cfg: Any) -> dict[str, Any]:
+        """Takes go through Test Voice: the backend's model, or a local one under the GPU guard."""
+        if app.is_api_healthy():
+            return {"trial": preview_trial(app._synthesize_preview, cfg), "guard": contextlib.nullcontext}
+        import audiobook_factory.pipeline as pipeline
+        return {"trial": preview_trial(app._synthesize_preview, cfg, pipeline._cleanup_preview_provider),
+                "guard": gpu_exclusive}
 
     def players(results: list[TrialResult]) -> list[Any]:
         files = [r.wav_path if r.ok else None for r in results][:_MAX_PLAYERS]
@@ -107,7 +195,7 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
         out = tempfile.mkdtemp(prefix="abm_sample_")
         try:
             results = run_sample(mode, text, engines or [], _current_variant(cfg), cfg.voice_file,
-                                 cfg.voice_transcript, out, cfg.language)
+                                 cfg.voice_transcript, out, cfg.language, **hooks(cfg))
         except (TrialRefused, ValueError) as exc:
             return [f"⚠️ {exc}", *players([])]
         except Exception as exc:
@@ -127,7 +215,7 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
             report = auto_tune.run_auto_tune(
                 text, cfg.tts_provider_name, base, cfg.voice_file, cfg.voice_transcript, out,
                 language=cfg.language, info=app._provider_info(cfg.tts_provider_name),
-                floor=cfg.verify_min_voice_similarity,
+                floor=cfg.verify_min_voice_similarity, **hooks(cfg),
             )
         except (TrialRefused, ValueError) as exc:
             return [f"⚠️ {exc}", None, *players([])]

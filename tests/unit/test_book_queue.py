@@ -94,6 +94,19 @@ def test_new_key_with_keep_other_providers_reloads_only_that_engine():
     assert log.events == ["load:a", "load:f", "cleanup:a", "load:b"]
 
 
+def test_load_key_follows_load_time_engine_options_and_aliases():
+    """rev-c: a second book with another load-time option (e.g. higgs dtype) must not reuse the model."""
+    from audiobook_factory.pipeline import _pool_load_key
+
+    base = AudiobookConfig(tts_provider_name="mock", tts_options={"dtype": "auto", "cfg": 1.0})
+    same = AudiobookConfig(tts_provider_name="dummy", tts_options={"cfg": 1.0, "dtype": "auto"})
+    other = AudiobookConfig(tts_provider_name="mock", tts_options={"dtype": "bfloat16", "cfg": 1.0})
+    assert _pool_load_key(base, "float16") == _pool_load_key(same, "float16"), "alias and key order don't matter"
+    assert _pool_load_key(base, "float16") != _pool_load_key(other, "float16")
+    assert _pool_load_key(base, "float16") != _pool_load_key(base, "float32")
+    hash(_pool_load_key(AudiobookConfig(tts_provider_name="mock", tts_options={"v": [1, 2]}), "float16"))
+
+
 # ── queue runner ────────────────────────────────────────────────────────────
 
 def _pool_runner(log: _Log, engines: dict[str, str], seen: list[str] | None = None):
@@ -203,3 +216,50 @@ def test_tab_is_local_only(env, expected):
 @pytest.mark.parametrize("env", ["kaggle", "colab"])
 def test_mount_builds_nothing_off_a_local_machine(env):
     assert ui_queue.mount(object(), {}, None, environment=env) is False
+
+
+def test_add_button_hands_each_input_to_the_right_parameter(tmp_path):
+    """rev-c: an ``Any``-typed ``request`` parameter is not injected by Gradio, so every input shifted by one."""
+    gr = pytest.importorskip("gradio")
+    book = tmp_path / "book.txt"
+    book.write_text("Once upon a time.", encoding="utf-8")
+    seen: dict = {}
+
+    class _AppMod:
+        _UI_KEYS = ("book_title", "voice_file")
+
+        @staticmethod
+        def _ui_values(vals):
+            return dict(zip(_AppMod._UI_KEYS, vals))
+
+        @staticmethod
+        def _file_path(obj):
+            return obj or ""
+
+        @staticmethod
+        def _build_config(ui, **kwargs):
+            seen["build"] = (ui, kwargs)
+
+        @staticmethod
+        def _book_output_dir(title):
+            return str(tmp_path / title)
+
+        @staticmethod
+        def _get_session_id(request, token):
+            seen["token"] = token
+            return token
+
+    with gr.Blocks() as demo:
+        C = {key: gr.Textbox() for key in ("book_file", "scan_state", "page_ranges", "epub_ocr", "all_choices",
+                                             "book_title", "voice_file")}
+        token = gr.Textbox()
+        assert ui_queue.mount(_AppMod, C, token, environment="local") is True
+
+    fn = next(f for f in demo.fns.values() if getattr(f, "name", "") == "on_add")
+    values = {id(C["book_file"]): str(book), id(token): "tok-1", id(C["book_title"]): "My Book"}
+    inputs = [values.get(id(block)) for block in fn.inputs]
+    from gradio import helpers
+    rows, note = fn.fn(*helpers.special_args(fn.fn, inputs, object(), None)[0])
+    assert "Added **My Book**" in note, note
+    assert seen["token"] == "tok-1"
+    assert seen["build"][0]["book_title"] == "My Book"
