@@ -55,6 +55,12 @@ _PRECISIONS: tuple[str, ...] = ("float32", "float16", "bfloat16")
 _FIXED_SAMPLING_MODELS: frozenset[str] = frozenset({_MF_ID})
 _LONG_REFERENCE_SECONDS: float = 15.0   # upstream: ~10 s is enough, longer does not help
 _BACKEND_ENV: str = "DOTS_TTS_DELAYED_DIT_BACKEND"
+# T4 trial: the optimised runtime with a transcript (138 prompt patches) OOMs on every attempt at 14.6 GB
+# (fp32 weights 12.85 GiB + 1.5 GiB CUDA-graph pools + 1.76 GiB KV cache); clip-only fits.
+_OPTIMIZED_CONTINUATION_MIN_GB: float = 20.0
+# Smallest upstream bucket (64, 128, 256, 512 patches of 160 ms) that holds a ~400-character chunk (~30 s);
+# the KV cache of bucket 512 is the 1.76 GiB allocation that ran out of memory.
+_SMALL_GPU_MAX_PATCHES: int = 256
 
 
 class DotsTTSProvider(BaseTTSProvider):
@@ -130,6 +136,7 @@ class DotsTTSProvider(BaseTTSProvider):
         self._runtime: Any = None
         self._loaded_key: tuple[str, str] | None = None
         self._eager_only = False   # set when the optimised runtime failed once
+        self._clip_only: bool | None = None   # decided once, at the first load, for the whole run
         self._lock = threading.RLock()
 
     @property
@@ -147,6 +154,18 @@ class DotsTTSProvider(BaseTTSProvider):
 
     def _use_optimize(self) -> bool:
         return bool(self.option("optimize", True)) and self._is_cuda() and not self._eager_only
+
+    def _total_vram_gb(self) -> float | None:
+        try:
+            import torch
+            return torch.cuda.get_device_properties(self._cuda_index()).total_memory / 1024 ** 3
+        except Exception as exc:
+            logger.debug("Could not read the GPU memory size: %s", exc)
+            return None
+
+    def _is_small_gpu(self) -> bool:
+        total = self._total_vram_gb()
+        return total is not None and total < _OPTIMIZED_CONTINUATION_MIN_GB
 
     def _select_kv_backend(self) -> None:
         """flex attention is untested below Ampere (T4); use upstream's sdpa backend there."""
@@ -172,9 +191,18 @@ class DotsTTSProvider(BaseTTSProvider):
                 ) from exc
             self.bind_device()   # upstream uses the current CUDA device
             load: dict[str, Any] = {"precision": precision}
+            if self._clip_only is None:
+                self._clip_only = self._use_optimize() and self._is_small_gpu()
+                if self._clip_only:
+                    logger.warning(
+                        "dots.tts: the transcript (continuation) mode does not fit the optimised runtime on this "
+                        "GPU (<%g GB); using clip-only mode. Set optimize=false to keep the transcript "
+                        "(about 23x slower).", _OPTIMIZED_CONTINUATION_MIN_GB)
             if self._use_optimize():
                 self._select_kv_backend()
                 load["optimize"] = True
+                if self._clip_only:
+                    load["max_generate_length"] = _SMALL_GPU_MAX_PATCHES
             logger.info("[dots] Loading %s (%s%s) on %s...", model_id, precision,
                         ", optimised" if load.get("optimize") else "", self._device)
             try:
@@ -237,13 +265,13 @@ class DotsTTSProvider(BaseTTSProvider):
         voice_path = self.resolve_voice_path(voice_ref)
         if not voice_path:
             raise RuntimeError("dots.tts clones a voice: a reference clip is required.")
-        transcript = self.reference_transcript(voice_path)
-        mode = "continuation (clip + transcript)" if transcript else "x-vector only (no transcript)"
-        self._warn_once("mode:" + mode, "[dots] Cloning mode: %s.", mode)
         self._warn_long_reference(voice_path)
         kwargs = self._generate_kwargs(self.resolve_model_id())
         with self._lock:
             self._ensure_initialised()   # under the lock: a cleanup() cannot slip in between
+            transcript = "" if self._clip_only else self.reference_transcript(voice_path)
+            mode = "continuation (clip + transcript)" if transcript else "x-vector only (no transcript)"
+            self._warn_once("mode:" + mode, "[dots] Cloning mode: %s.", mode)
             self.bind_device()
             self.seed_everything()
             request = dict(text=text, prompt_audio_path=voice_path, prompt_text=transcript or None, **kwargs)

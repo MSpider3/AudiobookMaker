@@ -197,3 +197,49 @@ def test_long_reference_clip_is_warned_about_once(dots, caplog):
 def test_info_notes_the_slow_t4():
     info = provider_info("dots")
     assert "Slow on a T4" in info.description and "newer GPU" in info.description
+
+
+class _Props:
+    def __init__(self, gb: float) -> None:
+        self.total_memory = int(gb * 1024 ** 3)
+
+
+def _on_gpu(monkeypatch, gb: float, **options):
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index: _Props(gb))
+    config = AudiobookConfig(voice_transcript="Reference words.", tts_options=options)
+    return get_tts_provider("dots", config, device="cuda:0")
+
+
+def test_small_gpu_with_optimize_drops_the_transcript_for_the_whole_run(dots, monkeypatch, caplog):
+    provider = _on_gpu(monkeypatch, 14.6)
+    with caplog.at_level("WARNING"):
+        for _ in range(2):
+            provider.synthesize("Hello.", _voice(), return_bytes=True)
+    assert all(call["prompt_text"] is None for call in _FakeRuntime.calls)
+    assert caplog.text.count("does not fit the optimised runtime") == 1
+    assert _FakeRuntime.loads[0]["optimize"] is True and _FakeRuntime.loads[0]["max_generate_length"] == 256
+
+
+def test_small_gpu_keeps_the_transcript_without_optimize(dots, monkeypatch):
+    _on_gpu(monkeypatch, 14.6, optimize=False).synthesize("Hello.", _voice(), return_bytes=True)
+    assert _FakeRuntime.calls[0]["prompt_text"] == "Reference words."
+    assert "optimize" not in _FakeRuntime.loads[0] and "max_generate_length" not in _FakeRuntime.loads[0]
+
+
+def test_large_gpu_keeps_the_transcript_and_the_default_length(dots, monkeypatch):
+    _on_gpu(monkeypatch, 24.0).synthesize("Hello.", _voice(), return_bytes=True)
+    assert _FakeRuntime.calls[0]["prompt_text"] == "Reference words."
+    assert _FakeRuntime.loads[0]["optimize"] is True and "max_generate_length" not in _FakeRuntime.loads[0]
+
+
+def test_clip_only_mode_survives_a_fallback_to_the_plain_runtime(dots, monkeypatch):
+    original = _FakeRuntime.generate
+
+    def generate(self, **kwargs):
+        if "optimize" in _FakeRuntime.loads[-1]:
+            raise RuntimeError("compile error")
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(_FakeRuntime, "generate", generate)
+    _on_gpu(monkeypatch, 14.6).synthesize("Hello.", _voice(), return_bytes=True)
+    assert _FakeRuntime.calls[-1]["prompt_text"] is None   # no mid-book switch of voice mode
