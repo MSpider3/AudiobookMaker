@@ -30,6 +30,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
+from audiobook_factory.pronunciation_book import MismatchTally
 from audiobook_factory.speech_text import _say_number
 
 logger = logging.getLogger(__name__)
@@ -306,6 +307,8 @@ class ChunkVerifier:
         self._failed: set[str] = set()
         self._locks: dict[str, threading.Lock] = {}
         self._guard = threading.Lock()
+        # Advisory only: repeated word mix-ups become pronunciation suggestions.
+        self.mismatches = MismatchTally()
 
     @property
     def enabled(self) -> bool:
@@ -492,6 +495,9 @@ class ChunkVerifier:
             if transcript is None:
                 return verdict
             rate_of_error = error_rate(text, transcript)
+            mode = _comparison_mode(text)
+            if mode == _COMPARE_WORDS:
+                self.mismatches.record(_normalize_for_compare(text, mode), _normalize_for_compare(transcript, mode))
             if rate_of_error > self.max_error_rate:
                 return ChunkVerdict(
                     False,

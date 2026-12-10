@@ -620,6 +620,9 @@ def _run_pipeline(
         log(f"[Pipeline] ⚠ {engine.display_name} weights are licensed {engine.license} — non-commercial use only.")
     if config.pronunciation_map:
         log(f"[Pipeline] Pronunciation fixes: {len(config.pronunciation_map)}")
+        from audiobook_factory.pronunciation_book import validate_rules
+        for warning in validate_rules(config.pronunciation_map, [c.text for c in chapters]):
+            log(f"[Pipeline] ⚠ {warning}")
     if config.export_text:
         log("[Pipeline] Text export: enabled")
 
@@ -962,6 +965,8 @@ def _run_pipeline(
             _finalize_progress_file(p, chapters)
         _await_subtitle_futures(subtitle_futures, cancel)
         if verifier is not None:
+            for line in verifier.mismatches.report_lines():
+                log(f"[Pipeline] {line}")
             verifier.close()
 
 
