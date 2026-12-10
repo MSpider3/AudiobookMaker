@@ -1,0 +1,219 @@
+"""
+EPUB footnotes and endnotes: read them inline or at the end of the chapter.
+
+A note reference is a link to a note body in the same or another XHTML file.
+References are recognised by ``epub:type="noteref"``, ``role="doc-noteref"``,
+common class names, or a small superscript marker linking to an anchor; the
+body is found by the link's fragment id, so it needs no special markup.
+
+``EpubNotes`` is built once per book; each converted chapter uses one
+``NoteSession`` which
+
+1. replaces every resolvable reference (inline: by a token that ``apply``
+   later moves behind the sentence; end: removed) and removes the note body
+   from where it stood, so a note is never read twice;
+2. in ``apply`` inserts "Footnote: <text>" after the citing sentence, or
+   appends the notes under a "Notes." line.
+
+References that cannot be resolved are left to the extractor's normal
+skip behaviour.
+"""
+
+from __future__ import annotations
+
+import copy
+import posixpath
+import re
+from typing import Any, Mapping
+from urllib.parse import unquote
+
+from bs4 import BeautifulSoup, NavigableString
+
+NOTE_MODES: tuple[str, ...] = ("skip", "inline", "end")
+
+_BODY_TYPES: frozenset[str] = frozenset({"footnote", "endnote", "rearnote", "footnotes", "endnotes", "rearnotes"})
+_BODY_ROLES: frozenset[str] = frozenset({"doc-footnote", "doc-endnote", "doc-rearnote", "doc-footnotes", "doc-endnotes"})
+_REF_CLASS = re.compile(r"note-?ref|footnote-?(?:ref|link|call|anchor)|endnote-?(?:ref|link)|\bfn-?ref|\bfootnote\b|\bendnote\b", re.I)
+_MARKER = re.compile(r"^[\[(]?(?:\d{1,3}|[*†‡§]+|[a-z])[\])]?$")
+_LEADING_MARKER = re.compile(r"^[\[(]?(?:\d{1,3}|[*†‡§]+)[\])]?[.:]?\s+")
+_BACKLINK_TEXT = frozenset({"↩", "↩︎", "↑", "^", "back", "return", "⬆", "‸"})
+_BLOCKS: tuple[str, ...] = ("p", "li", "aside", "div", "dd", "section", "td", "blockquote")
+_SENTENCE_END = re.compile(r"[.!?…][\"'”’)\]]*(?=\s|$)")
+_ENDED = re.compile(r"[.!?…][\"'”’)\]]*\s*$")
+_TOKEN_FMT: str = "ABMNOTE{:04d}X"
+_TOKEN = re.compile(r"ABMNOTE\d{4}X")
+_MAX_NOTE_CHARS: int = 1500
+_NOTES_HEADING: str = "Notes."
+_FOOTNOTE_PREFIX: str = "Footnote:"
+_EXTERNAL = ("http:", "https:", "mailto:", "ftp:", "data:", "javascript:")
+
+
+def _parse(markup: str) -> BeautifulSoup:
+    try:
+        return BeautifulSoup(markup, "lxml")
+    except Exception:  # lxml missing or unusable
+        return BeautifulSoup(markup, "html.parser")
+
+
+def _types(tag: Any) -> set[str]:
+    return set(str(tag.get("epub:type") or "").lower().split())
+
+
+def is_note_body(tag: Any) -> bool:
+    """True for an element marked as a footnote/endnote by epub:type or ARIA role."""
+    return bool(_types(tag) & _BODY_TYPES) or str(tag.get("role") or "").lower() in _BODY_ROLES
+
+
+def is_note_ref(link: Any) -> bool:
+    """True for a link that looks like a footnote/endnote reference."""
+    href = str(link.get("href") or "")
+    if "#" not in href or href.lower().startswith(_EXTERNAL):
+        return False
+    if "noteref" in _types(link) or str(link.get("role") or "").lower() == "doc-noteref":
+        return True
+    if _REF_CLASS.search(" ".join(link.get("class", []))):
+        return True
+    label = link.get_text(strip=True)
+    in_sup = link.parent is not None and link.parent.name == "sup"
+    return bool(_MARKER.match(label)) and (in_sup or link.find("sup") is not None)
+
+
+def note_block(target: Any) -> Any:
+    """The element holding a whole note: an anchor inside a paragraph stands for the paragraph."""
+    node = target
+    while node.name in ("a", "span", "sup", "b", "i", "em", "strong") and node.parent is not None:
+        node = node.parent
+    if node.name not in _BLOCKS and node.name not in ("ol", "ul", "body", "html", "[document]"):
+        for parent in node.parents:
+            if parent.name in _BLOCKS:
+                return parent
+    return node
+
+
+def note_text(block: Any) -> str:
+    """Spoken text of a note body: backlinks and the leading marker removed."""
+    block = copy.copy(block)
+    for back in block.find_all(["a", "span"]):
+        label = back.get_text(strip=True).lower()
+        if "backlink" in _types(back) or str(back.get("role") or "").lower() == "doc-backlink" or label in _BACKLINK_TEXT:
+            back.decompose()
+    text = " ".join(block.get_text(" ").split())
+    text = _LEADING_MARKER.sub("", text).strip()
+    # A whole list of notes (or a chapter paragraph reached by a back link) is not a note.
+    return text if len(text) <= _MAX_NOTE_CHARS else ""
+
+
+def _sentence(text: str) -> str:
+    return text if _ENDED.search(text) else text.rstrip() + "."
+
+
+class EpubNotes:
+    """Note lookup for one book.
+
+    Parameters
+    ----------
+    mode : str
+        ``"inline"`` or ``"end"`` (``"skip"`` is handled by not creating one).
+    docs : mapping of str to str
+        Normalised file name inside the book -> HTML (body markup).
+    """
+
+    def __init__(self, mode: str, docs: Mapping[str, str]) -> None:
+        if mode not in NOTE_MODES:
+            raise ValueError(f"Invalid footnotes mode '{mode}'. Supported options: {list(NOTE_MODES)}")
+        self.mode = mode
+        self._docs = docs
+        self._soups: dict[str, BeautifulSoup] = {}
+
+    def lookup(self, href: str, current: str) -> tuple[str | None, str, str]:
+        """Resolves a link to ``(note text or None, file name, fragment id)``."""
+        path, _, frag = href.partition("#")
+        path = unquote(path).replace("\\", "/")
+        frag = unquote(frag)
+        if not path:
+            name = current
+        else:
+            name = posixpath.normpath(posixpath.join(posixpath.dirname(current), path)).lstrip("/")
+        if not frag or name not in self._docs:
+            return None, name, frag
+        soup = self._soups.get(name)
+        if soup is None:
+            soup = self._soups[name] = _parse(self._docs[name])
+        target = soup.find(id=frag) or soup.find("a", attrs={"name": frag})
+        if target is None:
+            return None, name, frag
+        text = note_text(note_block(target))
+        return (text or None), name, frag
+
+    def session(self) -> NoteSession:
+        """A fresh collector for one chapter."""
+        return NoteSession(self)
+
+
+class NoteSession:
+    """Collects the notes of one chapter and places them in its text."""
+
+    def __init__(self, notes: EpubNotes) -> None:
+        self._notes = notes
+        self.found: list[tuple[str, str]] = []   # (token or "", note text), in reading order
+
+    def collect(self, soup: BeautifulSoup, name: str) -> None:
+        """Swaps resolvable note references of *soup* for tokens (inline) or nothing (end).
+
+        Note bodies that stand in this document are removed from it.
+        """
+        typed_bodies = {id(tag) for tag in soup.find_all(True) if is_note_body(tag)}
+        bodies: list[Any] = []
+        order = {id(tag): i for i, tag in enumerate(soup.find_all(True))}
+        for link in soup.find_all("a", href=True):
+            if not is_note_ref(link) or any(id(parent) in typed_bodies for parent in link.parents):
+                continue
+            text, target_name, frag = self._notes.lookup(link["href"], name)
+            if not text:
+                continue
+            if target_name == name:
+                target = soup.find(id=frag) or soup.find("a", attrs={"name": frag})
+                if target is not None:         # (a split chapter may not hold it: the text still reads)
+                    if order.get(id(target), 0) < order.get(id(link), 0):
+                        continue               # a back link from a note body, not a reference
+                    bodies.append(note_block(target))
+            parent = link.parent
+            holder = parent if parent is not None and parent.name == "sup" \
+                and parent.get_text(strip=True) == link.get_text(strip=True) else link
+            if self._notes.mode == "inline":
+                token = _TOKEN_FMT.format(len(self.found))
+                self.found.append((token, text))
+                holder.replace_with(NavigableString(token))
+            else:
+                self.found.append(("", text))
+                holder.decompose()
+        for body in bodies:
+            if not getattr(body, "decomposed", False) and body.name not in ("body", "html", "[document]"):
+                body.decompose()
+
+    def apply(self, text: str) -> str:
+        """Places the collected notes in the converted chapter text."""
+        if self._notes.mode == "inline":
+            for token, note in reversed(self.found):   # reversed keeps the notes of one sentence in order
+                text = _place_inline(text, token, note)
+        text = _TOKEN.sub("", text)
+        if self._notes.mode == "end" and self.found:
+            body = "\n\n".join(_sentence(note) for _, note in self.found)
+            text = f"{text.rstrip()}\n\n{_NOTES_HEADING}\n\n{body}"
+        return text
+
+
+def _place_inline(text: str, token: str, note: str) -> str:
+    """Moves *note* behind the sentence that holds *token*."""
+    index = text.find(token)
+    if index < 0:
+        return text
+    before, after = text[:index], text[index + len(token):]
+    inserted = f" {_FOOTNOTE_PREFIX} {_sentence(note)}"
+    if _ENDED.search(before):                      # "...end.<token> Next": the sentence is already over
+        return before.rstrip() + inserted + (after if not after or after[:1].isspace() else " " + after)
+    match = _SENTENCE_END.search(after)
+    if match is None:
+        return before + after.rstrip() + inserted
+    cut = match.end()
+    return before + after[:cut] + inserted + after[cut:]

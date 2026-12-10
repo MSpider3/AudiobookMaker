@@ -36,6 +36,7 @@ _VALID_OUTPUT_FORMATS: tuple[str, ...] = (
     "mp3", "wav", "flac", "m4b", "m4a", "aac", "ogg", "webm", "mp4", "mov"
 )
 _VALID_VERIFY_MODES: tuple[str, ...] = ("off", "duration", "asr")
+_VALID_FOOTNOTE_MODES: tuple[str, ...] = ("skip", "inline", "end")
 # chunks: one chapter at a time, every GPU shares its chunks.
 # chapters: one chapter per GPU.
 # auto: each chapter gets as many GPUs as it has batches to fill (default).
@@ -215,6 +216,10 @@ class AudiobookConfig:
     verify_asr_model:         str   = "openai/whisper-large-v3-turbo"  # Whisper model for verify_chunks="asr"
     verify_max_wer:           float = 0.3      # Transcript error rate above which a chunk is rejected
 
+    # ── Book text cleanup ─────────────────────────────────────────────────────
+    footnotes:                str  = "skip"    # "skip" | "inline" (read after its sentence) | "end" (read under "Notes." at chapter end)
+    pdf_cleanup:              bool = True      # PDF: drop page numbers/running headers, join hyphenated words and broken paragraphs
+
     # ── Pronunciation fixes ───────────────────────────────────────────────────
     # { regex_pattern: replacement }  applied before TTS
     pronunciation_map:   dict  = field(default_factory=dict)
@@ -330,6 +335,10 @@ def validate(config: AudiobookConfig) -> None:
         raise ValueError(
             f"Invalid verify_chunks '{config.verify_chunks}'. "
             f"Supported options: {list(_VALID_VERIFY_MODES)}"
+        )
+    if getattr(config, "footnotes", "skip") not in _VALID_FOOTNOTE_MODES:
+        raise ValueError(
+            f"Invalid footnotes '{config.footnotes}'. Supported options: {list(_VALID_FOOTNOTE_MODES)}"
         )
     if config.parallel_mode not in _VALID_PARALLEL_MODES:
         raise ValueError(
