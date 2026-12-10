@@ -69,6 +69,7 @@ from audiobook_factory.config import (  # noqa: F401
     validate as _validate_config,
 )
 from audiobook_factory.chunk_planner import _chunk  # noqa: F401
+from audiobook_factory.notify import notify
 from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hms as _format_hms  # noqa: F401
 from audiobook_factory.text_extractor import ExtractedChapter
 from audiobook_factory.text_processing import smart_sentence_splitter
@@ -528,6 +529,28 @@ def _resolve_voice_transcript(config: AudiobookConfig, log: Callable[[str], None
 
 
 def run_pipeline(
+    config:      AudiobookConfig,
+    chapters:    list[ExtractedChapter],
+    log_queue:   "queue.Queue[str]",
+    prog_queue:  "queue.Queue[tuple[int,int]]",
+    cancel:      CancelToken | None = None,
+) -> list[str]:
+    """Run the pipeline and send the optional "done" / "failed" notification (see notify.py)."""
+    started = time.monotonic()
+    try:
+        files = _run_pipeline(config, chapters, log_queue, prog_queue, cancel)
+    except Exception as exc:  # cancellation is a BaseException and is not reported
+        notify("failed", f"Audiobook failed: {config.book_title}", f"{type(exc).__name__}: {str(exc)[:300]}")
+        raise
+    if not config.preview_mode:
+        notify(
+            "done", f"Audiobook done: {config.book_title}",
+            f"{len(files)} file(s) in {_format_hms(time.monotonic() - started)}",
+        )
+    return files
+
+
+def _run_pipeline(
     config:      AudiobookConfig,
     chapters:    list[ExtractedChapter],
     log_queue:   "queue.Queue[str]",
