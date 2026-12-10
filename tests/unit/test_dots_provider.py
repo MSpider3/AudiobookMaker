@@ -81,7 +81,8 @@ def test_info_declares_apache_clone_with_optional_transcript():
 def test_clone_with_transcript_passes_the_prompt_and_defaults_to_float32(dots):
     audio, seconds = _provider(voice_transcript="Reference words.").synthesize("Hello.", _voice(), return_bytes=True)
     assert seconds == pytest.approx(1.0) and isinstance(audio, bytes)
-    assert _FakeRuntime.loads == [{"model": "dots-studio/dots.tts-soar", "precision": "float32"}]
+    assert _FakeRuntime.loads == [{"model": "dots-studio/dots.tts-soar", "precision": "float32",
+                                   "revision": "2f9b3e18d70d670d4c701da2dc55ded5755815ce"}]
     call = _FakeRuntime.calls[0]
     assert call["text"] == "Hello." and call["prompt_text"] == "Reference words."
     assert call["num_steps"] == 10 and call["guidance_scale"] == pytest.approx(1.2)
