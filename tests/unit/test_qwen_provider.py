@@ -1024,6 +1024,7 @@ class TestReferenceTranscript:
     def _install_asr(self, monkeypatch, text="  The shared transcript. ", fail=False):
         created: list[dict[str, Any]] = []
         heard: list[Any] = []
+        calls = self.calls = []
 
         def fake_pipeline(task, **kwargs):
             assert task == "automatic-speech-recognition"
@@ -1033,6 +1034,7 @@ class TestReferenceTranscript:
 
             def run(audio, **call_kwargs):
                 heard.append(audio)
+                calls.append(call_kwargs)
                 return {"text": text}
             return run
 
@@ -1049,6 +1051,8 @@ class TestReferenceTranscript:
         assert len(created) == 1 and len(heard) == 1, "Whisper runs once for both GPUs"
         assert created[0]["model"] == qp._DEFAULT_ASR_MODEL
         assert heard[0]["sampling_rate"] == 16000 and heard[0]["raw"].dtype == np.float32
+        # Whisper's own long-form pass: 30 s windows can write the overlap twice.
+        assert self.calls == [{"return_timestamps": True}]
         assert a._asr_pipe is None and b._asr_pipe is None, "the ASR model is released"
         assert a._model.prompt_calls[0]["ref_text"] == "The shared transcript."
         assert b._model.prompt_calls[0]["ref_text"] == "The shared transcript."

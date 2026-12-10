@@ -217,6 +217,21 @@ class TestChunkVerifier:
         assert error_rate("这是一个句子", "这是一个句子") == 0.0
         assert error_rate("这是一个句子", "这是一个") == pytest.approx(2 / 6)
 
+    def test_transformers_whisper_transcribes_long_chunks_in_one_long_form_pass(self, monkeypatch):
+        # Its 30 s windowed mode can write the overlap of two windows twice: a
+        # chunk over 30 s would then be rejected for words that were said once.
+        text = "This sentence has about sixty characters of ordinary narration."
+        calls: list[dict] = []
+
+        def fake_whisper(audio, **kwargs):
+            calls.append(kwargs)
+            return {"text": text}
+
+        verifier = ChunkVerifier("asr", max_error_rate=0.3)
+        monkeypatch.setattr(verifier, "_load_asr", lambda device: (fake_whisper, "transformers"))
+        assert verifier.check(text, self._wav(4.5), 4.5, device="cpu").ok
+        assert "chunk_length_s" not in calls[0] and calls[0]["return_timestamps"] is True
+
     def test_error_rate_reads_digits_and_number_words_alike(self):
         # Whisper writes "Chapter 2." for a spoken "Chapter Two": that is not a mistake.
         assert error_rate("Chapter Two", "Chapter 2.") == 0.0

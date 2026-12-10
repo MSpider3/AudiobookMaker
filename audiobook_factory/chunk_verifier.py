@@ -463,9 +463,12 @@ class ChunkVerifier:
                 )
                 return " ".join(segment.text for segment in segments).strip()
             generate_kwargs = {"language": language} if language else {}
+            # Whisper's own long-form pass, not 30 s windows: the windowed mode
+            # can write the overlap of two windows twice, which reads as a
+            # repeated sentence and rejects a good chunk (seen on Kaggle).
             result = model(
                 {"array": samples, "sampling_rate": _ASR_SAMPLE_RATE},
-                chunk_length_s=30,
+                return_timestamps=True,
                 generate_kwargs=generate_kwargs,
             )
             return (result.get("text") or "").strip() if isinstance(result, dict) else ""

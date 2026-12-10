@@ -1386,11 +1386,13 @@ class QwenTTSProvider(BaseTTSProvider):
                     self._asr_pipe = factory(
                         "automatic-speech-recognition", model=asr_model, device=index, torch_dtype=dtype,
                     )
-            # No extra kwargs: the ASR pipeline forwards unknown ones to
+            # No generate() kwargs: the ASR pipeline forwards unknown ones to
             # Whisper's generate(), which rejects them and aborts the call.
             # The language is left to Whisper too: the reference may be in a
-            # different language than the book.
-            result = self._asr_pipe(self._asr_input(ref_path), chunk_length_s=30)
+            # different language than the book. return_timestamps is the
+            # pipeline's own: Whisper's long-form pass, as 30 s windows can
+            # write the overlap twice into the transcript of a long clip.
+            result = self._asr_pipe(self._asr_input(ref_path), return_timestamps=True)
             text = (result.get("text") or "").strip() if isinstance(result, dict) else ""
             if text:
                 logger.info(
