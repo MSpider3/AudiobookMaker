@@ -38,7 +38,7 @@ def credits_text(title: str, author: str, narrator: str) -> tuple[str, str]:
     if author:
         closing += f", written by {author}"
     if narrator:
-        closing += f"{',' if author else ''} narrated by {narrator}"
+        closing += f", narrated by {narrator}"
     return " ".join(opening), f"{closing}. The end."
 
 
