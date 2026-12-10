@@ -65,3 +65,21 @@ def test_a_note_cited_twice_is_parsed_once():
     assert notes.lookup("#n", "ch.xhtml")[0] == "Shared note."
     texts = dict(notes._texts)
     assert notes.lookup("#n", "ch.xhtml")[0] == "Shared note." and notes._texts == texts
+
+
+def test_references_past_the_cap_are_left_alone_with_one_warning(monkeypatch, caplog):
+    monkeypatch.setattr(epub_notes, "_MAX_REFS_PER_CHAPTER", 5)
+    with caplog.at_level("WARNING"):
+        text = _convert("inline", 20)
+    assert text.count("Footnote:") == 5
+    assert len([r for r in caplog.records if "note limit" in r.message]) == 1
+
+
+def test_note_text_total_is_capped(monkeypatch):
+    monkeypatch.setattr(epub_notes, "_MAX_NOTE_CHARS_PER_CHAPTER", 30)
+    assert _convert("end", 20).count("Note text") < 20
+
+
+def test_five_digit_tokens_are_stripped():
+    token = epub_notes._TOKEN_FMT.format(12345)
+    assert epub_notes._TOKEN.sub("", f"a {token} b") == "a  b"

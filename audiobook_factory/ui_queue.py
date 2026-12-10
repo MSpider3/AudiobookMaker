@@ -26,6 +26,7 @@ import time
 from typing import Any, Callable
 
 from audiobook_factory.session_guard import detect_environment
+from audiobook_factory.utils import md_escape
 
 logger = logging.getLogger(__name__)
 
@@ -336,7 +337,7 @@ def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str |
         try:
             app_mod._build_config(ui, book_path=book_path, output_dir=app_mod._book_output_dir(title))
         except ValueError as exc:
-            return _rows(queue), f"⚠️ {exc}"
+            return _rows(queue), f"⚠️ {md_escape(exc)}"
         folder = tempfile.mkdtemp(dir=stash)
         # Gradio may delete its temp uploads before the book runs: keep our own copies.
         values = dict(ui)
@@ -350,7 +351,7 @@ def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str |
             "choices": choices, "cfg_vals": tuple(values[key] for key in app_mod._UI_KEYS),
         }
         queue.add(title, payload)
-        return _rows(queue), f"Added **{title}** ({len(queue.status())} in the queue)."
+        return _rows(queue), f"Added **{md_escape(title)}** ({len(queue.status())} in the queue)."
 
     def on_run() -> tuple[Any, str]:
         started = queue.start()

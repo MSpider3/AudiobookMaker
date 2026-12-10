@@ -51,6 +51,14 @@ def format_hms(seconds: float | None) -> str:
     return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
 
 
+_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+!|<>~&-])")
+
+
+def md_escape(value: object) -> str:
+    """*value* as plain text in Gradio Markdown: no links, images (``![x](url)`` fetches the URL) or HTML."""
+    return _MD_SPECIAL.sub(r"\\\1", " ".join(str(value).split()))
+
+
 def is_inside(path: str, base: str) -> bool:
     """True when the resolved *path* is *base* or lies beneath it."""
     path = os.path.realpath(path)

@@ -126,7 +126,7 @@ class TestExport:
     def test_layout_metadata_json_and_originals_kept(self, tmp_path):
         files = self._files(tmp_path)
         cover = tmp_path / "c.jpg"
-        cover.write_bytes(b"jpg")
+        cover.write_bytes(b"\xff\xd8\xff\xe0jpg")
         lib = tmp_path / "lib"
         cfg = _cfg(tmp_path, abs_library_dir=str(lib), cover_image=str(cover))
         book_dir = bm.export_to_audiobookshelf(cfg, files)
@@ -290,3 +290,15 @@ def test_rust_path_mp3_tags_include_the_book_tags(tmp_path):
     assert tags["TCOM"].text == ["Nora Reader"] and str(tags["TDRC"].text[0]) == "2011"
     assert tags["TXXX:series"].text == ["Saga"] and tags["TXXX:series-part"].text == ["1.5"]
     assert tags["TXXX:description"].text == ["A tale."]
+
+
+def test_a_non_image_cover_is_not_copied_into_the_library(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    audio = out / "book.mp3"
+    audio.write_bytes(b"audio")
+    secret = tmp_path / "secret.txt"
+    secret.write_text("not an image")
+    lib = tmp_path / "lib"
+    book_dir = bm.export_to_audiobookshelf(_cfg(tmp_path, abs_library_dir=str(lib), cover_image=str(secret)), [str(audio)])
+    assert not [n for n in os.listdir(book_dir) if n.startswith("cover")]

@@ -23,6 +23,7 @@ import time
 from typing import Any, Callable
 
 from audiobook_factory import auto_tune
+from audiobook_factory.utils import md_escape
 from audiobook_factory.engine_trial import TrialRefused, TrialResult, TrialVariant, gpu_exclusive, try_engines
 
 logger = logging.getLogger(__name__)
@@ -199,10 +200,10 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
         try:
             cfg = app._build_config(app._ui_values(vals))
         except ValueError as exc:
-            return None, f"⚠️ {exc}"
+            return None, f"⚠️ {md_escape(exc)}"
         active = app._active_local_run()
         if active is not None:
-            return None, f"⚠️ '{active.book_title}' is being generated. Try again after it finishes."
+            return None, f"⚠️ '{md_escape(active.book_title)}' is being generated. Try again after it finishes."
         problem = backend_problem(app)
         if problem:
             return None, problem
@@ -231,10 +232,10 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
             results = run_sample(mode, text, engines or [], _current_variant(cfg), cfg.voice_file,
                                  cfg.voice_transcript, out, cfg.language, **hooks(cfg))
         except (TrialRefused, ValueError) as exc:
-            return [f"⚠️ {exc}", *players([])]
+            return [f"⚠️ {md_escape(exc)}", *players([])]
         except Exception as exc:
             logger.exception("Sampler failed")
-            return [f"❌ Sampler failed: {exc}", *players([])]
+            return [f"❌ Sampler failed: {md_escape(exc)}", *players([])]
         from audiobook_factory.engine_trial import table
         return [table(results), *players(results)]
 
@@ -256,10 +257,10 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
                 floor=cfg.verify_min_voice_similarity, check=lambda: backend_problem(app), **hooks(cfg),
             )
         except (TrialRefused, ValueError) as exc:
-            return [f"⚠️ {exc}", None, *players([])]
+            return [f"⚠️ {md_escape(exc)}", None, *players([])]
         except Exception as exc:
             logger.exception("Auto-tune failed")
-            return [f"❌ Auto-tune failed: {exc}", None, *players([])]
+            return [f"❌ Auto-tune failed: {md_escape(exc)}", None, *players([])]
         shown = [TrialResult(engine=t.label, ok=t.ok, wav_path=t.wav_path) for t in report.takes]
         message = report.table + (f"\n\n⚠️ {report.warning}" if report.warning else "")
         best = {"overrides": report.best.overrides, "engine": cfg.tts_provider_name} if report.best else None

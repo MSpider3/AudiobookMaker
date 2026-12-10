@@ -79,7 +79,7 @@ from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hm
 from audiobook_factory.text_extractor import ExtractedChapter
 from audiobook_factory.text_processing import smart_sentence_splitter
 from audiobook_factory.filename_sanitizer import make_safe_filename
-from audiobook_factory.book_metadata import export_to_audiobookshelf, extra_tags, tag_mp4_series
+from audiobook_factory.book_metadata import export_to_audiobookshelf, looks_like_image as _looks_like_image, extra_tags, tag_mp4_series
 from audiobook_factory.progress_io import (
     read_progress_file,
     write_progress_file,
@@ -1807,19 +1807,6 @@ def _stash_voice_clip(config: AudiobookConfig, log: Callable[[str], None]) -> Au
         log(f"[Pipeline] ⚠ Could not keep a copy of the voice clip in the book folder ({exc}); Remake may need the original.")
         return config
     return dataclasses.replace(config, voice_file=target)
-
-
-_IMAGE_MAGIC: tuple[bytes, ...] = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a")
-
-
-def _looks_like_image(path: str) -> bool:
-    """True for JPEG, PNG, GIF and WebP files, judged by their first bytes."""
-    try:
-        with open(path, "rb") as fh:
-            head = fh.read(12)
-    except OSError:
-        return False
-    return head.startswith(_IMAGE_MAGIC) or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
 
 
 def _stash_cover_image(config: AudiobookConfig, log: Callable[[str], None]) -> AudiobookConfig:

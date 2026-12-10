@@ -22,6 +22,7 @@ import smtplib
 import ssl
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from email.message import EmailMessage
@@ -54,11 +55,17 @@ def _cap(text: str, limit: int) -> str:
 
 
 def _redact(text: str) -> str:
-    """Remove every configured secret value from ``text`` before it is logged."""
-    for name in _SECRET_ENV:
+    """Remove every configured secret value from ``text`` before it is logged.
+
+    The ntfy URL (its topic acts as a password) is cut down to its host; the Telegram chat id is hidden.
+    """
+    for name in _SECRET_ENV + ("ABM_TELEGRAM_CHAT_ID",):
         secret = _env(name)
         if secret:
             text = text.replace(secret, "***")
+    ntfy = _env("ABM_NTFY_URL")
+    if ntfy:
+        text = text.replace(ntfy, "ntfy://" + (urllib.parse.urlsplit(ntfy).hostname or "***"))
     return text
 
 
@@ -83,9 +90,19 @@ def _strip_paths(text: str) -> str:
     return _BARE_PATH.sub(lambda m: m.group(1), text)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would forward the Authorization header to wherever it points."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+        raise urllib.error.HTTPError(req.full_url, code, "redirects are not followed for notifications", headers, fp)
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _post(url: str, data: bytes, headers: dict[str, str]) -> None:
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=_TIMEOUT_S):
+    with _OPENER.open(req, timeout=_TIMEOUT_S):
         pass
 
 

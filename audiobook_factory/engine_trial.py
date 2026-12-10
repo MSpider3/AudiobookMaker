@@ -16,6 +16,8 @@ Install engines first with ``python -m audiobook_factory.engine_envs install``.
 """
 from __future__ import annotations
 
+from audiobook_factory.utils import md_escape
+
 import argparse
 import contextlib
 import json
@@ -283,7 +285,7 @@ def table(results: list[TrialResult]) -> str:
     """The results as a Markdown table."""
     rows = ["| Engine | Result | Speed | Load | GPU memory | Word errors |", "|---|---|---|---|---|---|"]
     for r in results:
-        state = "✅" if r.ok else f"❌ {r.error[:80]}"
+        state = "✅" if r.ok else f"❌ {md_escape(r.error[:80])}"
         errors = f"{r.word_error:.0%}" if r.word_error is not None else ""
         rows.append(f"| {r.label or r.engine} | {state} | {r.speed_x}x | {r.load_seconds:.0f} s | {r.peak_vram_gb} GB | {errors} |")
     return "\n".join(rows)
