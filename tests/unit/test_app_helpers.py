@@ -286,6 +286,14 @@ class TestBookScan:
     def _scan(self, path, saved=None):
         return dict(zip(app._BOOK_SLOTS, app.on_book_upload(path, saved)))
 
+    def test_tags_of_the_previous_book_are_cleared_but_not_after_a_restore(self, monkeypatch):
+        monkeypatch.setattr(app, "read_epub_metadata", lambda _path: {"year": "1999"})
+        book = self._scan(_EPUB)
+        assert (book["series"], book["series_index"], book["description"]) == ("", "", "")
+        assert book["year"] == "1999" and book["narrator"] == gr.update()
+        restored = self._scan(_EPUB, ["1. Chapter"])
+        assert restored["series"] == gr.update() and restored["year"] == "1999"
+
     def test_front_and_back_matter_is_listed_unticked_with_a_suffix(self):
         book = self._scan(_EPUB)
         choices = book["selected_chapters"]["choices"]

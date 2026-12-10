@@ -362,6 +362,18 @@ class TestRequestValidation:
         with pytest.raises(worker_mod.ConfigError):
             worker_mod.prepare_config(["not", "a", "dict"])
 
+    def test_prepare_config_contains_the_audiobookshelf_library(self, tmp_path, monkeypatch):
+        base = tmp_path / "base"
+        base.mkdir()
+        monkeypatch.setenv("ABM_OUTPUT_BASE", str(base))
+        cfg = worker_mod.prepare_config({"tts_provider_name": "mock", "abs_library_dir": "abs"})
+        assert cfg.abs_library_dir == str(base / "abs")
+        assert worker_mod.prepare_config({"tts_provider_name": "mock"}).abs_library_dir == ""
+        for outside in (str(tmp_path / "elsewhere"), "../escape"):
+            with pytest.raises(worker_mod.ConfigError) as excinfo:
+                worker_mod.prepare_config({"tts_provider_name": "mock", "abs_library_dir": outside})
+            assert excinfo.value.field == "abs_library_dir"
+
     def test_prepare_config_applies_preset_but_request_keys_win(self, tmp_path, monkeypatch):
         monkeypatch.setenv("ABM_OUTPUT_BASE", str(tmp_path))
         cfg = worker_mod.prepare_config({"tts_provider_name": "mock", "preset": "best", "verify_chunks": "off"})
@@ -692,3 +704,15 @@ class TestPreprocessEndpoint:
                 files={"audio_file": ("voice.wav", b"this is not audio", "audio/wav")},
             )
         assert response.status_code == 400
+
+
+def test_prepare_config_refuses_a_cover_that_is_not_an_image(tmp_path, monkeypatch):
+    monkeypatch.setenv("ABM_OUTPUT_BASE", str(tmp_path / "base"))
+    text = tmp_path / "notes.txt"
+    text.write_text("x" * 300)
+    with pytest.raises(worker_mod.ConfigError) as excinfo:
+        worker_mod.prepare_config({"tts_provider_name": "mock", "output_dir": "B", "cover_image": str(text)})
+    assert excinfo.value.field == "cover_image"
+    png = tmp_path / "c.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 20)
+    assert worker_mod.prepare_config({"tts_provider_name": "mock", "output_dir": "B", "cover_image": str(png)})

@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from audiobook_factory.config import QUALITY_PRESETS, apply_preset, validate
 from audiobook_factory.pipeline import AudiobookConfig, CancelToken, run_pipeline
+from audiobook_factory.book_metadata import looks_like_image
 from audiobook_factory.utils import is_inside as _is_inside
 from audiobook_factory.text_extractor import ExtractedChapter
 
@@ -192,9 +193,22 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
                 "output_dir",
             )
         cfg.output_dir = resolved
+        # The Audiobookshelf export writes (and replaces) files there too.
+        library = os.path.expanduser(str(cfg.abs_library_dir or "").strip())
+        if library:
+            library = os.path.realpath(library if os.path.isabs(library) else os.path.join(base, library))
+            if not _is_inside(library, base):
+                raise ConfigError(
+                    "output_dir_outside_base",
+                    "abs_library_dir must resolve inside the server output base directory",
+                    "abs_library_dir",
+                )
+            cfg.abs_library_dir = library
 
     for name in _PATH_FIELDS:
         _require_regular_file(getattr(cfg, name, None), name)
+    if cfg.cover_image and not looks_like_image(cfg.cover_image):
+        raise ConfigError("invalid_cover", "cover_image is not a JPEG, PNG, GIF or WebP image.", "cover_image")
 
     if cfg.tts_options:
         try:
@@ -448,8 +462,48 @@ def _queue_task_done() -> None:
         pass
 
 
+# Tasks that passed the wait and have not finished: task id -> its config. A pool
+# still loading is invisible to ``all_pools()``, so these cover the load window.
+_started: dict[str, AudiobookConfig] = {}
+
+
+def _blocking_started(cfg: AudiobookConfig, task_id: str) -> list[str]:
+    """Engines of started tasks whose model this task cannot share (other engine or load key)."""
+    from audiobook_factory.pipeline import _load_key_matches
+
+    return [
+        other.tts_provider_name for tid, other in list(_started.items())
+        if tid != task_id and not other.preview_mode
+        and (other.tts_provider_name != cfg.tts_provider_name or not _load_key_matches(_pool_load_key_of(other), cfg))
+    ]
+
+
+def _pool_load_key_of(cfg: AudiobookConfig) -> tuple:
+    from audiobook_factory.pipeline import _pool_load_key
+
+    return _pool_load_key(cfg, "")
+
+
+def _blocking_providers(manager: GPUPoolManager, cfg: AudiobookConfig) -> list[str]:
+    """Busy providers this task must wait for.
+
+    A busy pool of the same engine blocks too when it was loaded with another
+    model or option set: ``get_pool`` would have to reload it and refuses
+    while it is in use (the dtype is not compared, see ``_load_key_matches``).
+    """
+    from audiobook_factory.pipeline import _load_key_matches
+
+    busy = manager.busy_providers()
+    blocking = [name for name in busy if name != cfg.tts_provider_name]
+    if cfg.tts_provider_name in busy:
+        held = getattr(manager.all_pools().get(cfg.tts_provider_name), "load_key", None)
+        if not _load_key_matches(held, cfg):
+            blocking.append(cfg.tts_provider_name)
+    return blocking
+
+
 async def _wait_for_other_providers_idle(
-    cfg: AudiobookConfig, task: Task, timeout: float = 600.0
+    cfg: AudiobookConfig, task: Task, timeout: float | None = None
 ) -> None:
     """Waits for any other-provider GPU pool to finish before this task starts.
 
@@ -460,6 +514,11 @@ async def _wait_for_other_providers_idle(
     different engines can otherwise be scheduled at the same time and race on
     the same pool slot. Serialize provider switches here instead of letting
     that race surface as a confusing mid-run error.
+
+    It waits as long as the blocking task runs (a book takes hours) and returns
+    early only when this task is cancelled; *timeout* (seconds) is for tests.
+    When nothing blocks, the task is recorded in ``_started`` in the same step
+    (no await in between), so a task sent together with it sees it.
     """
     if cfg.preview_mode:
         return
@@ -470,9 +529,10 @@ async def _wait_for_other_providers_idle(
         if task.cancel_token.is_cancelled or task.status == "cancelled":
             return
         # Off the event loop; busy_providers() also counts a pool still loading.
-        busy = await asyncio.to_thread(manager.busy_providers)
-        blocking = [name for name in busy if name != cfg.tts_provider_name]
+        blocking = await asyncio.to_thread(_blocking_providers, manager, cfg)
+        blocking += _blocking_started(cfg, task.task_id)
         if not blocking:
+            _started[task.task_id] = cfg
             return
         if not announced:
             await task.add_log(
@@ -480,7 +540,7 @@ async def _wait_for_other_providers_idle(
                 f"loading '{cfg.tts_provider_name}' (TTS engines can't share GPU memory)."
             )
             announced = True
-        if time.monotonic() - start > timeout:
+        if timeout is not None and time.monotonic() - start > timeout:
             await task.add_log(
                 "⚠️ Timed out waiting for the other TTS provider to free up; proceeding anyway."
             )
@@ -564,7 +624,10 @@ async def _execute_task(task_id: str) -> None:
 
         if task.cancel_token.is_cancelled:
             await task.update_status("cancelled")
-            await task.add_log("⛔ Generation task cancelled by user.")
+            if getattr(task.cancel_token, "reason", "") == "session":
+                await task.add_log("⏱ Stopped before the session limit, progress saved.")
+            else:
+                await task.add_log("⛔ Generation task cancelled by user.")
             await task.end_session()
         else:
             task.output_files = list(out_files or [])
@@ -583,6 +646,7 @@ async def _execute_task(task_id: str) -> None:
         await task.end_session(error=str(e))
 
     finally:
+        _started.pop(task_id, None)
         _queue_task_done()
 
 

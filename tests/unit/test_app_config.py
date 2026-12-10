@@ -58,6 +58,8 @@ def _non_default_ui(tmp_path, **overrides) -> dict:
     ui = {
         "book_title": "My Book", "author": "Ann Author", "language": "German",
         "cover_image": str(cover), "output_format": "m4b", "lufs": -20,
+        "narrator": "Nora Reader", "series": "Saga", "series_index": "1.5", "year": "1999",
+        "description": "A tale.", "abs_library_dir": "/srv/abs",
         "selected_chapters": ["2. Chapter Two  (~10 words)"],
         "tts_provider_name": "qwen", "tts_model_name": _QWEN_BASE,
         "tts_timbre": "Ryan", "tts_instruct": "calm and warm",
@@ -67,12 +69,14 @@ def _non_default_ui(tmp_path, **overrides) -> dict:
         "speed": 1.25, "pause": 0.3, "para_pause": 0.9,
         "max_len": 250, "pack_sentences": False, "normalize_speech_text": False,
         "verify_chunks": "asr", "verify_max_retries": 4, "verify_asr_model": "openai/whisper-small",
-        "verify_max_wer": 0.5,
+        "verify_max_wer": 0.5, "verify_voice": True, "verify_min_voice_similarity": 0.6,
         "batch_size": 3, "gpu_count": 1, "vram_headroom_gb": 3.5, "max_chapter_retries": 4,
         "parallel_mode": "chapters", "torch_compile": True, "quantization": "int8",
         "sample_rate": 44100, "bitrate_kbps": 128, "channels": 2, "true_peak": -2.0,
         "force_reprocess": True, "export_text": True,
+        "footnotes": "inline", "pdf_cleanup": False,
         "single_file_mode": True, "export_lrc": False, "export_srt": True, "export_vtt": True,
+        "book_credits": True, "retail_check": True,
         "regen_missing": False, "resume_incomplete_chunks": False,
         "pronunciation_file": str(fixes), "pronunciation_table": [["Hale", "Hayl"], ["", ""]],
     }
@@ -100,6 +104,16 @@ class TestBuildConfig:
         assert not missing, f"AudiobookConfig fields the UI never sets: {sorted(missing)}"
         assert app._CONFIG_FIELDS_NOT_IN_UI <= all_fields
         assert not (app._CONFIG_FIELDS_NOT_IN_UI - derived) & produced
+
+    def test_book_span_comes_from_the_scan_and_not_from_page_ranges(self):
+        from types import SimpleNamespace
+        from audiobook_factory.text_extractor import ScannedChapter
+
+        scan = SimpleNamespace(chapters=[ScannedChapter(num=n, title=f"C{n}", word_count=9) for n in (1, 2, 3)])
+        cfg = app._with_book_span(AudiobookConfig(), scan, None)
+        assert (cfg.book_first_chapter, cfg.book_last_chapter) == (1, 3)
+        cfg = app._with_book_span(AudiobookConfig(), scan, [(1, 5)])
+        assert (cfg.book_first_chapter, cfg.book_last_chapter) == (0, 0)
 
     def test_values_arrive_with_the_right_types(self, tmp_path):
         cfg = app._build_config(_non_default_ui(tmp_path))
@@ -472,3 +486,14 @@ class TestRestore:
         listy = tmp_path / "list.json"
         listy.write_text(json.dumps([1, 2, 3] * 10), encoding="utf-8")
         assert "Failed to parse" in app.on_progress_upload_handler(str(listy))[0]
+
+
+def test_multi_user_library_folder_must_stay_inside_the_output_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "_OUTPUT_DIR", str(tmp_path / "out"))
+    cfg = app.AudiobookConfig(book_title="B", abs_library_dir=str(tmp_path / "elsewhere"))
+    monkeypatch.delenv("ABM_MULTI_USER", raising=False)
+    assert app._contain_library_dir(cfg).abs_library_dir == str(tmp_path / "elsewhere")
+    monkeypatch.setenv("ABM_MULTI_USER", "1")
+    assert app._contain_library_dir(cfg).abs_library_dir == ""
+    inside = app.AudiobookConfig(book_title="B", abs_library_dir=str(tmp_path / "out" / "lib"))
+    assert app._contain_library_dir(inside).abs_library_dir == str(tmp_path / "out" / "lib")

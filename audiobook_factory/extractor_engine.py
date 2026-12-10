@@ -849,6 +849,7 @@ _OPENERS_BEFORE = re.compile(
     re.I,
 )
 _NOTE_MARKER   = re.compile(r"^[\[(]?(?:\d{1,3}|[*†‡§]+|[a-z])[\])]?$")
+_NOTE_ROLES: frozenset[str] = frozenset({"doc-footnote", "doc-endnote", "doc-rearnote", "doc-footnotes", "doc-endnotes"})
 _NOTE_SYMBOLS: tuple[str, ...] = ("[", "(", "*", "†", "‡", "§")
 _NOTE_TYPES: frozenset[str] = frozenset({"footnote", "endnote", "rearnote", "footnotes", "endnotes", "rearnotes"})
 _BLOCK_TAGS: tuple[str, ...] = (
@@ -1103,6 +1104,7 @@ class DocumentIngestor:
         epub_book=None,
         epub_item_name: str = "",
         language: str | None = None,
+        notes=None,
     ) -> tuple[BeautifulSoup, dict[str, str]]:
         """Parses and cleans one HTML file; returns (soup, ocr_tokens).
 
@@ -1158,9 +1160,14 @@ class DocumentIngestor:
                         pass
 
         # ── Footnotes: a marker read aloud is a stray number mid-sentence ──
+        # With a NoteSession (footnotes="inline"/"end") resolvable notes are collected
+        # first; whatever is left follows the "skip" rules below.
+        if notes is not None:
+            notes.collect(soup, epub_item_name)
         doomed = [
-            note for note in soup.find_all(attrs={"epub:type": True})
-            if set(str(note.get("epub:type")).lower().split()) & _NOTE_TYPES
+            note for note in soup.find_all(True)
+            if set(str(note.get("epub:type") or "").lower().split()) & _NOTE_TYPES
+            or str(note.get("role") or "").lower() in _NOTE_ROLES
         ]
         for ref in soup.find_all("a"):
             kind = str(ref.get("epub:type") or "").lower()
@@ -1716,6 +1723,7 @@ class DocumentIngestor:
         normalizer: TextNormalizer,
         ocr_book=None,
         language: str | None = None,
+        notes=None,
     ) -> ChapterItem | None:
         """Converts one planned section to normalised text (Docling, else BeautifulSoup)."""
         raw_parts: list[str] = []
@@ -1724,10 +1732,11 @@ class DocumentIngestor:
         merged_ocr: list[str] = []
         methods_used: set[str] = set()
         demarkdown = getattr(normalizer, "strip_markdown_structure", None)
+        session = notes.session() if notes is not None else None
 
         for doc, frag in section.parts:
             # Parsed (and OCR'd) exactly once, whichever converter ends up being used.
-            soup, tokens = self._preprocess_soup(frag, ocr_book, doc.name, language)
+            soup, tokens = self._preprocess_soup(frag, ocr_book, doc.name, language, session)
             raw_md, ir_dict, ocr_texts = "", {}, []
             if DOCLING_AVAILABLE and self._converter is not None:
                 raw_md, ir_dict, ocr_texts = self._docling_convert(str(soup), tokens)
@@ -1747,7 +1756,10 @@ class DocumentIngestor:
         if len(section.parts) > 1:
             method += f"+merged({len(section.parts)} files)"
 
-        normalized = normalizer.normalize("\n\n".join(p for p in norm_parts if p), section.title, merged_ocr)
+        body_text = "\n\n".join(p for p in norm_parts if p)
+        if session is not None:
+            body_text = session.apply(body_text)
+        normalized = normalizer.normalize(body_text, section.title, merged_ocr)
         if not normalized.strip():
             return None
         return ChapterItem(
@@ -1770,13 +1782,14 @@ class DocumentIngestor:
         *,
         ocr_book=None,
         language: str | None = None,
+        notes=None,
     ) -> tuple[list[ChapterItem], list[SkippedItem]]:
         """Converts planned sections; releases the OCR reader when done."""
         chapters: list[ChapterItem] = []
         skipped: list[SkippedItem] = []
         try:
             for section in sections:
-                chapter = self.convert_section(section, normalizer, ocr_book, language)
+                chapter = self.convert_section(section, normalizer, ocr_book, language, notes)
                 if chapter is None:
                     skipped.append(SkippedItem(section.href, section.title, "No text after normalisation"))
                 else:
@@ -1798,6 +1811,7 @@ class DocumentIngestor:
         selections: list[int] | list[str] | None = None,
         book=None,
         language: str | None = None,
+        footnotes: str = "skip",
     ) -> tuple[list[ChapterItem], list[SkippedItem], list[TocEntry]]:
         """Extracts the chapters of an EPUB.
 
@@ -1819,6 +1833,9 @@ class DocumentIngestor:
             archive a second time.
         language : str | None
             OCR language override; defaults to the book's ``dc:language``.
+        footnotes : str
+            ``"skip"`` (default) leaves notes out; ``"inline"`` reads each after the
+            sentence that cites it; ``"end"`` reads them under "Notes." at the chapter end.
 
         Returns
         -------
@@ -1848,7 +1865,11 @@ class DocumentIngestor:
                 language = (book.get_metadata("DC", "language") or [(None, {})])[0][0]
             except Exception:
                 language = None
+        notes = None
+        if footnotes != "skip":
+            from audiobook_factory.epub_notes import EpubNotes
+            notes = EpubNotes(footnotes, {d.name: d.html for d in self.epub_docs(book)})
         chapters, unconverted = self.convert_sections(
-            chosen, normalizer, ocr_book=book if enable_ocr else None, language=language,
+            chosen, normalizer, ocr_book=book if enable_ocr else None, language=language, notes=notes,
         )
         return chapters, skipped + unconverted, toc_entries

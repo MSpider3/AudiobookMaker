@@ -81,6 +81,7 @@ _ROOT = os.path.dirname(os.path.abspath(__file__))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from audiobook_factory import chunk_store
 from audiobook_factory.config import (
     _FALSE_WORDS, _TRUE_WORDS, QUALITY_PRESETS, AudiobookConfig, apply_preset, coerce_option, validate,
 )
@@ -126,7 +127,7 @@ _DRY_RUN_FLAGGED_TEXT_CHARS: int = 60
 # are honoured from the command line only: a JSON that carries them (the
 # pipeline writes the last run's settings back) would otherwise wipe or redo
 # finished chapters on every resume.
-_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged")
+_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged", "redo_chunks")
 
 # argparse destination → AudiobookConfig field, for flags that simply replace a value.
 _VALUE_FLAGS: tuple[tuple[str, str], ...] = (
@@ -150,6 +151,8 @@ _VALUE_FLAGS: tuple[tuple[str, str], ...] = (
     ("batch_size", "batch_size"),
     ("gpu_count", "gpu_count"),
     ("verify", "verify_chunks"),
+    ("min_voice_similarity", "verify_min_voice_similarity"),
+    ("footnotes", "footnotes"),
 )
 # argparse destination → (AudiobookConfig field, value set when the flag is present).
 _SWITCH_FLAGS: tuple[tuple[str, str, bool], ...] = (
@@ -157,8 +160,12 @@ _SWITCH_FLAGS: tuple[tuple[str, str, bool], ...] = (
     ("no_resume_chunks", "resume_incomplete_chunks", False),
     ("no_pack_sentences", "pack_sentences", False),
     ("no_normalize_text", "normalize_speech_text", False),
+    ("no_pdf_cleanup", "pdf_cleanup", False),
     ("single_file", "single_file_mode", True),
     ("redo_flagged", "redo_flagged", True),
+    ("book_credits", "book_credits", True),
+    ("retail_check", "retail_check", True),
+    ("verify_voice", "verify_voice", True),
 )
 
 # ── Settings allowlists for progress JSON (BUG-R4-C1-A4-H1) ─────────────────
@@ -567,6 +574,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Directory for the generated audio files and the progress file.",
     )
     out.add_argument(
+        "--abs-library-dir",
+        metavar="DIR",
+        default=None,
+        help="Also place the finished book in this Audiobookshelf library as Author/Series/Title "
+             "(never taken from the JSON).",
+    )
+    out.add_argument(
         "--output-format",
         choices=_output_format_choices(),
         default=None,
@@ -578,6 +592,10 @@ def _build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Combine all chapters into one file with chapter markers.",
     )
+    out.add_argument("--book-credits", action="store_true", default=False,
+                     help="Speak opening and closing credits (title, author, narrator) as extra chapters.")
+    out.add_argument("--retail-check", action="store_true", default=False,
+                     help="Write an ACX-style retail check report next to the book (never blocks).")
     out.add_argument("--bitrate", type=int, default=None, metavar="KBPS",
                      help="Encoder bitrate in kbps (lossy formats).")
     out.add_argument("--sample-rate", type=int, default=None, metavar="HZ",
@@ -671,6 +689,17 @@ def _build_parser() -> argparse.ArgumentParser:
     nar.add_argument("--verify", choices=["off", "duration", "asr"], default=None,
                      help="Check every chunk and re-synthesize failures: by duration/silence "
                           "(free) or by transcribing it with Whisper (asr).")
+    nar.add_argument("--verify-voice", action="store_true", default=False,
+                     help="Also re-synthesize chunks whose voice drifts from the narrator clip "
+                          "(speaker-embedding similarity; off by default).")
+    nar.add_argument("--min-voice-similarity", type=float, default=None,
+                     help="Cosine floor for --verify-voice (default 0.5, provisional).")
+
+    nar.add_argument("--footnotes", choices=["skip", "inline", "end"], default=None,
+                     help="EPUB footnotes: skip them (default), read each after its sentence, "
+                          "or read them under 'Notes.' at the end of the chapter.")
+    nar.add_argument("--no-pdf-cleanup", action="store_true", default=False,
+                     help="Keep PDF page numbers, running headers and line-end hyphenation as extracted.")
 
     nar.add_argument("--preset", choices=list(QUALITY_PRESETS), default=None,
                      help="Quality preset; your own flags win over it. "
@@ -1057,6 +1086,16 @@ def _apply_cli_overrides(meta: dict, settings: dict, args: Any) -> None:
         meta["cover_image_b64"] = ""
     if getattr(args, "output_dir", None):
         settings["output_dir"] = os.path.abspath(os.path.expanduser(args.output_dir))
+    # The export writes (and replaces) files there, so a shared JSON must not
+    # choose it (same reasoning as output_dir, BUG-R4-C1-A4-H1).
+    saved_library = str(settings.pop("abs_library_dir", "") or "").strip()
+    if getattr(args, "abs_library_dir", None):
+        settings["abs_library_dir"] = os.path.abspath(os.path.expanduser(args.abs_library_dir))
+    elif saved_library:
+        print(_warn(
+            f"  ⚠️  The Audiobookshelf library folder saved in the JSON ({saved_library}) is not used; "
+            "pass --abs-library-dir to export there."
+        ))
 
     transcript_file = getattr(args, "voice_transcript_file", None)
     if transcript_file:
@@ -1193,11 +1232,15 @@ def _load_book_settings(args: Any) -> tuple[dict, dict, list[dict], str]:
     book = _existing_file_arg(args.book, "--book")
     title = ""
     author = ""
+    span = (0, 0)
     try:
+        from audiobook_factory.credits import chapter_span
         from audiobook_factory.text_extractor import scan
-        scanned = scan(book)
+        # Same cleanup as the extraction, so a PDF's chapter numbers agree.
+        scanned = scan(book, pdf_cleanup=not getattr(args, "no_pdf_cleanup", False))
         title = (scanned.title or "").strip()
         author = (scanned.author or "").strip()
+        span = chapter_span(scanned.chapters)
     except Exception as exc:
         print(_warn(f"  ⚠️  Could not read the book's metadata ({exc}); using the file name as title."))
     if not title:
@@ -1212,8 +1255,12 @@ def _load_book_settings(args: Any) -> tuple[dict, dict, list[dict], str]:
     }
     from audiobook_factory.config import _CONFIG_SCHEMA_VERSION
     settings: dict = {"book_path": book, "config_version": _CONFIG_SCHEMA_VERSION}
+    # Credits go round the whole book only, not round a --chapters selection.
+    settings["book_first_chapter"], settings["book_last_chapter"] = span
     if author:
         settings["author"] = author
+    from audiobook_factory.book_metadata import read_epub_metadata
+    settings.update(read_epub_metadata(book))
     _finish_settings(meta, settings, args, "", False)
     # --book is the book of this run, whatever --book-path says.
     meta["book_path"] = settings["book_path"] = book
@@ -1436,7 +1483,7 @@ def _chapter_num(entry: dict, position: int) -> int:
         return position
     if isinstance(raw, int):
         return raw
-    if isinstance(raw, str) and raw.strip().isdigit():
+    if isinstance(raw, str) and raw.strip().isascii() and raw.strip().isdecimal():
         return int(raw.strip())
     return position
 
@@ -1540,6 +1587,7 @@ def _load_chapters(
                 book_path,
                 selections=selection_titles or None,
                 log_fn=lambda message: print(" ", message),
+                footnotes=cfg.footnotes, pdf_cleanup=cfg.pdf_cleanup,
             )
         except Exception as exc:
             raise _CliError(f"Could not extract chapters from '{book_path}': {exc}") from exc
@@ -1678,7 +1726,7 @@ def _print_dry_run(
     print(_config_summary(cfg))
     print()
 
-    redo = {int(n) for n in (cfg.redo_chapters or []) if str(n).isdigit()}
+    redo = {int(n) for n in (cfg.redo_chapters or []) if chunk_store.is_index(n)}
     header = f"  {'Num':>4}  {'Chapter':<40} {'Chars':>9} {'Words':>8}  {'Status':<11} {'Est. audio':>10}"
     print(_h(f"  Chapters ({len(numbered)})"))
     print(_h(header))
