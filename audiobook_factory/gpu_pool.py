@@ -582,6 +582,7 @@ class GPUPoolManager:
         keep_other_providers: bool = False,
         begin_job: bool = False,
         load_key: Hashable | None = None,
+        cpu_only: bool = False,
     ) -> ProviderPool:
         """Retrieve or construct the ProviderPool for a given provider name.
 
@@ -610,6 +611,8 @@ class GPUPoolManager:
                 when its key equals this one (``None`` accepts any pool); a
                 different key rebuilds the pool after freeing the old one, or
                 raises while that pool is busy.
+            cpu_only: Build the pool on the CPU even when GPUs are visible
+                (``device="cpu"``); put it in *load_key* too, so a GPU pool is not reused.
 
         A load runs without the manager lock. The provider is reserved first,
         so concurrent callers for it wait for that one load (and get its
@@ -671,7 +674,7 @@ class GPUPoolManager:
         try:
             for old_pool in evicted:
                 old_pool.cleanup()
-            pool = self._build_pool(provider_name, provider_factory, min_vram_gb, gpu_count_override)
+            pool = self._build_pool(provider_name, provider_factory, min_vram_gb, gpu_count_override, cpu_only)
             pool.load_key = load_key
         except BaseException as exc:
             with self._manager_lock:
@@ -714,9 +717,10 @@ class GPUPoolManager:
         provider_factory: Callable[[str], BaseTTSProvider],
         min_vram_gb: float,
         gpu_count_override: int,
+        cpu_only: bool = False,
     ) -> ProviderPool:
         """Creates and warms up a pool (slow; called without the manager lock)."""
-        detected_devices = GPUDetector.detect_devices()
+        detected_devices = ["cpu"] if cpu_only else GPUDetector.detect_devices()
         if gpu_count_override > 0 and detected_devices != ["cpu"]:
             detected_devices = detected_devices[:gpu_count_override]
 

@@ -519,3 +519,27 @@ def test_markdown_escape_defuses_images_links_and_html():
     out = md_escape("![x](https://evil.example/a.png) <img src=x> [l](u)")
     assert "![" not in out and "](" not in out and "<img" not in out
     assert md_escape("plain words") == "plain words"
+
+
+# ── device="cpu" ────────────────────────────────────────────────────────────
+
+def test_cpu_only_pool_ignores_visible_gpus(monkeypatch):
+    from audiobook_factory.gpu_pool import GPUDetector
+
+    monkeypatch.setattr(GPUDetector, "detect_devices", staticmethod(lambda: ["cuda:0", "cuda:1"]))
+    monkeypatch.setattr(GPUDetector, "filter_by_min_vram", staticmethod(lambda devices, min_gb: devices))
+    monkeypatch.setattr(GPUDetector, "log_summary", staticmethod(lambda: None))
+    log, manager = _Log(), GPUPoolManager.instance()
+    assert manager.get_pool("e", _factory(log, "gpu"), min_vram_gb=0.0).devices == ["cuda:0", "cuda:1"]
+    manager.shutdown()
+    pool = GPUPoolManager.instance().get_pool("e", _factory(log, "cpu"), min_vram_gb=0.0, cpu_only=True)
+    assert pool.devices == ["cpu"]
+
+
+def test_load_key_tells_a_cpu_run_from_a_gpu_run():
+    from audiobook_factory.pipeline import _load_key_matches, _pool_load_key
+
+    gpu, cpu = AudiobookConfig(device="cuda"), AudiobookConfig(device="cpu")
+    assert _pool_load_key(gpu, "") != _pool_load_key(cpu, "")
+    assert _load_key_matches(_pool_load_key(cpu, "float32"), cpu)
+    assert not _load_key_matches(_pool_load_key(gpu, "float32"), cpu)

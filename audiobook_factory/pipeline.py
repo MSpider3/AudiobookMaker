@@ -809,6 +809,7 @@ def _run_pipeline(
         begin_job=True,
         # A second book on the same engine with another model/precision must reload.
         load_key=_pool_load_key(config, recommended_dtype),
+        cpu_only=_wants_cpu(config),
     )
     if pool is not None:
         log(f"[Pipeline] Devices : {', '.join(pool.devices)}")
@@ -1898,7 +1899,12 @@ def _pool_load_key(config: AudiobookConfig, dtype: str) -> tuple:
 
     options = json.dumps(config.tts_options or {}, sort_keys=True, default=str)
     return (canonical_name(config.tts_provider_name), config.tts_model_name, config.quantization,
-            dtype, config.gpu_count, options)
+            dtype, config.gpu_count, options, _wants_cpu(config))
+
+
+def _wants_cpu(config: AudiobookConfig) -> bool:
+    """``device="cpu"`` (``--device cpu``): run on the CPU even when GPUs are visible."""
+    return str(getattr(config, "device", "") or "").strip().lower() == "cpu"
 
 
 def _load_key_matches(held: Any, config: AudiobookConfig) -> bool:
@@ -1908,7 +1914,7 @@ def _load_key_matches(held: Any, config: AudiobookConfig) -> bool:
     know the preflight's dtype choice, which is the same for every book on a
     machine. A pool with no key (hand-built) fits anything.
     """
-    if not (isinstance(held, tuple) and len(held) == 6):
+    if not (isinstance(held, tuple) and len(held) == 7):
         return True
     wanted = _pool_load_key(config, "")
     return held[:3] + held[4:] == wanted[:3] + wanted[4:]

@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Kitten uses a language voice for non-English books; Chatterbox warns when a chunk hits upstream's 40 s limit.
 
 ### 🐛 Fixed (PR #9)
+- **`--device cpu` is honoured** (`gpu_pool.get_pool(cpu_only=...)`): the engine pool was built on every visible GPU whatever the device setting; a CPU run now loads on the CPU, and its pool is never reused for a GPU run.
 - **Security**: Drama 3 takes its server only from `ABM_DRAMA3_URL` and sends the re-encoded clip, never the raw bytes of `voice_file`; its HTTP errors no longer echo the reply body. Engine archives (Voxtral, Magpie) refuse links that leave the folder and entries written through a link; engine downloads time out after 60 s.
 - **Chatterbox failed to load** (`from_pretrained() got an unexpected keyword argument 't3_model'`): the v3 option is not in the PyPI release, so the requirement is pinned to a git commit of upstream master.
 - **dots.tts was 6–24× slower than real time on a T4, and its optimised runtime ran out of memory with a transcript.** It now uses upstream's optimised runtime, and on a GPU under 20 GB runs clip-only with a 256-patch cap. The chunk cache key records clip-only runs, so a later run on a bigger GPU does not reuse those chunks as transcript-mode audio.
