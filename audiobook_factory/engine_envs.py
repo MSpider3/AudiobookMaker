@@ -100,6 +100,8 @@ SETUPS: dict[str, EngineSetup] = {
     "maya": EngineSetup(requirements="requirements/tts-maya.txt", python="3.12"),
     # chatterbox-tts 0.1.7 pins torch 2.6.0 and transformers 5.2.0: an environment of its own.
     "chatterbox": EngineSetup(requirements="requirements/tts-chatterbox.txt", python="3.12"),
+    # voxcpm 2.0.3 needs Python <3.13.
+    "voxcpm": EngineSetup(requirements="requirements/tts-voxcpm.txt", python="3.12"),
 }
 
 

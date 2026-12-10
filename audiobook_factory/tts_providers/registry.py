@@ -31,6 +31,7 @@ _PROVIDERS: dict[str, tuple[str, str]] = {
     "ming":      ("audiobook_factory.tts_providers.ming_provider", "MingTTSProvider"),
     "maya":      ("audiobook_factory.tts_providers.maya_provider", "MayaTTSProvider"),
     "chatterbox": ("audiobook_factory.tts_providers.chatterbox_provider", "ChatterboxProvider"),
+    "voxcpm":    ("audiobook_factory.tts_providers.voxcpm_provider", "VoxCPMProvider"),
     "mock":      ("tests.fixtures.mock_provider", "MockTTSProvider"),
 }
 
@@ -47,6 +48,7 @@ _ALIASES: dict[str, str] = {
     "ming-tts": "ming", "ming-3.0-tts": "ming", "ming3": "ming",
     "maya2": "maya", "maya-2": "maya", "maya2-native": "maya", "maya-2-native": "maya", "maya3": "maya",
     "chatterbox-tts": "chatterbox", "chatterbox-multilingual": "chatterbox", "chatterbox-v3": "chatterbox",
+    "voxcpm2": "voxcpm", "vox-cpm": "voxcpm", "vox-cpm2": "voxcpm", "voxcpm-2": "voxcpm",
     "dummy": "mock", "test": "mock",
 }
 
