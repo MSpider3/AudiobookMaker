@@ -34,15 +34,19 @@ _WAVLM_BACKEND: str = "wavlm-base-plus-sv"
 # model card's example (https://huggingface.co/microsoft/wavlm-base-plus-sv);
 # the card says the optimum is dataset-dependent: calibrate on Kaggle.
 _WAVLM_DEFAULT_FLOOR: float = 0.86
+_ECAPA_DEFAULT_FLOOR: float = 0.5   # = AudiobookConfig.verify_min_voice_similarity
 
 
 def floor_for(backend: str, configured: float) -> float:
     """The similarity floor that fits *backend*'s score scale.
 
-    The user's *configured* floor is on the ECAPA scale (default 0.5); WavLM
-    scores differently, so it uses its own default instead.
+    A *configured* floor that differs from the default (0.5) is the user's
+    choice and applies to whichever model loaded. Left at the default, each
+    model uses its own (ECAPA 0.5, WavLM 0.86, whose scores run higher).
     """
-    return _WAVLM_DEFAULT_FLOOR if backend == _WAVLM_BACKEND else float(configured)
+    if abs(float(configured) - _ECAPA_DEFAULT_FLOOR) > 1e-9:
+        return float(configured)
+    return _WAVLM_DEFAULT_FLOOR if backend == _WAVLM_BACKEND else _ECAPA_DEFAULT_FLOOR
 
 
 def cosine(a: np.ndarray, b: np.ndarray) -> float:
@@ -140,8 +144,8 @@ class VoiceSimilarity:
         """Floor for the loaded model (see :func:`floor_for`); loads the model if needed."""
         self._load()
         used = floor_for(self.backend, configured)
-        logger.info("[voice] Similarity floor %.2f for %s (configured %.2f is for ECAPA).",
-                    used, self.backend, float(configured))
+        why = "the user's setting" if abs(float(configured) - _ECAPA_DEFAULT_FLOOR) > 1e-9 else "the model's default"
+        logger.info("[voice] Similarity floor %.2f for %s (%s; setting %.2f).", used, self.backend, why, float(configured))
         return used
 
     def embed(self, wav: np.ndarray, sr: int) -> np.ndarray:
