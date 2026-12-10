@@ -1483,7 +1483,7 @@ def _chapter_num(entry: dict, position: int) -> int:
         return position
     if isinstance(raw, int):
         return raw
-    if isinstance(raw, str) and raw.strip().isdigit():
+    if isinstance(raw, str) and raw.strip().isascii() and raw.strip().isdecimal():
         return int(raw.strip())
     return position
 
