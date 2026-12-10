@@ -11,7 +11,7 @@ if _ROOT not in sys.path:
 
 from audiobook_factory import pipeline
 from audiobook_factory.config import AudiobookConfig
-from audiobook_factory.credits import CLOSING_TITLE, OPENING_TITLE, add_credit_tasks, credits_text
+from audiobook_factory.credits import CLOSING_TITLE, OPENING_TITLE, add_credit_tasks, credits_text, without_credits
 from audiobook_factory.text_extractor import ExtractedChapter
 
 
@@ -61,3 +61,12 @@ def test_credit_chapters_reach_tts_as_text_chunks():
     joined = " ".join(spoken)
     assert "Written by F. H." in joined and "The end." in joined and "Text 1." in joined
     assert spoken[0].startswith("Dune")
+
+
+def test_credit_chapters_of_an_earlier_run_are_dropped_before_numbering():
+    cfg = AudiobookConfig(book_credits=True, book_title="Dune")
+    earlier = [chapter for _num, chapter in add_credit_tasks(_tasks((1, 2)), cfg)]
+    real = ExtractedChapter(num=9, title=CLOSING_TITLE, text="A real chapter that happens to have this title.", sentences=[])
+    assert [c.num for c in without_credits(earlier + [real])] == [1, 2, 9]
+    tasks = add_credit_tasks(pipeline._number_chapters(without_credits(earlier)), cfg)
+    assert [n for n, _ in tasks] == [0, 1, 2, 3]

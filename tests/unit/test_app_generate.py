@@ -406,6 +406,21 @@ def test_export_config_keeps_progress_and_restores_into_the_ui(book, tmp_path):
     ]
 
 
+def test_export_extracts_with_the_chosen_footnotes_and_pdf_cleanup(book, monkeypatch):
+    seen: dict = {}
+
+    def fake_extract(*args, **kwargs):
+        seen.update(kwargs)
+        return [], None, False
+
+    monkeypatch.setattr(app, "_extract_chapters", fake_extract)
+    app.on_export_config(
+        None, _EPUB, book["scan_state"], "", False, None, book["all_choices"], _TOKEN,
+        *_values(book, footnotes="inline", pdf_cleanup=False),
+    )
+    assert seen["footnotes"] == "inline" and seen["pdf_cleanup"] is False
+
+
 def test_export_is_refused_while_the_book_is_generating(book, monkeypatch):
     _slow_mock(monkeypatch)
     args = (_EPUB, book["scan_state"], "", False, None, None, book["all_choices"], _TOKEN)
