@@ -51,12 +51,15 @@ def format_hms(seconds: float | None) -> str:
     return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
 
 
-_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+!|<>~&-])")
+_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+!|~-])")
 
 
 def md_escape(value: object) -> str:
     """*value* as plain text in Gradio Markdown: no links, images (``![x](url)`` fetches the URL) or HTML."""
-    return _MD_SPECIAL.sub(r"\\\1", " ".join(str(value).split()))
+    text = " ".join(str(value).split())
+    # HTML entities, not backslashes: a renderer that passes raw HTML through ignores "\<".
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return _MD_SPECIAL.sub(r"\\\1", text)
 
 
 def is_inside(path: str, base: str) -> bool:
