@@ -94,13 +94,21 @@ class TestVoxCPM:
         assert model.kwargs["load_denoiser"] is False and model.kwargs["optimize"] is False
 
     def test_dtype_override_and_option_and_unknown_value(self, voxcpm):
+        # The pipeline passes its device-wide hint (float16 on a T4): the dtype option decides instead.
         get_tts_provider("voxcpm", AudiobookConfig(), device="cpu", dtype_override="float16").synthesize(
             "Text.", _voice(), return_bytes=True)
-        assert _FakeVoxCPM.instances[-1].loaded_dtype == "float16"
+        assert _FakeVoxCPM.instances[-1].loaded_dtype == "float32"
         _provider(tts_options={"dtype": "bfloat16"}).synthesize("Text.", _voice(), return_bytes=True)
         assert _FakeVoxCPM.instances[-1].loaded_dtype == "bfloat16"
         _provider(tts_options={"dtype": "int4"}).synthesize("Text.", _voice(), return_bytes=True)
         assert _FakeVoxCPM.instances[-1].loaded_dtype == "float32"
+
+    def test_changed_dtype_option_reloads_the_model(self, voxcpm):
+        provider = _provider()
+        provider.synthesize("One.", _voice(), return_bytes=True)
+        provider.config = AudiobookConfig(tts_options={"dtype": "float16"})
+        provider.synthesize("Two.", _voice(), return_bytes=True)
+        assert [m.loaded_dtype for m in _FakeVoxCPM.instances] == ["float32", "float16"]
 
     def test_clip_alone_is_a_reference(self, voxcpm):
         _provider().synthesize("Text.", _voice(), return_bytes=True)

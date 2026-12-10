@@ -83,6 +83,14 @@ def test_clone_with_transcript_passes_the_prompt_and_defaults_to_float32(dots):
     assert call["num_steps"] == 10 and call["guidance_scale"] == pytest.approx(1.2)
 
 
+def test_pipeline_dtype_hint_does_not_override_the_precision_option(dots):
+    get_tts_provider("dots", AudiobookConfig(), device="cuda:0", dtype_override="float16").synthesize(
+        "Hello.", _voice(), return_bytes=True)
+    get_tts_provider("dots", AudiobookConfig(tts_options={"precision": "float16"}), device="cuda:0",
+                     dtype_override="bfloat16").synthesize("Hello.", _voice(), return_bytes=True)
+    assert [load["precision"] for load in _FakeRuntime.loads] == ["float32", "float16"]
+
+
 def test_without_transcript_falls_back_to_x_vector_mode(dots, caplog):
     with caplog.at_level("WARNING"):
         _provider().synthesize("Hello.", _voice(), return_bytes=True)

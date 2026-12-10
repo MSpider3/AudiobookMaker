@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 
 _MODEL_ID: str = "ResembleAI/chatterbox"
 _T3_MODEL: str = "v3"   # omitting it loads v2 (upstream's code default)
+# Upstream generate() caps every call at 1000 speech tokens of 40 ms (mtl_tts.py, not configurable)
+# and trims the last token, so a take this long was cut off (or never stopped).
+_CAPPED_TAKE_SECONDS: float = (1000 - 2) * 0.04
 # config.language (lower case) -> upstream language_id (mtl_tts.SUPPORTED_LANGUAGES).
 _LANGUAGE_CODES: dict[str, str] = {
     "arabic": "ar", "danish": "da", "german": "de", "greek": "el", "english": "en", "spanish": "es",
@@ -138,5 +141,12 @@ class ChatterboxProvider(BaseTTSProvider):
                 import torch
                 torch.manual_seed(int(seed))
             waveform = self._model.generate(text, language_id=language, audio_prompt_path=voice_path)
-        return self.finish(waveform, int(getattr(self._model, "sr", 24000)),
-                           out_path=out_path, return_bytes=return_bytes or not out_path)
+            rate = int(getattr(self._model, "sr", 24000))
+        result = self.finish(waveform, rate, out_path=out_path, return_bytes=return_bytes or not out_path)
+        if result[1] >= _CAPPED_TAKE_SECONDS:
+            # The chunk verifier rejects such a take by duration; say why it happened.
+            logger.warning(
+                "[Chatterbox] A chunk hit upstream's 40 s limit and was cut off (%d chars, starts %r). "
+                "Lower max_len if this repeats.", len(text), text[:60],
+            )
+        return result

@@ -16,6 +16,7 @@ import dataclasses
 import json
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -442,6 +443,12 @@ class TestRestore:
         restored = _restored(tmp_path, {"tts_model_name": _QWEN_CUSTOM, "tts_timbre": "[English] ryan"})
         assert _value(restored["tts_timbre"]) == "Ryan"
         assert restored["tts_timbre"]["visible"] is True
+
+    def test_speaker_label_with_spaces_survives_a_restore(self):
+        info = SimpleNamespace(preset_voices=("alba", "cosette (Non-commercial use only)", "rafael (licence unknown)"))
+        assert app._pick_speaker(info, "cosette (Non-commercial use only)") == "cosette (Non-commercial use only)"
+        assert app._pick_speaker(info, "Rafael (licence unknown)") == "rafael (licence unknown)"
+        assert app._pick_speaker(info, "[English] alba") == "alba"
 
     def test_legacy_nfe_step_becomes_an_engine_option(self, tmp_path):
         if app._provider_info("f5tts") is None:
