@@ -242,7 +242,8 @@ def maya(monkeypatch):
 
 
 def _maya(**settings):
-    return get_tts_provider("maya", AudiobookConfig(voice_transcript="Reference words.", **settings), device="cpu")
+    return get_tts_provider("maya", AudiobookConfig(**{"voice_transcript": "Reference words.", **settings}),
+                            device="cpu")
 
 
 class TestMaya:
