@@ -134,6 +134,30 @@ class TestOwnEnvironment:
         finally:
             pool.cleanup()
 
+    def test_an_engine_on_another_python_gets_an_isolated_uv_environment(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(engine_envs, "ENVS_DIR", str(tmp_path / "engines"))
+        monkeypatch.setitem(engine_envs.SETUPS, "mock", engine_envs.EngineSetup(
+            requirements="requirements/tts-maya.txt", python="3.12"))
+        commands = []
+
+        def _run(command, log, env=None):
+            commands.append(command)
+            if command[2:4] == ["uv", "venv"]:      # stand in for the new interpreter
+                python = engine_envs._venv_python(command[-1])
+                os.makedirs(os.path.dirname(python))
+                os.symlink(sys.executable, python)
+
+        monkeypatch.setattr(engine_envs, "_run", _run)
+        manifest = engine_envs.install("mock", log=lambda line: None)
+        python = manifest["python"]
+        venv = os.path.join(str(tmp_path / "engines"), "mock", "venv")
+        assert [sys.executable, "-m", "uv", "venv", "--python", "3.12", venv] in commands
+        assert [sys.executable, "-m", "uv", "pip", "install", "--python", python,
+                "--index-strategy", "unsafe-best-match", "-r", "requirements/tts-maya.txt"] in commands
+        # Nothing falls back to the main environment: its packages are for another Python.
+        assert not any(name.endswith(".pth") for _, _, files in os.walk(venv) for name in files)
+        assert engine_envs.is_installed("mock") and engine_envs.env_python("mock") == python
+
     def test_factory_uses_the_worker_only_for_engines_in_their_own_environment(self, monkeypatch, tmp_path):
         monkeypatch.setattr(engine_envs, "ENVS_DIR", str(tmp_path / "engines"))
         config = AudiobookConfig()

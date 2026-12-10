@@ -29,6 +29,7 @@ _PROVIDERS: dict[str, tuple[str, str]] = {
     "f5tts":     ("audiobook_factory.tts_providers.f5tts_provider", "F5TTSProvider"),
     "breeze":    ("audiobook_factory.tts_providers.breeze_provider", "BreezeTTSProvider"),
     "ming":      ("audiobook_factory.tts_providers.ming_provider", "MingTTSProvider"),
+    "maya":      ("audiobook_factory.tts_providers.maya_provider", "MayaTTSProvider"),
     "mock":      ("tests.fixtures.mock_provider", "MockTTSProvider"),
 }
 
@@ -43,6 +44,7 @@ _ALIASES: dict[str, str] = {
     "f5-tts": "f5tts", "f5_tts": "f5tts",
     "breeze-tts": "breeze", "breeze-tts-2": "breeze",
     "ming-tts": "ming", "ming-3.0-tts": "ming", "ming3": "ming",
+    "maya2": "maya", "maya-2": "maya", "maya2-native": "maya", "maya-2-native": "maya", "maya3": "maya",
     "dummy": "mock", "test": "mock",
 }
 

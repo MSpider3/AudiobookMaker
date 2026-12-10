@@ -201,3 +201,101 @@ def test_ming_refuses_other_transformers_versions(ming, monkeypatch):
     provider = get_tts_provider("ming", AudiobookConfig(voice_transcript="Hi."), device="cpu")
     with pytest.raises(RuntimeError, match="4.46"):
         provider.ensure_ready()
+
+
+# ── Maya 2 Native ─────────────────────────────────────────────────────────────
+
+class _FakeMaya:
+    """Stands in for ``maya3.Maya3TTS``: records registrations and requests."""
+
+    instances: list["_FakeMaya"] = []
+
+    def __init__(self):
+        self.registered, self.requests, self.closed = [], [], False
+
+    @classmethod
+    def from_pretrained(cls, ckpt, device="cuda", **config):
+        model = cls()
+        model.ckpt, model.device_arg, model.config = ckpt, device, config
+        cls.instances.append(model)
+        return model
+
+    def register_voice(self, voice_id, ref_audio=None, ref_text=None, lang=None, mode="icl_spk"):
+        self.registered.append({"voice_id": voice_id, "ref_audio": ref_audio, "ref_text": ref_text, "lang": lang})
+        return voice_id
+
+    def generate(self, text, lang="en", voice=None, **kwargs):
+        self.requests.append({"text": text, "lang": lang, "voice": voice, **kwargs})
+        return np.full(24000, 0.1, dtype=np.float32)
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def maya(monkeypatch):
+    module = types.ModuleType("maya3")
+    module.Maya3TTS = _FakeMaya
+    _FakeMaya.instances = []
+    _install(monkeypatch, {"maya3": module})
+
+
+def _maya(**settings):
+    return get_tts_provider("maya", AudiobookConfig(voice_transcript="Reference words.", **settings), device="cpu")
+
+
+class TestMaya:
+
+    @pytest.mark.parametrize("language, code", [("English", "en"), ("Hindi", "hi"), ("tamil", "ta")])
+    def test_book_language_is_the_output_language(self, maya, tmp_path, language, code):
+        audio, duration = _maya(language=language).synthesize("Some text.", _voice(tmp_path), return_bytes=True)
+        request = _FakeMaya.instances[-1].requests[-1]
+        assert request["lang"] == code and request["normalize"] is True and request["text"] == "Some text."
+        assert duration == pytest.approx(1.0) and sf.info(io.BytesIO(audio)).samplerate == 24000
+
+    def test_loads_the_release_with_one_seat(self, maya, tmp_path):
+        _maya().synthesize("Text.", _voice(tmp_path), return_bytes=True)
+        model = _FakeMaya.instances[-1]
+        assert model.ckpt == "maya-research/maya2-native" and model.config == {"max_seats": 1}
+
+    def test_the_clip_is_registered_once_with_its_transcript(self, maya, tmp_path):
+        provider = _maya(language="Hindi")
+        voice = _voice(tmp_path)
+        provider.synthesize("One.", voice, return_bytes=True)
+        provider.synthesize("Two.", voice, return_bytes=True)
+        model = _FakeMaya.instances[-1]
+        assert len(model.registered) == 1
+        registered = model.registered[0]
+        # An ASCII transcript is an English clip, whatever the book's language.
+        assert registered["ref_text"] == "Reference words." and registered["lang"] == "en"
+        assert all(r["voice"] == registered["voice_id"] for r in model.requests)
+
+    def test_a_non_ascii_transcript_takes_the_book_language(self, maya, tmp_path):
+        provider = get_tts_provider("maya", AudiobookConfig(language="Hindi", voice_transcript="नमस्ते दुनिया"),
+                                    device="cpu")
+        provider.synthesize("Text.", _voice(tmp_path), return_bytes=True)
+        assert _FakeMaya.instances[-1].registered[0]["lang"] == "hi"
+
+    def test_transcript_is_required(self, maya, tmp_path):
+        with pytest.raises(RuntimeError, match="transcript"):
+            _maya(voice_transcript="").synthesize("Text.", _voice(tmp_path), return_bytes=True)
+
+    def test_clips_over_thirty_seconds_are_refused(self, maya, tmp_path):
+        with pytest.raises(RuntimeError, match="30"):
+            _maya().synthesize("Text.", _voice(tmp_path, seconds=31.0, rate=8000), return_bytes=True)
+
+    def test_unsupported_language_is_refused(self, maya, tmp_path):
+        with pytest.raises(RuntimeError, match="Hindi"):
+            _maya(language="French").synthesize("Text.", _voice(tmp_path), return_bytes=True)
+
+    @pytest.mark.parametrize("seed, expected", [(-1, None), (42, 42)])
+    def test_seed_is_passed_only_when_set(self, maya, tmp_path, seed, expected):
+        _maya(seed=seed).synthesize("Text.", _voice(tmp_path), return_bytes=True)
+        assert _FakeMaya.instances[-1].requests[-1].get("seed") == expected
+
+    def test_cleanup_closes_the_engine(self, maya, tmp_path):
+        provider = _maya()
+        provider.synthesize("Text.", _voice(tmp_path), return_bytes=True)
+        model = _FakeMaya.instances[-1]
+        provider.cleanup()
+        assert model.closed and not provider.is_ready

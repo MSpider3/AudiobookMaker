@@ -23,6 +23,7 @@ Usage::
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
@@ -62,6 +63,10 @@ class EngineSetup:
         False for engines that run in the main environment.
     env : dict[str, str]
         Environment variables the engine needs.
+    python : str
+        A Python version (e.g. "3.12") for an engine the main Python cannot
+        run. Its environment is built with uv and shares no packages with the
+        main one. "" = a venv of the main Python with the ``.pth`` fallback.
     """
 
     requirements: str = ""
@@ -69,6 +74,7 @@ class EngineSetup:
     clone: tuple[str, str, str] | None = None
     own_env: bool = True
     env: dict = field(default_factory=dict)
+    python: str = ""
 
 
 SETUPS: dict[str, EngineSetup] = {
@@ -90,6 +96,8 @@ SETUPS: dict[str, EngineSetup] = {
     "ming": EngineSetup(requirements="requirements/tts-ming.txt", clone=(
         "https://github.com/inclusionAI/Ming-3.0-tts.git", "028c1ea", "ABM_MING_REPO")),
     "f5tts": EngineSetup(extra_pip=(("f5-tts",),)),
+    # Python 3.10-3.12 and torch 2.8 (CUDA 12.8) only: Kaggle's Python is 3.13.
+    "maya": EngineSetup(requirements="requirements/tts-maya.txt", python="3.12"),
 }
 
 
@@ -159,6 +167,17 @@ def _run(command: list[str], log: callable, env: dict | None = None) -> None:
         raise RuntimeError(f"Command failed ({result.returncode}): {' '.join(command)}")
 
 
+def _isolated_env(venv: str, python: str, version: str, log: callable) -> list[str]:
+    """Creates a uv environment on Python *version*; returns its install command."""
+    if importlib.util.find_spec("uv") is None:
+        _run([sys.executable, "-m", "pip", "install", "-q", "uv"], log)
+    if not os.path.exists(python):
+        # uv downloads that Python when the machine has none.
+        _run([sys.executable, "-m", "uv", "venv", "--python", version, venv], log)
+    # unsafe-best-match: torch from the CUDA index next to everything else from PyPI.
+    return [sys.executable, "-m", "uv", "pip", "install", "--python", python, "--index-strategy", "unsafe-best-match"]
+
+
 def install(engine: str, log: callable = print) -> dict:
     """Installs *engine* into its own environment (or clones what it needs).
 
@@ -187,20 +206,24 @@ def install(engine: str, log: callable = print) -> dict:
     if setup.own_env:
         venv = os.path.join(folder, "venv")
         python = _venv_python(venv)
-        if not os.path.exists(python):
-            # --without-pip: ensurepip fails on Kaggle; pip comes from the base packages.
-            _run([sys.executable, "-m", "venv", "--without-pip", venv], log)
-        purelib = subprocess.run([python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
-                                 capture_output=True, text=True, check=True).stdout.strip()
-        os.makedirs(purelib, exist_ok=True)
-        with open(os.path.join(purelib, _BASE_PTH), "w", encoding="utf-8") as fh:
-            fh.write("\n".join(_base_package_dirs()) + "\n")
+        if setup.python:
+            pip = _isolated_env(venv, python, setup.python, log)
+        else:
+            pip = [python, "-m", "pip", "install", "-q"]
+            if not os.path.exists(python):
+                # --without-pip: ensurepip fails on Kaggle; pip comes from the base packages.
+                _run([sys.executable, "-m", "venv", "--without-pip", venv], log)
+            purelib = subprocess.run([python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+                                     capture_output=True, text=True, check=True).stdout.strip()
+            os.makedirs(purelib, exist_ok=True)
+            with open(os.path.join(purelib, _BASE_PTH), "w", encoding="utf-8") as fh:
+                fh.write("\n".join(_base_package_dirs()) + "\n")
         env = dict(os.environ, **manifest["env"])
         env.pop("PYTHONPATH", None)   # the venv's own packages must come first
         if setup.requirements:
-            _run([python, "-m", "pip", "install", "-q", "-r", setup.requirements], log, env)
+            _run(pip + ["-r", setup.requirements], log, env)
         for args in setup.extra_pip:
-            _run([python, "-m", "pip", "install", "-q", *args], log, env)
+            _run(pip + list(args), log, env)
         manifest["python"] = python
         manifest["versions"] = subprocess.run(
             [python, "-c", "import torch, transformers; print(torch.__version__, transformers.__version__)"],
