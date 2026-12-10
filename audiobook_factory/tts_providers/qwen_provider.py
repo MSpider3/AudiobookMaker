@@ -168,6 +168,7 @@ _ASR_NEGATIVE_TTL_S: float = 900.0
 
 _DESIGN_CACHE_VERSION: int = 1
 _MIN_DESIGN_SECONDS: float = 1.0
+_BOOK_DESIGN_DIR: str = "designed_voice"   # in the book folder: the clip + transcript every resume clones
 # One or two neutral narration sentences (10-15 s of speech) per language.
 _CALIBRATION_TEXTS: dict[str, str] = {
     "english": (
@@ -1805,8 +1806,13 @@ class QwenTTSProvider(BaseTTSProvider):
             directory = os.path.join(_cache_root(), "designed_voices")
             wav_path = os.path.join(directory, f"{spec.key}.wav")
             meta_path = os.path.join(directory, f"{spec.key}.json")
+            book_dir = self._book_design_dir()
             with _file_lock(os.path.join(directory, f"{spec.key}.lock")):
                 meta = None if force else self._read_design_meta(wav_path, meta_path, spec)
+                if meta is None and not force and book_dir:
+                    # A resumed book on a fresh machine: the clip kept in the book folder wins over a re-design.
+                    self._copy_design(book_dir, directory, spec.key, overwrite=True)
+                    meta = self._read_design_meta(wav_path, meta_path, spec)
                 if meta is None:
                     import soundfile as sf
 
@@ -1842,12 +1848,32 @@ class QwenTTSProvider(BaseTTSProvider):
                     logger.info("[QwenTTS] Designed voice saved to %s (%.1f s).", wav_path, meta["duration"])
                 else:
                     logger.info("[QwenTTS] Reusing the designed voice %s on %s.", wav_path, self._device)
+                if book_dir:
+                    self._copy_design(directory, book_dir, spec.key, overwrite=force)
 
             memo = (wav_path, spec.text, int(meta["sample_rate"]))
             if len(self._design_memo) >= 16:
                 self._design_memo.clear()
             self._design_memo[spec.key] = memo
             return memo
+
+    def _book_design_dir(self) -> str:
+        """``<output_dir>/designed_voice`` once the book folder exists, else ''."""
+        output_dir = str(getattr(self.config, "output_dir", "") or "")
+        return os.path.join(output_dir, _BOOK_DESIGN_DIR) if output_dir and os.path.isdir(output_dir) else ""
+
+    @staticmethod
+    def _copy_design(source: str, target: str, key: str, overwrite: bool = False) -> None:
+        """Copies a designed clip and its transcript record between the cache and the book folder."""
+        try:
+            os.makedirs(target, exist_ok=True)
+            for suffix in (".wav", ".json"):   # the JSON marks the pair complete, so it goes last
+                src, dst = os.path.join(source, key + suffix), os.path.join(target, key + suffix)
+                if os.path.isfile(src) and (overwrite or not os.path.isfile(dst)):
+                    with open(src, "rb") as fh:
+                        _atomic_write_bytes(dst, fh.read())
+        except OSError as exc:   # a read-only book folder only loses the resume copy
+            logger.warning("[QwenTTS] Could not copy the designed voice to %s: %s", target, exc)
 
     @staticmethod
     def _read_design_meta(wav_path: str, meta_path: str, spec: _DesignSpec) -> dict[str, Any] | None:
