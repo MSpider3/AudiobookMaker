@@ -163,3 +163,25 @@ def test_two_books_stopped_in_one_session_share_one_archive(tmp_path):
         manifest = json.loads(zf.read(".abm_archive.json"))
     assert any(n.startswith("Book A/") for n in names) and any(n.startswith("Book B/") for n in names)
     assert manifest["output_root"] == str(root)
+
+
+def test_single_book_archive_restores_into_the_book_folder_in_a_fresh_session(tmp_path):
+    import json
+
+    out = tmp_path / "old" / "audiobook_output" / "My Book"
+    out.mkdir(parents=True)
+    (out / "generation_progress.json").write_text("{}")
+    clock = _Clock()
+    guard = SessionGuard(
+        CancelToken(), str(out), lambda _m: None, env={"KAGGLE_KERNEL_RUN_TYPE": "Batch"}, clock=clock,
+        notify_fn=lambda *a: None, start_epoch=clock.now, archive_dir=str(tmp_path / "arch"),
+    )
+    clock.now += 12 * _HOUR
+    assert guard.check() is True
+    archive = guard.finish()
+    # What the notebook restore cell does in a fresh session: the manifest's folder is the output base.
+    import progress_archive
+    fresh = tmp_path / "new" / "audiobook_output"
+    progress_archive.unpack(archive, str(fresh))
+    assert (fresh / "My Book" / "generation_progress.json").is_file()
+    assert json.loads(zipfile.ZipFile(archive).read(".abm_archive.json"))["output_root"] == str(out.parent)

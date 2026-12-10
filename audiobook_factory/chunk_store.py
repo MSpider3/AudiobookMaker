@@ -27,7 +27,7 @@ from audiobook_factory.progress_io import read_progress_file, update_chapter_fie
 logger = logging.getLogger(__name__)
 
 CHUNK_DIR_NAME: str = ".temp_chunks"
-_CHAPTER_DIR_RE = re.compile(r"^abm_ch\d+$")
+_CHAPTER_DIR_RE = re.compile(r"^abm_ch(\d+)$", re.ASCII)
 _PREFERRED_EXT: str = ".flac"
 _CHUNK_EXTS: tuple[str, ...] = (".flac", ".wav")
 _EDITS_KEY: str = "chunk_edits"
@@ -132,7 +132,8 @@ def finish_book(output_dir: str, *, running: bool = False) -> int:
     """Deletes the kept chunks of a book; returns the number of chapter folders removed.
 
     Only ``.temp_chunks/abm_chNNN`` folders go: never the book, the chapter
-    files, subtitles or the progress file.
+    files, subtitles or the progress file. Chapters the progress file lists as
+    not completed keep theirs: they resume from those chunks.
 
     Raises:
         EditRefused: The book is being generated.
@@ -145,9 +146,17 @@ def finish_book(output_dir: str, *, running: bool = False) -> int:
         names = os.listdir(root)
     except OSError:
         return 0
+    try:
+        listed = read_progress_file(os.path.join(output_dir, "generation_progress.json")).get("chapters", [])
+        unfinished = {str(c.get("num")) for c in listed if isinstance(c, dict) and c.get("status") != "completed"}
+    except (FileNotFoundError, ValueError):
+        unfinished = set()  # no progress file: nothing to resume, delete all
     for name in names:
         target = os.path.join(root, name)
-        if _CHAPTER_DIR_RE.match(name) and os.path.isdir(target) and not os.path.islink(target):
+        match = _CHAPTER_DIR_RE.match(name)
+        if match and str(int(match.group(1))) in unfinished:
+            continue
+        if match and os.path.isdir(target) and not os.path.islink(target):
             shutil.rmtree(target, ignore_errors=True)
             removed += 1
     try:
@@ -159,6 +168,12 @@ def finish_book(output_dir: str, *, running: bool = False) -> int:
 
 # ── Edits ─────────────────────────────────────────────────────────────────────
 
+def is_index(value: Any) -> bool:
+    """True when ``str(value)`` is plain ASCII digits (``'\u00b2'.isdigit()`` is True but ``int()`` rejects it)."""
+    text = str(value).strip()
+    return text.isascii() and text.isdecimal()
+
+
 def normalize_redo(raw: Any) -> dict[int, list[int]]:
     """``config.redo_chunks`` as ``{chapter: sorted chunk indices}``; junk entries are ignored.
 
@@ -168,10 +183,10 @@ def normalize_redo(raw: Any) -> dict[int, list[int]]:
     if not isinstance(raw, dict):
         return out
     for key, value in raw.items():
-        if not str(key).strip().isdigit():
+        if not is_index(key):
             continue
         items = value if isinstance(value, (list, tuple, set)) else []
-        out[int(key)] = sorted({int(i) for i in items if str(i).strip().isdigit()})
+        out[int(key)] = sorted({int(i) for i in items if is_index(i)})
     return out
 
 
@@ -183,7 +198,7 @@ def edits_of(entry: Any) -> dict[int, dict[str, str]]:
         return edits
     for key, value in raw.items():
         if (
-            str(key).isdigit() and isinstance(value, dict)
+            is_index(key) and isinstance(value, dict)
             and isinstance(value.get("original"), str) and isinstance(value.get("text"), str)
             and value["text"].strip()
         ):
@@ -229,7 +244,7 @@ def _entry(prog_path: str, chapter: int) -> dict[str, Any]:
 def entry_flags(prog_path: str, chapter: int) -> list[dict[str, Any]]:
     """The ``flagged_chunks`` stored for a chapter."""
     flags = _entry(prog_path, chapter).get("flagged_chunks") or []
-    return [f for f in flags if isinstance(f, dict) and str(f.get("chunk", "")).isdigit()]
+    return [f for f in flags if isinstance(f, dict) and is_index(f.get("chunk", ""))]
 
 
 def save_edit(
@@ -296,7 +311,7 @@ def list_chunks(
     planned = (planner or planned_chunk_texts)(config, chapter)
     overrides, _stale = resolve_overrides(edits_of(entry), planned)
     flags = {int(f["chunk"]): str(f.get("reason", "")) for f in (entry.get("flagged_chunks") or [])
-             if isinstance(f, dict) and str(f.get("chunk", "")).isdigit()}
+             if isinstance(f, dict) and is_index(f.get("chunk", ""))}
     temp_dir = os.path.join(config.output_dir, CHUNK_DIR_NAME, f"abm_ch{num:03d}")
     chunks = [
         ChunkInfo(

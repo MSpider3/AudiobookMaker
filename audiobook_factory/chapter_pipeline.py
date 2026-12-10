@@ -99,6 +99,14 @@ def _validate_chunk_file(path: str) -> bool:
     """
     if not os.path.exists(path):
         return False
+    if path.lower().endswith(".flac"):
+        # FLAC compresses silence to a few dozen bytes, so judge it by its frame count.
+        try:
+            import soundfile as sf
+            return sf.info(path).frames > 0
+        except Exception as exc:
+            logger.warning("Unreadable FLAC chunk %s (%s); treating as corrupted.", path, exc)
+            return False
     size = os.path.getsize(path)
     if size < _MINIMUM_CHUNK_WAV_BYTES:
         logger.warning(
@@ -771,6 +779,8 @@ def run_chapter_pipeline(
     device_providers: dict[str, BaseTTSProvider] = {}
     if pending_count == 0:
         pass  # rebuilding from cached chunks: no synthesis, so no GPU is needed
+    elif pool is None:
+        raise RuntimeError(f"{pending_count} chunk(s) need synthesis but no TTS engine was loaded (rebuild-only run).")
     elif isinstance(pinned_device, str):
         # One GPU: the pinned one if it frees up quickly, else any free one.
         provider = pool.acquire(cancel_token=cancel_token, preferred_device=pinned_device)

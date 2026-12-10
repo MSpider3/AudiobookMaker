@@ -9,6 +9,7 @@ import os
 import queue
 import shutil
 import sys
+import tempfile
 
 import numpy as np
 import pytest
@@ -378,3 +379,69 @@ def test_chunk_audio_is_served_from_outside_the_hidden_chunk_folder(tmp_path):
 
     assert ".temp_chunks" not in copy and open(copy, "rb").read() == b"fLaC-bytes"
     assert ui_chunk_editor._playable_copy("") == "" and ui_chunk_editor._playable_copy(str(tmp_path / "gone.flac")) == ""
+
+
+class TestVoiceClipKeptWithTheBook:
+
+    def test_clip_is_copied_into_the_book_and_saved_in_the_settings(self, book, tmp_path):
+        upload = tmp_path / "gradio" / "clip.wav"
+        upload.parent.mkdir()
+        shutil.copyfile(_VOICE, upload)
+        cfg = _config(book, voice_file=str(upload))
+        _install(cfg)
+        _run(cfg, [_chapter(1)])
+        kept = os.path.join(book, "voice", "clip.wav")
+        assert os.path.isfile(kept)
+        assert _progress(book)["settings"]["voice_file"] == kept
+
+    def test_failed_copy_keeps_the_original_and_warns(self, book, tmp_path, monkeypatch):
+        from audiobook_factory import pipeline
+        monkeypatch.setattr(pipeline.shutil, "copyfile", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+        logs: list[str] = []
+        cfg = _config(book)
+        assert pipeline._stash_voice_clip(cfg, logs.append).voice_file == _VOICE
+        assert logs and "disk full" in logs[0]
+
+    def test_rebuild_needs_neither_the_clip_nor_the_engine(self, book, tmp_path):
+        upload = tmp_path / "clip.wav"
+        shutil.copyfile(_VOICE, upload)
+        cfg = _config(book, voice_file=str(upload))
+        _install(cfg)
+        files, _ = _run(cfg, [_chapter(1)])
+        os.remove(files[0])
+        GPUPoolManager.instance().shutdown()  # an engine load would now fail the test
+        gone = _config(book, voice_file=str(tmp_path / "missing.wav"), redo_chunks={1: []})
+        redone, logs = _run(gone, [_chapter(1)])
+        assert os.path.exists(redone[0])
+        assert any("TTS engine is not loaded" in line for line in logs)
+        assert GPUPoolManager.instance()._pools == {}
+
+
+class TestFinishKeepsUnfinishedChapters:
+
+    def test_unfinished_chapter_keeps_its_resume_chunks(self, tmp_path):
+        for num in (1, 2):
+            d = tmp_path / ".temp_chunks" / f"abm_ch{num:03d}"
+            d.mkdir(parents=True)
+            (d / "x.flac").write_bytes(b"c")
+        (tmp_path / "generation_progress.json").write_text(json.dumps({"chapters": [
+            {"num": 1, "status": "completed"}, {"num": 2, "status": "pending"}]}))
+        assert chunk_store.finish_book(str(tmp_path)) == 1
+        assert os.listdir(tmp_path / ".temp_chunks") == ["abm_ch002"]
+
+
+def test_preview_copies_go_to_one_private_folder(tmp_path):
+    src = tmp_path / "a.flac"
+    src.write_bytes(b"x")
+    first = ui_chunk_editor._playable_copy(str(src))
+    second = ui_chunk_editor._playable_copy(str(src))
+    folder = os.path.dirname(first)
+    assert folder == os.path.dirname(second) and os.path.basename(folder).startswith("abm_chunk_preview_")
+    assert folder != os.path.join(tempfile.gettempdir(), "abm_chunk_preview")
+    assert (os.stat(folder).st_mode & 0o077) == 0
+
+
+def test_superscript_digits_are_skipped_not_a_crash():
+    assert chunk_store.normalize_redo({"²": [1], "2": ["²", "3"]}) == {2: [3]}
+    assert chunk_store.edits_of({"chunk_edits": {"²": {"original": "a", "text": "b"}}}) == {}
+    assert not chunk_store.is_index("²") and chunk_store.is_index(" 7 ")

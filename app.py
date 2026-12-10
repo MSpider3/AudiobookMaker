@@ -2159,9 +2159,17 @@ def _remake_chunks(book_dir: str, redo_map: dict[int, list[int]], request: Any) 
         force_reprocess=False, preview_mode=False,
     )
     cfg = AudiobookConfig.from_dict(settings)
-    problem = _voice_problem(cfg)
-    if problem:
-        return problem
+    # Re-mastering kept chunks needs neither the clip nor the model.
+    rebuild_only = bool(redo_map) and not any(redo_map.values())
+    if not rebuild_only:
+        if cfg.voice_file and not cfg.voice_preset and not os.path.isfile(cfg.voice_file):
+            return (
+                "⚠️ The narrator clip saved with this book is gone "
+                f"({cfg.voice_file}). Put the file back at that path, or use Rebuild chapter, which needs no clip."
+            )
+        problem = _voice_problem(cfg)
+        if problem:
+            return problem
 
     def load_chapters(run: _Run) -> list[ExtractedChapter]:
         return _load_cached_chapters_if_available(prog_path, None, run.add_log, session_id=session_id) or []
