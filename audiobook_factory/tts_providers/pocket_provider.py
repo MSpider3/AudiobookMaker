@@ -144,8 +144,9 @@ class PocketTTSProvider(BaseTTSProvider):
                 model = model.to(self._device)
             if not getattr(model, "has_voice_cloning", True):
                 logger.warning(
-                    "[Pocket] The voice-cloning model could not be downloaded (accept the terms at "
-                    "https://huggingface.co/%s and log in with an HF token). Using %s: built-in voices only.",
+                    "[Pocket] Voice cloning needs the gated model: accept its licence at "
+                    "https://huggingface.co/%s and set HF_TOKEN; using a built-in voice (%s, built-in voices only), "
+                    "so the narrator will not sound like the reference clip.",
                     _GATED_MODEL, _OPEN_MODEL,
                 )
             self._model, self._language, self._states = model, language, {}

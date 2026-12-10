@@ -4,8 +4,9 @@ audiobook_factory/tts_providers/chatterbox_provider.py
 Chatterbox Multilingual v3 (Resemble AI): voice cloning from a short clip in
 23 languages. Code and weights MIT (HF ``ResembleAI/chatterbox``, not gated).
 
-Upstream: https://github.com/resemble-ai/chatterbox (package ``chatterbox-tts``
-0.1.7). It pins torch 2.6.0 and transformers 5.2.0, which the main environment
+Upstream: https://github.com/resemble-ai/chatterbox (package ``chatterbox-tts``;
+the v3 checkpoint option is only on master, not in PyPI 0.1.7, so it is pinned to a
+master commit). It pins torch 2.6.0 and transformers 5.2.0, which the main environment
 cannot share, so it always runs in an environment of its own
 (``engine_envs install chatterbox``). The upstream README calls the project
 retired research (Aug 2026): it works, but expect no further updates.
@@ -15,6 +16,7 @@ upstream. fp32 (no official fp16); the 0.5B model fits a T4.
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import threading
 from typing import TYPE_CHECKING, Any
@@ -40,6 +42,18 @@ _LANGUAGE_CODES: dict[str, str] = {
 }
 
 
+def _load_model(model_cls: Any, device: str) -> Any:
+    """Load with the v3 checkpoint when this install's ``from_pretrained`` accepts ``t3_model``."""
+    try:
+        accepted = inspect.signature(model_cls.from_pretrained).parameters
+    except (TypeError, ValueError):   # no introspectable signature: try v3 and let it fail loudly
+        accepted = {"t3_model": None}
+    if "t3_model" in accepted or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in accepted.values()):
+        return model_cls.from_pretrained(device, t3_model=_T3_MODEL)
+    logger.warning("Chatterbox v3 not available in this install; using v2")
+    return model_cls.from_pretrained(device)
+
+
 class ChatterboxProvider(BaseTTSProvider):
     """Chatterbox Multilingual v3 bound to one device."""
 
@@ -60,7 +74,7 @@ class ChatterboxProvider(BaseTTSProvider):
         transcript="unused",
         supports_batch=False,
         supports_seed=True,
-        pip_requirements=("chatterbox-tts==0.1.7",),
+        pip_requirements=("chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@ab55923c27757c90cfcc407baa57dc25a7d25217",),
         install_notes=(
             "Own environment on Python 3.12 (built with uv): python -m audiobook_factory.engine_envs install "
             "chatterbox. Weights (~3 GB) download on first use. Runs in fp32."
@@ -95,7 +109,7 @@ class ChatterboxProvider(BaseTTSProvider):
                 ) from exc
             self.bind_device()
             logger.info("[Chatterbox] Loading %s (%s) on %s...", _MODEL_ID, _T3_MODEL, self._device)
-            self._model = ChatterboxMultilingualTTS.from_pretrained(self._device, t3_model=_T3_MODEL)
+            self._model = _load_model(ChatterboxMultilingualTTS, self._device)
             logger.info("[Chatterbox] Ready on %s.", self._device)
 
     def cleanup(self) -> None:

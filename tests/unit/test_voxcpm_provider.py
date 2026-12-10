@@ -79,7 +79,7 @@ class TestVoxCPM:
     def test_registered_with_aliases(self):
         assert canonical_name("voxcpm") == canonical_name("VoxCPM2") == "voxcpm"
         info = get_tts_provider("voxcpm", AudiobookConfig(), device="cpu").info()
-        assert info.license == "Apache-2.0" and info.commercial_use and info.native_sample_rate == 48000
+        assert info.license == "Apache-2.0" and info.commercial_use and info.native_sample_rate == 48000 and info.min_vram_gb == 12.0
         assert info.supports_voice_clone and not info.supports_voice_preset and info.transcript == "optional"
 
     def test_returns_48k_audio(self, voxcpm):

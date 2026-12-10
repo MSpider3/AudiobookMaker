@@ -71,6 +71,24 @@ class TestChatterbox:
         _provider().synthesize("Text.", _voice(), return_bytes=True)
         assert _FakeChatterbox.instances[-1].t3_model == "v3"
 
+    def test_falls_back_to_v2_when_install_has_no_t3_model(self, chatterbox, monkeypatch, caplog):
+        loads: list[tuple] = []
+
+        def old_from_pretrained(device):   # PyPI 0.1.7 signature
+            loads.append((device,))
+            return _FakeChatterbox()
+
+        monkeypatch.setattr(_FakeChatterbox, "from_pretrained", staticmethod(old_from_pretrained))
+        with caplog.at_level("WARNING"):
+            _, duration = _provider().synthesize("Text.", _voice(), return_bytes=True)
+        assert loads == [("cpu",)] and duration == pytest.approx(1.0)
+        assert "Chatterbox v3 not available in this install; using v2" in caplog.text
+
+    def test_no_warning_when_v3_is_available(self, chatterbox, caplog):
+        with caplog.at_level("WARNING"):
+            _provider().synthesize("Text.", _voice(), return_bytes=True)
+        assert "v3 not available" not in caplog.text
+
     @pytest.mark.parametrize("language, code", [("English", "en"), ("german", "de"), ("Chinese", "zh")])
     def test_book_language_is_the_language_id(self, chatterbox, language, code):
         audio, duration = _provider(language=language).synthesize("Some text.", _voice(), return_bytes=True)
