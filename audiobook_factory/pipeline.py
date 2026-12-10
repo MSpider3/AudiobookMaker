@@ -919,31 +919,11 @@ def run_pipeline(
             )
             log(f"[Pipeline] ⚠ Single-file output skipped: chapter(s) {missing} missing or failed. Chapter files kept.")
         elif config.single_file_mode and len(output_files) > 1:
-            log("\n[Pipeline] 📦 Combining chapters into a single file...")
-            titles = {num: chapter.title for num, chapter in tasks}
-            try:
-                full_path = _combine_chapters(
-                    config, output_files, [titles.get(output_order.get(p, 0), "") for p in output_files]
-                )
-                log(f"[Pipeline] 📦 Combined file created: {os.path.basename(full_path)}")
-                still_flagged = _chapters_with_flags(prog_path_out, tasks)
-                if still_flagged:
-                    # "Redo flagged chunks" rebuilds the book from these files.
-                    log(
-                        f"[Pipeline] Chapter files kept: chapter(s) {still_flagged} have flagged chunks "
-                        "that can be redone on their own."
-                    )
-                for p in output_files if not still_flagged else []:
-                    try:
-                        os.remove(p)
-                    except OSError as exc:
-                        log(
-                            f"[Pipeline] ⚠ Could not delete chapter file {os.path.basename(p)} ({exc}). "
-                            "Delete it by hand, or re-runs will not see the book as already complete."
-                        )
-                output_files = [full_path]
-            except Exception as e:
-                log(f"[Pipeline] ❌ Failed to combine: {e}")
+            output_files = _combine_single_file(
+                config, output_files, [output_order.get(p, 0) for p in output_files],
+                {num: chapter.title for num, chapter in tasks},
+                subtitle_futures, cancel, prog_path_out, tasks, log,
+            )
 
         log(f"\n[Pipeline] ✅ Complete — {len(output_files)} file(s) generated.")
         return output_files
@@ -955,6 +935,119 @@ def run_pipeline(
         _await_subtitle_futures(subtitle_futures, cancel)
         if verifier is not None:
             verifier.close()
+
+
+def _combine_single_file(
+    config: AudiobookConfig,
+    files: list[str],
+    chapter_nums: list[int],
+    titles: dict[int, str],
+    subtitle_futures: list[tuple[int, concurrent.futures.Future]],
+    cancel: CancelToken | None,
+    prog_path: str,
+    tasks: list[tuple[int, ExtractedChapter]],
+    log: Callable[[str], None],
+) -> list[str]:
+    """Combines chapter audio (and subtitles) into one book; returns the output files.
+
+    Chapter subtitles are awaited first so they exist before they are merged.
+    Chapter files are deleted after a successful combine unless chapters still
+    have flagged chunks; a chapter's subtitle file of a type is deleted only
+    when the book subtitle file of that type was written. On failure the
+    chapter files are all kept.
+    """
+    log("\n[Pipeline] 📦 Combining chapters into a single file...")
+    _await_subtitle_futures(subtitle_futures, cancel)
+    durations: list[float] = []
+    try:
+        full_path = _combine_chapters(
+            config, files, [titles.get(n, "") for n in chapter_nums], durations_out=durations
+        )
+        log(f"[Pipeline] 📦 Combined file created: {os.path.basename(full_path)}")
+    except Exception as e:
+        log(f"[Pipeline] ❌ Failed to combine: {e}")
+        return files
+    chapter_subs = [
+        {ext: path for ext, path in (
+            (e, os.path.join(config.output_dir, make_safe_filename(titles.get(n, ""), n, config.output_dir, e)))
+            for e in _enabled_subtitle_exts(config)
+        ) if os.path.exists(path)}
+        for n in chapter_nums
+    ]
+    book_exts = _write_book_subtitles(config, chapter_subs, durations, full_path)
+    for ext in book_exts:
+        log(f"[Pipeline] 📝 Book subtitles written: {os.path.basename(os.path.splitext(full_path)[0] + ext)}")
+    still_flagged = _chapters_with_flags(prog_path, tasks)
+    if still_flagged:
+        # "Redo flagged chunks" rebuilds the book from these files.
+        log(
+            f"[Pipeline] Chapter files kept: chapter(s) {still_flagged} have flagged chunks "
+            "that can be redone on their own."
+        )
+        return [full_path]
+    for p in files:
+        try:
+            os.remove(p)
+        except OSError as exc:
+            log(
+                f"[Pipeline] ⚠ Could not delete chapter file {os.path.basename(p)} ({exc}). "
+                "Delete it by hand, or re-runs will not see the book as already complete."
+            )
+    for subs in chapter_subs:
+        for ext in book_exts:
+            if ext in subs:
+                try:
+                    os.remove(subs[ext])
+                except OSError as exc:
+                    logger.warning("Could not delete chapter subtitle %s: %s", subs[ext], exc)
+    return [full_path]
+
+
+def _enabled_subtitle_exts(config: AudiobookConfig) -> list[str]:
+    """Subtitle extensions the config exports."""
+    return [e for e, on in ((".lrc", config.export_lrc), (".srt", config.export_srt),
+                            (".vtt", config.export_vtt)) if on]
+
+
+def _write_book_subtitles(
+    config: AudiobookConfig,
+    chapter_subs: list[dict[str, str]],
+    durations: list[float],
+    full_path: str,
+) -> list[str]:
+    """Merges chapter subtitles into one file per type next to the combined audio.
+
+    Reuses ``scripts/combine_book.py`` (loaded by path; it stays standalone).
+    Never raises: a failure logs a warning and returns no extensions.
+
+    Args:
+        chapter_subs: Per chapter (in book order), extension -> existing subtitle path.
+        durations: Chapter durations in seconds, as used for the chapter markers.
+        full_path: The combined audio file.
+
+    Returns:
+        Extensions (e.g. ``".srt"``) for which a book subtitle file was written.
+    """
+    if not any(chapter_subs) or len(durations) != len(chapter_subs):
+        return []
+    try:
+        import importlib.util
+
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "scripts", "combine_book.py")
+        spec = importlib.util.spec_from_file_location("_combine_book_script", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        chapters = [
+            module.Chapter(number=i, title="", subtitles=subs, seconds=sec)
+            for i, (subs, sec) in enumerate(zip(chapter_subs, durations), 1)
+        ]
+        book = module.Book(title=config.book_title, author=config.author)
+        written = module.combine_subtitles(chapters, book, full_path)
+        return [os.path.splitext(p)[1] for p in written]
+    except Exception as exc:
+        logger.warning("Could not combine chapter subtitles into book subtitles: %s", exc)
+        return []
 
 
 def _chapter_files_on_disk(config: AudiobookConfig, tasks: list[tuple[int, ExtractedChapter]]) -> bool:
@@ -1178,7 +1271,12 @@ def _combined_book_path(config: AudiobookConfig) -> str:
     )
 
 
-def _combine_chapters(config: AudiobookConfig, files: list[str], titles: list[str]) -> str:
+def _combine_chapters(
+    config: AudiobookConfig,
+    files: list[str],
+    titles: list[str],
+    durations_out: list[float] | None = None,
+) -> str:
     """Joins chapter files into one audiobook file with chapter markers.
 
     Audio is stream-copied (no re-encode). Containers that carry chapters
@@ -1189,6 +1287,8 @@ def _combine_chapters(config: AudiobookConfig, files: list[str], titles: list[st
         config: AudiobookConfig of the run.
         files: Chapter audio files in reading order.
         titles: Chapter titles aligned with ``files``.
+        durations_out: If given, filled with each chapter's duration in seconds
+            (the span used for its chapter marker).
 
     Returns:
         Path of the combined file.
@@ -1224,6 +1324,8 @@ def _combine_chapters(config: AudiobookConfig, files: list[str], titles: list[st
             fh.write("\n[CHAPTER]\nTIMEBASE=1/1000\n")
             fh.write(f"START={start_ms}\nEND={end_ms}\n")
             fh.write(f"title={_ffmetadata_escape(title or os.path.splitext(os.path.basename(p))[0])}\n")
+            if durations_out is not None:
+                durations_out.append((end_ms - start_ms) / 1000)
             start_ms = end_ms
 
     with_chapters = fmt in _CHAPTER_MARKER_FORMATS
