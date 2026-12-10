@@ -18,7 +18,12 @@ An end-to-end AI audiobook generator with a **Gradio web UI** and a **Headless C
 - **Natural pacing** — a paragraph's sentences are spoken together, paragraphs get their own pause, and dialogue tags stay with their quote; subtitles keep sentence-level timing.
 - **Chunk verification** — every chunk is checked for truncation, runaway generation and silence (optionally transcribed with Whisper) and re-synthesized when it fails.
 - **Spoken-form text** — numerals, currency, dates, roman numerals and abbreviations are rewritten the way a narrator would read them (English).
-- **One-file audiobooks with chapter markers** — M4B/MP3 output with a navigable chapter list, cover and tags.
+- **One-file audiobooks with chapter markers** — M4B/MP3 output with a navigable chapter list, cover and tags (narrator, series, series number, year, description), single-file `.srt` / `.lrc` / `.vtt` subtitles, and an optional [Audiobookshelf](#-audiobookshelf-integration) `Author/Series/Title` folder.
+- **Done notifications** — ntfy, Telegram or email when a book finishes or fails ([how to set up](#-done-notifications)).
+- **Book queue, chunk editor, sampler** — queue several books, fix one chunk of a finished book, hear a sample or auto-tune settings before a full run ([details](#-queue-chunk-editor-and-sampler)).
+- **Cleaner book text** — HTML and Markdown input, EPUB footnotes (skip / inline / end), PDF page-number and hyphenation cleanup, a per-book pronunciation dictionary that warns about rules that cannot match.
+- **Quality checks** — optional voice-consistency check, ACX/Findaway-style retail report, optional spoken opening and closing credits.
+- **Kaggle / Colab session guard** — stops cleanly before the session limit and saves progress so you can resume ([details](#-session-guard-and-resuming)).
 - **Single-GPU VRAM Optimization & Dynamic Batching (`gpu_pool.py`)** — Configurable VRAM headroom (`vram_headroom_gb: float = 2.0`) to compute safe batch sizes on lower-memory GPUs (e.g. 8 GB cards). Includes preflight low-VRAM auto-detection warnings (<= 8.5 GB).
 - **Completion Validation & Top-Level Summary Finalizer (`pipeline.py`)** — Enforces minimum WAV file size guard (`_MINIMUM_CHAPTER_WAV_BYTES = 10_000`) and outputs a top-level `generation_summary` block (completed/failed counts, failed chapter numbers, ISO timestamp) to `generation_progress.json` upon run completion.
 - **WebSocket Keep-Alive & Session End Protocol** — Background keep-alive pings (15s) and dedicated `session_end` WebSocket events for cloud proxy reliability (Kaggle/Colab).
@@ -379,7 +384,7 @@ python cli.py generation_progress.json --force-reprocess
 | Flag | Description |
 |------|-------------|
 | `config_json` | Path to `generation_progress.json` (exported by the UI). Optional when `--book` is given. |
-| `--book` | Generate straight from a book file (EPUB, PDF, TXT, DOCX, ODT, MOBI). |
+| `--book` | Generate straight from a book file (EPUB, PDF, TXT, DOCX, ODT, MOBI, HTML, Markdown). |
 | `--book-path` | Book file to use with a JSON (for the cover, or when the JSON has no chapter text). |
 | `--chapters` | Only run these chapter numbers, e.g. `1-12` or `1,3,5`. |
 | `--redo` | Regenerate these chapters even if they are finished. |
@@ -391,6 +396,11 @@ python cli.py generation_progress.json --force-reprocess
 | `--single-file` | Combine all chapters into one file with chapter markers. |
 | `--speed`, `--pause`, `--para-pause`, `--max-len` | Narration pacing and chunk length. |
 | `--verify` | Check each chunk: `off`, `duration` (default) or `asr` (Whisper transcript). |
+| `--verify-voice` / `--min-voice-similarity` | Also re-make chunks that stop sounding like the narrator clip (off by default); similarity floor (default 0.5, ECAPA). |
+| `--footnotes` | EPUB footnotes: `skip` (default), `inline` (after their sentence) or `end` (under "Notes." at chapter end). |
+| `--no-pdf-cleanup` | Keep PDF page numbers, running headers and line-end hyphenation as extracted. |
+| `--book-credits` / `--retail-check` | Spoken opening and closing credits / write the ACX-style retail report. |
+| `--abs-library-dir` | Also place the finished book in this Audiobookshelf library as `Author/Series/Title`. |
 | `--gpu-count`, `--batch-size` | GPUs to use and chunks per batch (0 = automatic). |
 | `--parallel-mode` | `chunks` (all GPUs share one chapter, default), `chapters` (one chapter per GPU) or `auto` (short chapters one per GPU, long ones shared). |
 | `--dry-run` / `--list-providers` | Print the resolved configuration / the available engines, then exit. |
@@ -471,6 +481,7 @@ python combine_book.py part1.zip part2.zip more_chapters/ --progress generation_
 | **Other engines** | Each optional engine is installed in an environment of its own (`python -m audiobook_factory.engine_envs install <engine>`, or the notebooks' engine cell), so several can be installed in one session. Their downloads are large; delete the ones you no longer need. |
 | **Flash Attention** | T4 GPUs don't have `flash_attn` pre-installed. The app auto-detects this and uses PyTorch SDPA — generation still works flawlessly. |
 | **Rust Acceleration** | Pre-run check compiles `audiobook_rust` via `maturin`. If compilation fails, pure-Python fallbacks activate automatically. |
+| **Session guard** | On Kaggle and Colab the run stops cleanly before the session is killed and saves its progress; see [Session guard and resuming](#-session-guard-and-resuming). |
 | **Chunk-Level Resume** | Progress and chunk audio (`.temp_chunks/`) are cached to disk so you can resume interrupted cloud sessions without losing progress. |
 
 ---
@@ -478,12 +489,13 @@ python combine_book.py part1.zip part2.zip more_chapters/ --progress generation_
 ## 📋 Step-by-Step Usage
 
 ### 1. 📚 Book Tab
-1. Upload your book file (`.epub`, `.mobi`, `.pdf`, `.docx`, `.odt`, `.txt`)
+1. Upload your book file (`.epub`, `.mobi`, `.pdf`, `.docx`, `.odt`, `.txt`, `.html`, `.md`)
 2. **EPUB / MOBI with TOC** → A chapter checklist appears. Tick the chapters you want to convert. Use *Select All* / *Deselect All* for quick bulk selection.
 3. **PDF / DOCX / ODT / MOBI (no TOC)** → Enter page ranges, e.g. `1-50, 51-120, 121-250`. Each range becomes a separate chapter file.
 4. **TXT** → No page structure; the whole file becomes one audio file automatically.
 5. **Language Selection** → Choose the language of your book from the dropdown. This tells the TTS engine which phonetic dictionary to use.
-6. Fill in book title, author, choose output format and LUFS loudness target.
+6. Fill in book title, author, choose output format and LUFS loudness target. Narrator, series, series number, year and description are optional; an EPUB fills in what it knows, and you can edit them. They are written as tags (M4B/MP3; Audiobookshelf reads narrator, series and year from them).
+7. **Audiobookshelf library folder** *(optional)*: when set, the finished book is also placed there as `Author/Series/Title/` with the audio, `cover.jpg` and a `metadata.json`. It only lays out files; nothing is uploaded to a server.
 
 > **Tip:** Your chapter selection is automatically saved to `generation_progress.json` when generation starts. Upload that file later to restore your exact chapter picks without re-selecting.
 
@@ -523,6 +535,10 @@ Click **▶ Preview Processed Audio** to hear the result, then **💾 Use as nar
   N\.E\.==north east
   Dr\.==Doctor
   ```
+- **Check each chunk / Voice consistency check** — see [Voice consistency check](#-voice-consistency-check).
+- **Footnotes (EPUB)** — `skip` (default) leaves them out, `inline` reads each right after its sentence, `end` reads them under "Notes." at the end of the chapter.
+- **Clean PDF text** (on by default) — drops page numbers and running headers, joins words hyphenated across lines and rejoins paragraphs broken across pages. Turn it off to keep the text as extracted. Scanned PDFs still need OCR first.
+- **Per-book pronunciation table** — the *Pronunciation fixes* accordion holds a table of `find -> say` rules saved with the book (the `.txt` file above is merged in; the table wins). Before a run, rules that are not valid regular expressions or never match the book's text are warned about in the log. With the transcript check (`asr`), repeated word mix-ups are listed at the end of the run as suggestions; they are never applied for you. *Audition* speaks a sentence with the rules applied.
 - **Resume / Sync Progress** — Upload an existing `generation_progress.json` to resume a previous session. All settings (voice, model, format, chapter selection) are automatically restored to the UI.
 
 ### 5. 🚀 Generate Tab
@@ -534,6 +550,43 @@ Click **▶ Preview Processed Audio** to hear the result, then **💾 Use as nar
    - **Checked (default):** If a chapter is marked `completed` in the progress JSON but the audio file is missing on disk, it will be automatically re-generated.
    - **Unchecked:** Chapters marked completed but with missing files are silently skipped — useful when files exist in a different location.
 6. When complete, download individual chapter files or use **⬇ Download All (ZIP)**
+
+Options on this tab:
+- **Combine into a single file** with **SRT / LRC / WebVTT** ticked also writes one subtitle file for the whole book next to it (`<Book>.srt` etc.), every line at its place in the book.
+- **Spoken opening and closing credits** reads title, author and narrator as two extra short chapters ("Opening Credits", "Closing Credits"). They only go round a whole book, not a chapter selection.
+- **Retail (ACX-style) check report** writes `<Book> - retail check.txt` next to the book: loudness, peaks, noise floor, room tone at the start and end, file length and MP3 bitrate against the published ACX limits. It lists failures, never changes audio and never blocks a run. Treat it as a pre-check, not as acceptance by ACX or Findaway.
+
+### 🔔 Done notifications
+
+AudiobookMaker can tell you when a book is done or has failed (a cancelled run sends nothing). Settings come from environment variables only, never from the config or progress JSON, so they are not shared when you share a JSON. Each channel is optional and independent; a failed notification never fails the book.
+
+| Channel | Variables |
+|---------|-----------|
+| ntfy | `ABM_NTFY_URL` (e.g. `https://ntfy.sh/my-topic`), optional `ABM_NTFY_TOKEN` |
+| Telegram | `ABM_TELEGRAM_BOT_TOKEN`, `ABM_TELEGRAM_CHAT_ID` |
+| Email | `ABM_SMTP_HOST`, `ABM_SMTP_TO`, optional `ABM_SMTP_PORT` (default 587), `ABM_SMTP_USER`, `ABM_SMTP_PASSWORD`, `ABM_SMTP_FROM` |
+
+```bash
+export ABM_NTFY_URL=https://ntfy.sh/my-private-topic
+```
+
+Tokens and passwords are never written to the log. Use `https://` URLs: a token is not sent over plain `http://`. On Kaggle/Colab set the variables in a notebook cell (`os.environ[...] = ...`) and do not save them in a shared notebook.
+
+### 🎚️ Queue, chunk editor and sampler
+
+- **Book queue tab** *(local desktop only; hidden on Kaggle/Colab and in multi-user mode)*: add the current book with its settings (**Add current book**), reorder, then **Run queue**. Books run one after another; a failed book is marked failed and the queue goes on, **Cancel current book** leaves the rest pending. Books can use different engines: the previous engine's GPU memory is freed before the next one loads. The queue lives in memory only, so closing the app empties it.
+- **Chunks tab** *(hidden in multi-user mode)*: finished chapters keep their chunk audio (24-bit FLAC in `.temp_chunks/`) so you can fix a single sentence. Pick book, chapter and chunk, edit the text, then **Remake this chunk** (re-speaks only that chunk and rebuilds the chapter and single-file book), **Save text only**, or **Rebuild chapter** (re-joins the chapter from its chunks, no TTS model is loaded). **Finish book, delete chunks** frees the disk: it deletes the kept chunks of finished chapters only; unfinished chapters keep theirs so they can resume. Refused while the book is generating. The narrator clip and cover are kept in the book folder (`voice/`) so a later remake sounds the same.
+- **Sampler tab**: **Make sample** speaks the start of the book (or one paragraph in several engines) before a full run. **Auto-tune on chapter 1** tries about four settings on a 2-3 minute slice of chapter 1, scores them (Whisper word errors and voice similarity to the narrator clip) and offers the best with **Use this**; nothing changes until you click it. Not available while a book is generating.
+
+### 🎯 Voice consistency check
+
+*Advanced tab, off by default.* With **Voice consistency check** on, each chunk is compared with the narrator clip (speaker embedding: SpeechBrain ECAPA, or `microsoft/wavlm-base-plus-sv` when SpeechBrain is not available) and chunks below the floor are re-made like chunks that fail the Whisper check. Needs a reference clip, so engines with only built-in voices skip it, as do chunks under 2 s (too short to compare). The default floor is **0.5** for ECAPA (WavLM uses its own scale, default 0.86; a floor you set is mapped onto it). Measured on real chunks of one voice: ECAPA min 0.38, median 0.78, max 0.85 (the low ones are 1-3 word chunks), other speakers -0.03 to 0.10; WavLM 0.90-0.99 against 0.53-0.69 for other speakers. Lower the floor if good chunks are re-made too often.
+
+### ⏱️ Session guard and resuming
+
+On Kaggle and Colab a guard stops the run cleanly at about **11 h 15 min (Kaggle, session limit 12 h)** or **10 h 30 min (Colab)** after the session started: it finishes the current chunk, packs the progress into `abm_progress.zip` (in `/kaggle/working/` or `/content/`, and also into `MyDrive/AudiobookMaker` on Colab when Drive is mounted) and sends a notification. Set `ABM_SESSION_GUARD=0` to turn it off, or `ABM_SESSION_DEADLINE_MIN=N` to change the time. Local runs never stop early.
+
+To resume: in the next session add the saved output (Kaggle: *Add Input* -> your notebook's output or a dataset made from it) and set `RESTORE_FROM` in the notebook's **Restore progress** cell, then generate again. Finished chapters and kept chunks are reused. You can also run **Save progress** by hand at any time.
 
 ---
 
@@ -585,6 +638,8 @@ Edit `audiobook_factory/voice_preprocessor.py`:
 | DOCX | ❌ | Page-range picker |
 | ODT | ❌ | Page-range picker |
 | TXT | ❌ | Whole book |
+| HTML (`.html`, `.htm`) | ✅ By headings | Whole book |
+| Markdown (`.md`) | ✅ By `#` headings | Whole book |
 
 ---
 
@@ -606,6 +661,8 @@ Edit `audiobook_factory/voice_preprocessor.py`:
 1. **Drop the output folder** into your Audiobookshelf library directory
 2. Audiobookshelf will auto-scan and import it as a book
 3. Each chapter file has the correct **ID3 metadata** (title, author, album, track number) so chapter ordering and library display work correctly out of the box
+
+To lay the book out for you instead, fill in **Audiobookshelf library folder** (or `--abs-library-dir`): the finished book is placed in `Author/Series/Title/` (no series folder when there is no series) with `cover.jpg` and a `metadata.json` carrying title, author, narrator, series, year and description. The same fields are written as tags in the audio.
 
 Output filenames follow the `Chapter {N} - {Title}.mp3` pattern (`{NNNN} - {Title}.mp3` when the filesystem allows only short names). Audiobookshelf orders chapters by the track number tag.
 
@@ -629,6 +686,7 @@ Modern versions of Gradio implement sandbox security checks that restrict browse
 - **Books**: chapter detection for TXT, DOCX, ODT and PDF, real MOBI support, and correct chunking and sentence breaks for Chinese, Japanese, Korean, Hindi, French and Russian.
 - **Tools**: the CLI runs straight from a book file (`--book`), the API lists engines and serves result files, and the repository layout was tidied (`notebooks/`, `scripts/`).
 - **Licence**: relicensed from Apache-2.0 to AGPL-3.0-or-later.
+- **Release features**: book tags and Audiobookshelf export, single-file subtitles, done notifications, HTML/Markdown input, per-book pronunciation checks, footnote modes, PDF cleanup, retail report, credits, Kaggle/Colab session guard, local book queue, chunk editor, sampler with auto-tune, optional voice-consistency check.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
