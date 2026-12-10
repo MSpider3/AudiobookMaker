@@ -13,6 +13,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from audiobook_factory.config import CancelToken
+from audiobook_factory import session_guard
 from audiobook_factory.session_guard import SessionGuard, detect_environment
 
 _HOUR = 3600.0
@@ -104,3 +105,9 @@ def test_colab_without_drive_warns(tmp_path):
     guard.finish()
     assert any("not mounted" in line for line in logs)
     assert "Drive not mounted" in calls[0][2]
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/1/stat"), reason="Linux /proc only")
+def test_default_session_start_is_the_container_start_not_this_process():
+    # The run may live in a subprocess started hours into the session (start_api.py).
+    assert session_guard._process_start_epoch() <= session_guard._process_start_epoch("self") + 1.0

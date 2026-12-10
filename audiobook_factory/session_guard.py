@@ -10,7 +10,7 @@ Environment (all optional):
     ABM_SESSION_GUARD=0          turn the guard off
     ABM_SESSION_DEADLINE_MIN=N   minutes after session start to stop
     ABM_SESSION_START=EPOCH      session start (unix seconds); default is the
-                                 start of this process
+                                 start of the container's first process (PID 1)
 """
 
 from __future__ import annotations
@@ -46,10 +46,15 @@ def detect_environment(env: Mapping[str, str] | None = None) -> str:
     return "local"
 
 
-def _process_start_epoch() -> float:
-    """Start time of this process in unix seconds (Linux /proc); now if unavailable."""
+def _process_start_epoch(pid: str = "1") -> float:
+    """Start time of process *pid* in unix seconds (Linux /proc); now if unavailable.
+
+    PID 1 is the container's first process, started with the Kaggle/Colab session.
+    The run itself may be in a process started hours later (the notebook launches
+    start_api.py as a subprocess), so its own start time would put the deadline late.
+    """
     try:
-        with open("/proc/self/stat") as fh:
+        with open(f"/proc/{pid}/stat") as fh:
             fields = fh.read().rsplit(")", 1)[1].split()
         start_ticks = int(fields[19])  # field 22 overall; fields[0] is field 3
         with open("/proc/uptime") as fh:
