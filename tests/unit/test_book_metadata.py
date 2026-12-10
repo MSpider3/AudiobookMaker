@@ -76,6 +76,20 @@ class TestReadEpubMetadata:
         assert bm.read_epub_metadata(str(bad)) == {}
         assert bm.read_epub_metadata(str(tmp_path / "missing.epub")) == {}
 
+    def test_oversized_container_is_not_read(self, tmp_path, monkeypatch):
+        path = _epub(tmp_path, "")
+        monkeypatch.setattr(bm, "_MAX_OPF_BYTES", 10)
+        assert bm.read_epub_metadata(path) == {}
+
+    def test_unreadable_member_gives_empty_dict(self, tmp_path, monkeypatch):
+        path = _epub(tmp_path, "")
+
+        def encrypted(*a, **k):
+            raise RuntimeError("File is encrypted, password required for extraction")
+
+        monkeypatch.setattr(zipfile.ZipFile, "read", encrypted)
+        assert bm.read_epub_metadata(path) == {}
+
 
 def _cfg(tmp_path, **kw) -> AudiobookConfig:
     base = dict(book_title="My Book", author="Ann Author", narrator="Nora Reader",
@@ -124,6 +138,16 @@ class TestExport:
                    abs_library_dir=str(lib))
         book_dir = bm.export_to_audiobookshelf(cfg, self._files(tmp_path))
         assert book_dir and os.path.commonpath([book_dir, str(lib)]) == str(lib)
+
+    def test_library_that_is_the_output_folder_keeps_the_book(self, tmp_path):
+        lib = tmp_path / "lib"
+        book_dir = lib / "Ann Author" / "Saga" / "My Book"
+        book_dir.mkdir(parents=True)
+        f = book_dir / "book.mp3"
+        f.write_bytes(b"audio")
+        cfg = _cfg(tmp_path, abs_library_dir=str(lib))
+        assert bm.export_to_audiobookshelf(cfg, [str(f)]) == str(book_dir)
+        assert f.read_bytes() == b"audio"
 
     def test_off_when_library_empty(self, tmp_path):
         assert bm.export_to_audiobookshelf(_cfg(tmp_path), self._files(tmp_path)) == ""
@@ -189,6 +213,23 @@ class TestTagsReadBack:
     def test_m4b_keeps_narrator_series_year_description(self, tmp_path):
         self._check(_ffprobe_tags(_combined(tmp_path, "m4b", ["-c:a", "aac"])))
 
+    def test_m4b_with_series_keeps_cover_and_itunes_title(self, tmp_path):
+        mutagen_mp4 = pytest.importorskip("mutagen.mp4")
+        cover = str(tmp_path / "cover.jpg")
+        subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=red:s=32x32", "-frames:v", "1", cover],
+                       check=True, capture_output=True)
+        cfg = _cfg(tmp_path, output_format="m4b", cover_image=cover)
+        os.makedirs(cfg.output_dir)
+        files = []
+        for i in (1, 2):
+            p = os.path.join(cfg.output_dir, f"c{i}.m4b")
+            _tone(p, ["-c:a", "aac"])
+            files.append(p)
+        path = _combine_chapters(cfg, files, ["One", "Two"])
+        tags = mutagen_mp4.MP4(path).tags
+        assert tags["\xa9nam"] == ["My Book"] and tags.get("covr")
+        self._check(_ffprobe_tags(path))
+
     def test_mp3_keeps_narrator_series_year_description(self, tmp_path):
         self._check(_ffprobe_tags(_combined(tmp_path, "mp3", ["-c:a", "libmp3lame"])))
 
@@ -199,3 +240,18 @@ class TestTagsReadBack:
         assert len(chaps) == 2
         assert [str(c.sub_frames["TIT2"].text[0]) for c in chaps] == ["One", "Two"]
         assert chaps[0].start_time == 0 and chaps[1].start_time >= 900
+
+
+def test_rust_path_mp3_tags_include_the_book_tags(tmp_path):
+    id3 = pytest.importorskip("mutagen.id3")
+    from audiobook_factory.pipeline import _tag_mp3
+    from audiobook_factory.text_extractor import ExtractedChapter
+
+    path = str(tmp_path / "c.mp3")
+    with open(path, "wb") as fh:
+        fh.write(b"\x00" * 64)
+    _tag_mp3(path, ExtractedChapter(1, "One", "t", ["t"]), _cfg(tmp_path), 1)
+    tags = id3.ID3(path)
+    assert tags["TCOM"].text == ["Nora Reader"] and str(tags["TDRC"].text[0]) == "2011"
+    assert tags["TXXX:series"].text == ["Saga"] and tags["TXXX:series-part"].text == ["1.5"]
+    assert tags["TXXX:description"].text == ["A tale."]

@@ -192,6 +192,17 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
                 "output_dir",
             )
         cfg.output_dir = resolved
+        # The Audiobookshelf export writes (and replaces) files there too.
+        library = os.path.expanduser(str(cfg.abs_library_dir or "").strip())
+        if library:
+            library = os.path.realpath(library if os.path.isabs(library) else os.path.join(base, library))
+            if not _is_inside(library, base):
+                raise ConfigError(
+                    "output_dir_outside_base",
+                    "abs_library_dir must resolve inside the server output base directory",
+                    "abs_library_dir",
+                )
+            cfg.abs_library_dir = library
 
     for name in _PATH_FIELDS:
         _require_regular_file(getattr(cfg, name, None), name)

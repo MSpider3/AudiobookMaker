@@ -45,6 +45,14 @@ def _clean_index(raw: str) -> str:
     return raw[:-2] if re.fullmatch(r"\d+\.0+", raw) else raw
 
 
+def _read_capped(zf: zipfile.ZipFile, name: str) -> bytes:
+    """A member's bytes; zipfile never inflates past the declared size, so capping it bounds memory."""
+    info = zf.getinfo(name)
+    if info.file_size > _MAX_OPF_BYTES:
+        raise ValueError(f"{name} declares {info.file_size} bytes (limit {_MAX_OPF_BYTES})")
+    return zf.read(info)
+
+
 def read_epub_metadata(path: str) -> dict[str, str]:
     """Reads narrator, series, series_index, year and description from an EPUB.
 
@@ -55,15 +63,12 @@ def read_epub_metadata(path: str) -> dict[str, str]:
     """
     try:
         with zipfile.ZipFile(path) as zf:
-            container = ET.fromstring(zf.read("META-INF/container.xml"))
+            container = ET.fromstring(_read_capped(zf, "META-INF/container.xml"))
             rootfile = container.find(".//cnt:rootfile", _NS)
             if rootfile is None:
                 return {}
-            info = zf.getinfo(rootfile.get("full-path", ""))
-            if info.file_size > _MAX_OPF_BYTES:
-                return {}
-            root = ET.fromstring(zf.read(info))
-    except (OSError, KeyError, ET.ParseError, zipfile.BadZipFile) as exc:
+            root = ET.fromstring(_read_capped(zf, rootfile.get("full-path", "")))
+    except Exception as exc:  # corrupt, encrypted or oversized: the tags are only a pre-fill
         logger.debug("No EPUB metadata in %s: %s", path, exc)
         return {}
 
@@ -118,11 +123,23 @@ def extra_tags(config) -> list[tuple[str, str]]:
     return [(k, " ".join(str(v).split())) for k, v in pairs if str(v or "").strip()]
 
 
-def movflags_args(config, fmt: str) -> list[str]:
-    """ffmpeg's mp4 muxer drops unknown keys such as 'series' unless asked to keep them."""
-    if fmt in _MP4_FORMATS and config.series.strip():
-        return ["-movflags", "use_metadata_tags"]
-    return []
+def tag_mp4_series(config, path: str, fmt: str) -> None:
+    """Adds series / series-part to an mp4-family file as iTunes freeform atoms.
+
+    ffmpeg's mp4 muxer drops unknown keys such as 'series'; its
+    ``-movflags use_metadata_tags`` keeps them but swaps the whole iTunes tag
+    list (title, artist, cover art) for mdta keys most players ignore.
+    ffprobe, and so Audiobookshelf, reads a freeform atom under its name.
+    """
+    if fmt not in _MP4_FORMATS or not config.series.strip():
+        return
+    from mutagen.mp4 import MP4, MP4FreeForm
+
+    mp4 = MP4(path)
+    for key, value in extra_tags(config):
+        if key in ("series", "series-part"):
+            mp4[f"----:com.apple.iTunes:{key}"] = [MP4FreeForm(value.encode("utf-8"))]
+    mp4.save()
 
 
 def _series_label(config) -> str:
@@ -133,6 +150,8 @@ def _series_label(config) -> str:
 
 def _place(src: str, dst: str) -> None:
     """Hard-links ``src`` to ``dst``, or copies when linking is impossible."""
+    if os.path.exists(dst) and os.path.samefile(src, dst):
+        return  # already linked, or the library folder is the output folder: removing would delete the book
     if os.path.lexists(dst):
         os.remove(dst)
     try:

@@ -74,7 +74,7 @@ from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hm
 from audiobook_factory.text_extractor import ExtractedChapter
 from audiobook_factory.text_processing import smart_sentence_splitter
 from audiobook_factory.filename_sanitizer import make_safe_filename
-from audiobook_factory.book_metadata import export_to_audiobookshelf, extra_tags, movflags_args
+from audiobook_factory.book_metadata import export_to_audiobookshelf, extra_tags, tag_mp4_series
 from audiobook_factory.progress_io import (
     read_progress_file,
     write_progress_file,
@@ -541,9 +541,11 @@ def run_pipeline(
     try:
         files = _run_pipeline(config, chapters, log_queue, prog_queue, cancel)
     except Exception as exc:  # cancellation is a BaseException and is not reported
-        notify("failed", f"Audiobook failed: {config.book_title}", f"{type(exc).__name__}: {str(exc)[:300]}")
+        if not (cancel and cancel.is_cancelled):
+            notify("failed", f"Audiobook failed: {config.book_title}", f"{type(exc).__name__}: {str(exc)[:300]}")
         raise
-    if not config.preview_mode:
+    # A cancelled run returns normally with the files saved so far: not "done".
+    if not config.preview_mode and not (cancel and cancel.is_cancelled):
         notify(
             "done", f"Audiobook done: {config.book_title}",
             f"{len(files)} file(s) in {_format_hms(time.monotonic() - started)}",
@@ -1368,7 +1370,7 @@ def _combine_chapters(
             cmd += ["-map", "2:v", "-c:v", "copy", "-disposition:v", "attached_pic"]
             if fmt == "mp3":
                 cmd += ["-id3v2_version", "3"]
-        cmd += ["-c:a", "copy", *movflags_args(config, fmt), full_path]
+        cmd += ["-c:a", "copy", full_path]
         return cmd
 
     try:
@@ -1392,7 +1394,16 @@ def _combine_chapters(
                 os.remove(tmp)
             except OSError:
                 pass
+    _tag_series(config, full_path, fmt)
     return full_path
+
+
+def _tag_series(config: AudiobookConfig, path: str, fmt: str) -> None:
+    """Series tags for mp4-family files; a failure only loses the tag."""
+    try:
+        tag_mp4_series(config, path, fmt)
+    except Exception as exc:
+        logger.warning("Could not write the series tags to %s: %s", os.path.basename(path), exc)
 
 
 def _subtitle_cues(
@@ -1821,7 +1832,7 @@ def _tag_mp3(path: str, chapter: ExtractedChapter, config: AudiobookConfig, idx:
     The Rust fast path writes a bare MPEG stream, so without this the file
     carries no title/author/album/track for audiobook players to read.
     """
-    from mutagen.id3 import ID3, TALB, TCON, TIT2, TPE1, TRCK
+    from mutagen.id3 import ID3, TALB, TCOM, TCON, TDRC, TIT2, TPE1, TRCK, TXXX
 
     tags = ID3()
     tags.add(TIT2(encoding=3, text=chapter.title))
@@ -1829,6 +1840,11 @@ def _tag_mp3(path: str, chapter: ExtractedChapter, config: AudiobookConfig, idx:
     tags.add(TALB(encoding=3, text=config.book_title))
     tags.add(TRCK(encoding=3, text=str(idx)))
     tags.add(TCON(encoding=3, text="Audiobook"))
+    # The same frames ffmpeg writes for these keys (other keys become TXXX).
+    frames = {"composer": TCOM, "date": TDRC}
+    for key, value in extra_tags(config):
+        frame = frames.get(key)
+        tags.add(frame(encoding=3, text=value) if frame else TXXX(encoding=3, desc=key, text=value))
     tags.save(path, v2_version=3)
 
 
@@ -1938,7 +1954,6 @@ def _encode_chapter(
             "-metadata", f"track={idx}",
             "-metadata", "genre=Audiobook",
             *[a for k, v in extra_tags(config) for a in ("-metadata", f"{k}={v}")],
-            *movflags_args(config, fmt),
             out_path,
         ]
         return cmd
@@ -1955,6 +1970,7 @@ def _encode_chapter(
         except subprocess.CalledProcessError as e2:
             stderr_log2 = e2.stderr.decode("utf-8", errors="replace") if e2.stderr else str(e2)
             raise RuntimeError(f"FFmpeg encoding failed: {stderr_log2[-600:]}")
+    _tag_series(config, out_path, fmt)
 
 
 def _prepare_speech_text(text: str, config: AudiobookConfig) -> str:

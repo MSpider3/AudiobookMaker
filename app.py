@@ -2512,7 +2512,7 @@ _GEN_SLOTS: tuple[str, ...] = (
 _RESTORE_SLOTS: tuple[str, ...] = (
     # The first four positions are fixed: the security tests index them.
     "restore_status", "book_title", "book_file", "voice_file",
-    "author", "output_format", "lufs",
+    "author", *_BOOK_TAG_KEYS, "output_format", "lufs",
     "tts_provider_name", *_PROVIDER_SLOTS,
     "tts_options", "options_epoch",
     "speed", "pause", "para_pause",
@@ -3165,6 +3165,7 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
 
         updates.update({
             "author": gr.update(value=str(saved("author") or "")),
+            **{key: gr.update(value=str(saved(key) or "")) for key in _BOOK_TAG_KEYS},
             "output_format": gr.update(value=_one_of(saved("output_format"), _OUTPUT_FORMATS, base.output_format)),
             "lufs": number("lufs", int),
             "speed": number("speed"),
