@@ -136,3 +136,15 @@ class TestCleanBlocks:
     def test_blocks_without_pages_only_lose_lone_page_numbers(self):
         blocks = [_FakeBlock("Some text."), _FakeBlock("42"), _FakeBlock("More text.")]
         assert [b.text for b in pc.clean_blocks(blocks)] == ["Some text.", "More text."]
+
+    def test_a_huge_run_of_letters_is_cleaned_in_linear_time(self):
+        # Untrusted PDF text: a whole-block hyphen search was quadratic (minutes here).
+        import time
+
+        blob = "a" * 300_000 + " end"
+        blocks = [_FakeBlock(blob, page=p) for p in range(3)] + [_FakeBlock("next part-", page=3), _FakeBlock("ly done.", page=3)]
+        started = time.monotonic()
+        result = pc.clean_blocks(blocks)
+        assert time.monotonic() - started < 5.0
+        assert pc.clean_pages([blob, blob]).startswith("aaa")
+        assert result[-1].text.endswith("ly done.")

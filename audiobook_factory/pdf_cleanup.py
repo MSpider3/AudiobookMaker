@@ -30,6 +30,9 @@ _HEADER_MIN_PAGES: int = 3              # ...and on at least this many
 _MAX_HEADER_CHARS: int = 100
 _SHORT_LINE_SHARE: float = 0.7          # a line shorter than this share of the longest ends a paragraph
 _SOFT_HYPHEN = "­"
+# Only the end of a text can hold a line-end hyphen; searching a whole long
+# block is quadratic in a run of letters (untrusted PDFs).
+_HYPHEN_TAIL_CHARS: int = 80
 
 _PAGE_NUMBER = re.compile(
     r"^[\s\-–—\[\(]*(?:(?:page|p\.|pg\.?)\s*)?\d{1,4}(?:\s*(?:of|/)\s*\d{1,4})?[\s\-–—\]\)]*$",
@@ -88,13 +91,17 @@ def _vocabulary(texts: Sequence[str]) -> tuple[set[str], set[str]]:
     return plain, hyphenated
 
 
+def _hyphen_end(text: str) -> re.Match[str] | None:
+    return _HYPHEN_END.search(text[-_HYPHEN_TAIL_CHARS:])
+
+
 def _join_pair(previous: str, following: str, plain: set[str], hyphenated: set[str]) -> str:
     """Joins two pieces of running text, repairing a hyphen at the end of *previous*."""
     previous = previous.rstrip()
     following = following.lstrip()
     if previous.endswith(_SOFT_HYPHEN):
         return previous[:-1] + following
-    match = _HYPHEN_END.search(previous)
+    match = _hyphen_end(previous)
     if match is None:
         return f"{previous} {following}"
     second_match = _FIRST_WORD.match(following)
@@ -113,7 +120,7 @@ def _join_pair(previous: str, following: str, plain: set[str], hyphenated: set[s
 
 def _continues(previous: str, following: str) -> bool:
     """Does *following* continue the paragraph that ends with *previous*?"""
-    if _HYPHEN_END.search(previous) or previous.endswith(_SOFT_HYPHEN):
+    if _hyphen_end(previous) or previous.endswith(_SOFT_HYPHEN):
         return True
     return not _SENTENCE_END.search(previous) and bool(_LOWER_START.match(following))
 
@@ -186,7 +193,7 @@ def clean_pages(pages: Sequence[str]) -> str:
                 current = line
             elif (not starts_page and _SENTENCE_END.search(current)
                   and len(previous_line) < _SHORT_LINE_SHARE * longest
-                  and line[:1].isupper() and not _HYPHEN_END.search(current)):
+                  and line[:1].isupper() and not _hyphen_end(current)):
                 paragraphs.append(current)       # a short last line ends the paragraph
                 current = line
             else:
@@ -204,10 +211,10 @@ def clean_blocks(blocks: Sequence[Any]) -> list[Any]:
     line-end hyphens are repaired. Headings (``level > 0``) are never touched.
     """
     pages = sorted({b.page for b in blocks if getattr(b, "page", -1) >= 0})
-    first_last: dict[int, set[int]] = {}
-    for page in pages:
-        indices = [i for i, b in enumerate(blocks) if b.page == page]
-        first_last[page] = set(indices[:2] + indices[-2:])
+    by_page: dict[int, list[int]] = {}
+    for i, b in enumerate(blocks):
+        by_page.setdefault(getattr(b, "page", -1), []).append(i)
+    first_last = {page: set(by_page[page][:2] + by_page[page][-2:]) for page in pages}
     keys = [
         {
             _running_key(blocks[i].text) for i in first_last[page]

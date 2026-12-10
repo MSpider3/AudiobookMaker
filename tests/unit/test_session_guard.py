@@ -111,3 +111,13 @@ def test_colab_without_drive_warns(tmp_path):
 def test_default_session_start_is_the_container_start_not_this_process():
     # The run may live in a subprocess started hours into the session (start_api.py).
     assert session_guard._process_start_epoch() <= session_guard._process_start_epoch("self") + 1.0
+
+
+def test_run_pipeline_accepts_no_log_queue(monkeypatch, tmp_path):
+    from audiobook_factory import pipeline
+    from audiobook_factory.config import AudiobookConfig
+
+    monkeypatch.setattr(pipeline, "notify", lambda *a: None)
+    monkeypatch.setattr(pipeline, "_run_pipeline", lambda *a, **k: ["a.wav"])
+    cfg = AudiobookConfig(output_dir=str(tmp_path), book_title="B")
+    assert pipeline.run_pipeline(cfg, [], None, None) == ["a.wav"]

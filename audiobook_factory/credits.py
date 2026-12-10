@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 OPENING_TITLE: str = "Opening Credits"
 CLOSING_TITLE: str = "Closing Credits"
+_CLOSING_START: str = "This has been "
 
 
 def _by(author: str) -> str:
@@ -33,12 +34,23 @@ def credits_text(title: str, author: str, narrator: str) -> tuple[str, str]:
         opening.append(f"Written by {author}.")
     if narrator:
         opening.append(f"Narrated by {narrator}.")
-    closing = f"This has been {title}"
+    closing = f"{_CLOSING_START}{title}"
     if author:
         closing += f", written by {author}"
     if narrator:
         closing += f"{',' if author else ''} narrated by {narrator}"
     return " ".join(opening), f"{closing}. The end."
+
+
+def _is_credit(chapter: ExtractedChapter) -> bool:
+    if chapter.title == OPENING_TITLE:
+        return getattr(chapter, "num", None) == 0
+    return chapter.title == CLOSING_TITLE and (chapter.text or "").startswith(_CLOSING_START)
+
+
+def without_credits(chapters: list[ExtractedChapter]) -> list[ExtractedChapter]:
+    """*chapters* minus credit chapters of an earlier run (reloaded from a progress file)."""
+    return [chapter for chapter in chapters if not _is_credit(chapter)]
 
 
 def add_credit_tasks(

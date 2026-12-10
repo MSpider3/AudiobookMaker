@@ -102,6 +102,11 @@ class TestHelpers:
         text = epub_notes._place_inline("He left.ABMNOTE0000X Then he slept.", "ABMNOTE0000X", "Ill.")
         assert text == "He left. Footnote: Ill. Then he slept."
 
+    def test_inline_note_skips_full_stops_of_abbreviations_and_initials(self):
+        token = "ABMNOTE0000X"
+        text = epub_notes._place_inline(f"He met Smith{token} and Dr. J. Jones, e.g. at noon. Then he left.", token, "A friend")
+        assert text == "He met Smith and Dr. J. Jones, e.g. at noon. Footnote: A friend. Then he left."
+
     def test_inline_note_in_an_unfinished_text_goes_to_the_end(self):
         text = epub_notes._place_inline("He left ABMNOTE0000X", "ABMNOTE0000X", "Ill.")
         assert text.endswith("Footnote: Ill.")

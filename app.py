@@ -3334,6 +3334,9 @@ def on_export_config(
             try:
                 chapters, cache, _reused = _extract_chapters(
                     path, selection, page_ranges, epub_ocr, chapters_cache, language=ui.get("language"),
+                    # The exported text is what the CLI reads, so it must follow these settings.
+                    footnotes=_one_of(ui.get("footnotes"), _FOOTNOTE_MODES, "skip"),
+                    pdf_cleanup=ui.get("pdf_cleanup") is not False,
                 )
             except Exception as exc:
                 return fail(_extraction_message(exc))

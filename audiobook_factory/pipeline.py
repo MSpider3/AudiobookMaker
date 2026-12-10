@@ -72,7 +72,7 @@ from audiobook_factory.config import (  # noqa: F401
 from audiobook_factory.chunk_planner import _chunk  # noqa: F401
 from audiobook_factory.notify import notify
 from audiobook_factory.session_guard import SessionGuard
-from audiobook_factory.credits import add_credit_tasks
+from audiobook_factory.credits import add_credit_tasks, without_credits
 from audiobook_factory.retail_check import run_retail_check
 from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hms as _format_hms  # noqa: F401
 from audiobook_factory.text_extractor import ExtractedChapter
@@ -543,7 +543,8 @@ def run_pipeline(
     """Run the pipeline and send the optional "done" / "failed" notification (see notify.py)."""
     started = time.monotonic()
     cancel = cancel or CancelToken()
-    guard = SessionGuard(cancel, config.output_dir, log_queue.put)  # no-op off Kaggle/Colab
+    guard_log = log_queue.put if log_queue is not None else logger.info
+    guard = SessionGuard(cancel, config.output_dir, guard_log)  # no-op off Kaggle/Colab
     guard.start()
     outcome: dict[str, list[int]] = {}
     try:
@@ -659,7 +660,10 @@ def _run_pipeline(
                     logger.debug("Could not remove %s: %s", p, exc)
 
     # ── Build per-chapter tasks ───────────────────────────────────────────────
-    tasks = add_credit_tasks(_number_chapters(chapters), config)
+    # Chapters reloaded from a progress file already hold earlier credit entries
+    # (number 0 would make _number_chapters renumber the whole book).
+    tasks = add_credit_tasks(_number_chapters(without_credits(chapters)), config)
+    total = len(tasks)
     redo = {int(n) for n in (getattr(config, "redo_chapters", None) or []) if str(n).lstrip("-").isdigit()}
 
     from dataclasses import asdict

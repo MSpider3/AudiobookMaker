@@ -40,6 +40,11 @@ _BACKLINK_TEXT = frozenset({"↩", "↩︎", "↑", "^", "back", "return", "⬆"
 _BLOCKS: tuple[str, ...] = ("p", "li", "aside", "div", "dd", "section", "td", "blockquote")
 _SENTENCE_END = re.compile(r"[.!?…][\"'”’)\]]*(?=\s|$)")
 _ENDED = re.compile(r"[.!?…][\"'”’)\]]*\s*$")
+# A full stop after a title, an initial or a reference word does not end the sentence.
+_ABBREVIATION = re.compile(
+    r"(?:^|[\s(\[\"'“‘])(?:[A-Za-z]|mr|mrs|ms|dr|st|jr|sr|prof|rev|gen|col|capt|lt|sgt|mt|vs|cf|vol|pp?|no|fig|ch|ed|e\.g|i\.e)\.$",
+    re.I,
+)
 _TOKEN_FMT: str = "ABMNOTE{:04d}X"
 _TOKEN = re.compile(r"ABMNOTE\d{4}X")
 _MAX_NOTE_CHARS: int = 1500
@@ -210,10 +215,17 @@ def _place_inline(text: str, token: str, note: str) -> str:
         return text
     before, after = text[:index], text[index + len(token):]
     inserted = f" {_FOOTNOTE_PREFIX} {_sentence(note)}"
-    if _ENDED.search(before):                      # "...end.<token> Next": the sentence is already over
+    ended = _ENDED.search(before)
+    if ended and _ends_sentence(before, ended.start()):  # "...end.<token> Next": the sentence is already over
         return before.rstrip() + inserted + (after if not after or after[:1].isspace() else " " + after)
-    match = _SENTENCE_END.search(after)
+    match = next((m for m in _SENTENCE_END.finditer(after) if _ends_sentence(after, m.start())), None)
     if match is None:
         return before + after.rstrip() + inserted
     cut = match.end()
     return before + after[:cut] + inserted + after[cut:]
+
+
+def _ends_sentence(text: str, mark: int) -> bool:
+    """False when the full stop at *mark* closes an abbreviation ("Dr.", "e.g.", "J.")."""
+    # Eight characters hold the longest abbreviation with the character before it.
+    return text[mark] != "." or not _ABBREVIATION.search(text[max(0, mark - 7): mark + 1])

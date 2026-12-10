@@ -472,3 +472,31 @@ class TestAdaptiveBatchSize:
             files, _ = _run(cfg, [_chapter(1, text)])
             assert len(files) == 1
         assert sizes == [6, 2, 2, 2]
+
+
+class TestCredits:
+
+    def test_resume_from_progress_keeps_chapter_numbers_and_reads_credits_once(self):
+        # The app and the CLI resume from the chapters cached in the progress
+        # file, which then already hold the credit entries (number 0 included).
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _config(td, output_format="wav", book_credits=True, author="A. Writer")
+            prog_q: queue.Queue = queue.Queue()
+            files = run_pipeline(cfg, [_chapter(1), _chapter(2)], queue.Queue(), prog_q)
+            names = [os.path.basename(f) for f in files]
+            assert names[0].startswith("Chapter 0 - Opening Credits")
+            assert names[1].startswith("Chapter 1 - ") and names[-1].startswith("Chapter 3 - Closing Credits")
+            fractions = []
+            while not prog_q.empty():
+                current, total = prog_q.get()
+                fractions.append(current / total)
+            assert fractions and max(fractions) <= 1.0 + 1e-9
+
+            entries = _progress(td)["chapters"]
+            cached = [ExtractedChapter(num=e["num"], title=e["title"], text=e["text"], sentences=e["sentences"])
+                      for e in entries]
+            GPUPoolManager.instance().shutdown()
+            files_again, logs = _run(cfg, cached)
+            assert [os.path.basename(f) for f in files_again] == names
+            assert sum("Already completed" in line for line in logs) == 4
+            assert [e["num"] for e in _progress(td)["chapters"]] == [0, 1, 2, 3]
