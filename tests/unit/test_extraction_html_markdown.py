@@ -163,7 +163,12 @@ class TestMarkdown:
     def test_atx_and_setext_headings_split_chapters(self, tmp_path):
         path = _write(tmp_path, "book.markdown", _MARKDOWN)
 
-        assert [c.title for c in _chapters(path)] == ["Landfall", "Market Day", "Departure"]
+        chapters = _chapters(path)
+
+        # "Departure" is underlined with ---, a level-2 heading inside "Market Day".
+        assert [c.title for c in chapters] == ["Landfall", "Market Day"]
+        assert "Three" in chapters[1].text
+        assert "<h2>Departure</h2>" in text_extractor._markdown_to_html(_MARKDOWN)
 
     def test_syntax_stripped_and_code_dropped(self, tmp_path):
         text = _chapters(_write(tmp_path, "book.md", _MARKDOWN))[0].text

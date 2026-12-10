@@ -26,6 +26,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -1064,6 +1065,7 @@ def _write_book_subtitles(
                               "scripts", "combine_book.py")
         spec = importlib.util.spec_from_file_location("_combine_book_script", script)
         module = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault(spec.name, module)   # @dataclass looks its module up in sys.modules
         spec.loader.exec_module(module)
         chapters = [
             module.Chapter(number=i, title="", subtitles=subs, seconds=sec)

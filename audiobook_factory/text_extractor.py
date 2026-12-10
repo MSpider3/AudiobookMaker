@@ -1499,8 +1499,9 @@ def _html_book_plan(path: str, ftype: str):
         label = heading.get_text(" ", strip=True)
         if label:
             entries.append(TocEntry(label, "book.html", "chapter", anchor=heading["id"]))
-    if not entries:     # no usable headings: the whole file is one chapter
-        entries.append(TocEntry(title or _FULL_BOOK_TITLE, "book.html", "chapter"))
+    if not entries:     # no level with 2+ headings: the whole file is one chapter, named by its lone heading
+        lone = next((h[0].get_text(" ", strip=True) for h in heads if h), "")
+        entries.append(TocEntry(lone or title or _FULL_BOOK_TITLE, "book.html", "chapter"))
 
     ingestor = DocumentIngestor()
     sections, _skipped = ingestor.plan_html_sections(
