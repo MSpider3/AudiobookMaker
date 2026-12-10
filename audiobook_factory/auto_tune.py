@@ -274,7 +274,7 @@ def run_auto_tune(
     wer_fn: Callable[..., None] = _default_wer,
     similarity: Callable[[str, str], float | None] | None = None,
     check: Callable[[], str] | None = None,
-    score_device: str | None = None,
+    score_device: str | Callable[[], str] | None = None,
 ) -> TuneReport:
     """Tries the candidate settings on a slice of chapter 1 and scores them.
 
@@ -283,7 +283,8 @@ def run_auto_tune(
     generating and no book starts in the middle of it. *check* returns a
     reason to stop ("" to go on); it runs before each take is scored, and the
     models of this process are freed when it stops. *score_device* is where
-    Whisper and the speaker model run (None: ``device`` and the CPU). The model hooks
+    Whisper and the speaker model run (None: ``device`` and the CPU); a callable is
+    called after the takes, when the backend has had time to claim its GPU. The model hooks
     (``trial``, ``wer_fn``, ``similarity``) are injectable for tests.
 
     Raises
@@ -309,6 +310,8 @@ def run_auto_tune(
         try:
             results = trial(variants, voice, transcript, sample, out_dir, language, device)
             stop_if_busy(check)
+            if callable(score_device):
+                score_device = score_device()
             if check is None:
                 wer_fn(results, sample, language, score_device or device)
             else:

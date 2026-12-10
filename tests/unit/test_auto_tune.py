@@ -124,6 +124,26 @@ class TestRunAutoTune:
         assert "(best)" in report.table and len(report.takes) == 4
         assert 120 <= expected_seconds(report.text) <= 180
 
+    def test_a_callable_score_device_is_chosen_after_the_takes(self, tmp_path):
+        order, seen = [], []
+
+        def trial(*args):
+            order.append("trial")
+            return _fake_trial(*args)
+
+        def wer(results, text, language, device):
+            seen.append(device)
+
+        def pick():
+            order.append("pick")
+            return "cuda:1"
+
+        auto_tune.run_auto_tune(
+            _SENTENCE * 40, "qwen", {}, "voice.wav", "", str(tmp_path), guard=_NoGuard,
+            trial=trial, wer_fn=wer, similarity=lambda ref, wav: 0.9, score_device=pick,
+        )
+        assert order == ["trial", "pick"] and seen == ["cuda:1"]
+
     def test_empty_text_is_refused(self, tmp_path):
         with pytest.raises(ValueError):
             auto_tune.run_auto_tune("  ", "qwen", {}, "v.wav", "", str(tmp_path), guard=_NoGuard)

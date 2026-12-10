@@ -253,7 +253,7 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
         try:
             report = auto_tune.run_auto_tune(
                 text, cfg.tts_provider_name, base, cfg.voice_file, cfg.voice_transcript, out,
-                language=cfg.language, score_device=scoring_device(), info=app._provider_info(cfg.tts_provider_name),
+                language=cfg.language, score_device=scoring_device, info=app._provider_info(cfg.tts_provider_name),
                 floor=cfg.verify_min_voice_similarity, check=lambda: backend_problem(app), **hooks(cfg),
             )
         except (TrialRefused, ValueError) as exc:
