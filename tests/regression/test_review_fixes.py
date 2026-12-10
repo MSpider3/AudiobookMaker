@@ -241,11 +241,15 @@ class TestProviderConfigRefresh:
             first = _config(os.path.join(td, "a"), temperature=0.3)
             provider = _mock_providers(first)[0]
             _run(first, [_chapter(1)])
-            assert provider.config is first
+            # The run hands the provider a copy whose voice clip points into the book folder.
+            assert provider.config.output_dir == first.output_dir
+            assert provider.config.temperature == 0.3
+            assert provider.config.voice_file == os.path.join(first.output_dir, "voice", os.path.basename(_VOICE))
 
             second = _config(os.path.join(td, "b"), temperature=0.9)
             _run(second, [_chapter(1)])
-            assert provider.config is second
+            assert provider.config.output_dir == second.output_dir
+            assert provider.config.temperature == 0.9
 
 
 class TestTextNormalisation:
