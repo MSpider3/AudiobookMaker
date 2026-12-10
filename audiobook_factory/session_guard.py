@@ -8,7 +8,7 @@ is mounted) and sends a notify(). Local runs never stop early.
 
 Environment (all optional):
     ABM_SESSION_GUARD=0          turn the guard off
-    ABM_SESSION_DEADLINE_MIN=N   minutes after session start to stop
+    ABM_SESSION_DEADLINE_MIN=N   minutes after session start to stop (0: at the first check)
     ABM_SESSION_START=EPOCH      session start (unix seconds); default is the
                                  start of the container's first process (PID 1)
 """
@@ -33,13 +33,20 @@ _KAGGLE_DIR: str = "/kaggle/working"
 _COLAB_DIR: str = "/content"
 _DRIVE_ROOT: str = "/content/drive/MyDrive"
 _DRIVE_SUBDIR: str = "AudiobookMaker"
+_SAVE_LOCK = threading.Lock()
+_PACKED_DIRS: set[str] = set()   # book folders packed by guards of this process
+STOP_REASON: str = "session"   # CancelToken.reason after a guard stop
 _SCRIPTS_DIR: str = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 
 
-def detect_environment(env: Mapping[str, str] | None = None) -> str:
-    """Return ``"kaggle"``, ``"colab"`` or ``"local"`` from well-known host variables."""
+def detect_environment(env: Mapping[str, str] | None = None, kaggle_dir: str = _KAGGLE_DIR) -> str:
+    """Return ``"kaggle"``, ``"colab"`` or ``"local"`` from well-known host variables.
+
+    ``KAGGLE_URL_BASE`` alone is not enough: it can be set on a desktop that
+    uses the Kaggle API, where the guard would stop a local run.
+    """
     env = os.environ if env is None else env
-    if env.get("KAGGLE_KERNEL_RUN_TYPE") or env.get("KAGGLE_URL_BASE"):
+    if env.get("KAGGLE_KERNEL_RUN_TYPE") or (env.get("KAGGLE_URL_BASE") and os.path.isdir(kaggle_dir)):
         return "kaggle"
     if env.get("COLAB_RELEASE_TAG") or env.get("COLAB_GPU"):
         return "colab"
@@ -92,7 +99,9 @@ class SessionGuard:
         off = self._env.get("ABM_SESSION_GUARD", "").strip().lower() in _OFF_VALUES
         self.active = self.kind != "local" and not off
         default_min = _KAGGLE_DEADLINE_MIN if self.kind == "kaggle" else _COLAB_DEADLINE_MIN
-        self.deadline_s = (_float_env(self._env, "ABM_SESSION_DEADLINE_MIN") or default_min) * 60.0
+        deadline_min = _float_env(self._env, "ABM_SESSION_DEADLINE_MIN")
+        # 0 means "stop now"; only an unset or unreadable value falls back to the default.
+        self.deadline_s = max(0.0, default_min if deadline_min is None else deadline_min) * 60.0
         self._start = (
             start_epoch if start_epoch is not None
             else _float_env(self._env, "ABM_SESSION_START") or _process_start_epoch()
@@ -116,6 +125,7 @@ class SessionGuard:
                 f"[SessionGuard] {self.kind} session is near its time limit "
                 f"({self.deadline_s / 3600:.1f} h): stopping after the current chunk."
             )
+            self._cancel.reason = STOP_REASON
             self._cancel.cancel()
         return self.fired
 
@@ -139,7 +149,8 @@ class SessionGuard:
             return ""
         saved, where = "", "NOT saved"
         try:
-            saved, where = self._save()
+            with _SAVE_LOCK:  # runs on two GPUs may finish together; one archive file
+                saved, where = self._save()
         except Exception as exc:  # the notification must still go out
             logger.warning("[SessionGuard] saving progress failed: %s: %s", type(exc).__name__, exc)
             self._log(f"[SessionGuard] Could not save progress: {exc}")
@@ -154,13 +165,25 @@ class SessionGuard:
         notify("session", "Audiobook session ending", f"Session ending, progress {where}. Resume in a new session.")
         return saved
 
+    def _pack_root(self) -> str:
+        """The book folder, or the output root once a sibling book was packed in this process.
+
+        The archive name is fixed, so a second book would otherwise replace the
+        first one's archive. Caller holds ``_SAVE_LOCK``.
+        """
+        own = os.path.abspath(self._output_dir)
+        _PACKED_DIRS.add(own)
+        parent = os.path.dirname(own)
+        siblings = [d for d in _PACKED_DIRS if d != own and os.path.dirname(d) == parent]
+        return parent if siblings else own
+
     def _save(self) -> tuple[str, str]:
         if _SCRIPTS_DIR not in sys.path:
             sys.path.insert(0, _SCRIPTS_DIR)
         import progress_archive
 
         archive = os.path.join(self._archive_dir, progress_archive.ARCHIVE_NAME)
-        progress_archive.pack(self._output_dir, archive)
+        progress_archive.pack(self._pack_root(), archive)
         if self.kind == "kaggle":
             return archive, f"saved to {archive} (becomes notebook output on Save Version)"
         if os.path.isdir(self._drive_root):

@@ -27,8 +27,8 @@ def test_matching_rules_do_not_warn() -> None:
 
 def test_repeated_mismatch_yields_exactly_one_suggestion() -> None:
     tally = MismatchTally()
-    for _ in range(4):
-        tally.record("meet sauron today".split(), "meet soron today".split())
+    for when in ("today", "now", "again", "later"):   # four different chunks
+        tally.record(f"meet sauron {when}".split(), f"meet soron {when}".split())
     tally.record("a cat sat".split(), "a bat sat".split())  # once only: below threshold
     assert tally.suggestions() == [("sauron", "soron", 4)]
     assert len(tally.report_lines()) == 1
@@ -44,10 +44,19 @@ def test_below_threshold_gives_no_suggestion() -> None:
 def test_verifier_collects_mismatches_but_never_applies(monkeypatch) -> None:
     verifier = ChunkVerifier(mode="asr")
     monkeypatch.setattr(verifier, "_check_signal", lambda t, w, d: (ChunkVerdict(True), object(), 16000))
-    monkeypatch.setattr(verifier, "_transcribe", lambda s, r, d=None: "the soron arrived")
-    for _ in range(3):
-        verifier.check("The Sauron arrived", b"", 1.0)
+    heard = iter(["the soron arrived", "then soron left", "soron spoke"])
+    monkeypatch.setattr(verifier, "_transcribe", lambda s, r, d=None: next(heard))
+    for text in ("The Sauron arrived", "Then Sauron left", "Sauron spoke"):
+        verifier.check(text, b"", 1.0)
     assert verifier.mismatches.suggestions() == [("sauron", "soron", 3)]
+
+
+def test_one_chunk_resynthesized_many_times_counts_once() -> None:
+    tally = MismatchTally()
+    for _ in range(5):   # the same bad chunk, re-made until it passes
+        tally.record("meet sauron today".split(), "meet soron today".split())
+    assert tally.suggestions() == []
+    assert tally._pairs[("sauron", "soron")] == 1
 
 
 def test_rules_apply_only_to_their_own_book() -> None:

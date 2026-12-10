@@ -42,15 +42,26 @@ def credits_text(title: str, author: str, narrator: str) -> tuple[str, str]:
     return " ".join(opening), f"{closing}. The end."
 
 
-def _is_credit(chapter: ExtractedChapter) -> bool:
-    if chapter.title == OPENING_TITLE:
-        return getattr(chapter, "num", None) == 0
-    return chapter.title == CLOSING_TITLE and (chapter.text or "").startswith(_CLOSING_START)
+def is_credit_entry(title: str, num: object, text: str) -> bool:
+    """True for a credit chapter written by an earlier run (a chapter or a progress entry)."""
+    if title == OPENING_TITLE:
+        return str(num) == "0"
+    return title == CLOSING_TITLE and (text or "").startswith(_CLOSING_START)
 
 
 def without_credits(chapters: list[ExtractedChapter]) -> list[ExtractedChapter]:
     """*chapters* minus credit chapters of an earlier run (reloaded from a progress file)."""
-    return [chapter for chapter in chapters if not _is_credit(chapter)]
+    return [c for c in chapters if not is_credit_entry(c.title, getattr(c, "num", None), c.text)]
+
+
+def chapter_span(scanned: list) -> tuple[int, int]:
+    """``(first, last)`` chapter number of a book from its scanned chapters; ``(0, 0)`` when unknown.
+
+    Front and back matter is left out when the book has other chapters.
+    """
+    nums = [c.num for c in scanned if not getattr(c, "probably_matter", False)] or [c.num for c in scanned]
+    nums = [n for n in nums if isinstance(n, int) and not isinstance(n, bool) and n > 0]
+    return (min(nums), max(nums)) if nums else (0, 0)
 
 
 def add_credit_tasks(
@@ -58,12 +69,18 @@ def add_credit_tasks(
 ) -> list[tuple[int, ExtractedChapter]]:
     """Adds the opening and closing credit chapters to numbered chapter tasks.
 
+    Opening credits come only with the book's first chapter and closing
+    credits only with its last (``config.book_first_chapter`` /
+    ``book_last_chapter``; 0 means unknown and the run counts as the whole
+    book), so a run over chapters 50-60 gets neither and its closing credits
+    cannot take the number of a real chapter.
+
     Parameters
     ----------
     tasks : list[tuple[int, ExtractedChapter]]
         ``(number, chapter)`` pairs as built by the pipeline.
     config : AudiobookConfig
-        Uses ``book_credits``, ``book_title``, ``author`` and ``narrator``.
+        Uses ``book_credits``, ``book_title``, ``author``, ``narrator`` and the chapter span.
 
     Returns
     -------
@@ -73,9 +90,13 @@ def add_credit_tasks(
     if not getattr(config, "book_credits", False) or not tasks or not (config.book_title or "").strip():
         return tasks
     opening, closing = credits_text(config.book_title, config.author or "", getattr(config, "narrator", "") or "")
-    last = max(num for num, _ in tasks)
+    nums = [num for num, _ in tasks]
+    first = int(getattr(config, "book_first_chapter", 0) or 0)
+    last = int(getattr(config, "book_last_chapter", 0) or 0)
 
     def _chapter(num: int, title: str, text: str) -> tuple[int, ExtractedChapter]:
         return num, ExtractedChapter(num=num, title=title, text=text, sentences=[text])
 
-    return [_chapter(0, OPENING_TITLE, opening), *tasks, _chapter(last + 1, CLOSING_TITLE, closing)]
+    head = [_chapter(0, OPENING_TITLE, opening)] if first <= 0 or min(nums) <= first else []
+    tail = [_chapter(max(nums) + 1, CLOSING_TITLE, closing)] if last <= 0 or max(nums) >= last else []
+    return [*head, *tasks, *tail]

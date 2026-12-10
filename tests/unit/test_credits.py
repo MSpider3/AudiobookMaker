@@ -11,7 +11,7 @@ if _ROOT not in sys.path:
 
 from audiobook_factory import pipeline
 from audiobook_factory.config import AudiobookConfig
-from audiobook_factory.credits import CLOSING_TITLE, OPENING_TITLE, add_credit_tasks, credits_text, without_credits
+from audiobook_factory.credits import CLOSING_TITLE, OPENING_TITLE, add_credit_tasks, chapter_span, credits_text, without_credits
 from audiobook_factory.text_extractor import ExtractedChapter
 
 
@@ -70,3 +70,27 @@ def test_credit_chapters_of_an_earlier_run_are_dropped_before_numbering():
     assert [c.num for c in without_credits(earlier + [real])] == [1, 2, 9]
     tasks = add_credit_tasks(pipeline._number_chapters(without_credits(earlier)), cfg)
     assert [n for n, _ in tasks] == [0, 1, 2, 3]
+
+
+def _span_cfg(first, last):
+    return AudiobookConfig(book_credits=True, book_title="Dune", book_first_chapter=first, book_last_chapter=last)
+
+
+def test_a_selection_inside_the_book_gets_no_credits():
+    # Closing credits after chapters 50-60 would take the number of the real chapter 61.
+    assert [n for n, _ in add_credit_tasks(_tasks((50, 60)), _span_cfg(1, 80))] == [50, 60]
+
+
+def test_opening_only_with_the_first_chapter_and_closing_only_with_the_last():
+    assert [n for n, _ in add_credit_tasks(_tasks((1, 2)), _span_cfg(1, 80))] == [0, 1, 2]
+    assert [n for n, _ in add_credit_tasks(_tasks((79, 80)), _span_cfg(1, 80))] == [79, 80, 81]
+    assert [n for n, _ in add_credit_tasks(_tasks((3, 9)), _span_cfg(3, 9))] == [0, 3, 9, 10]
+
+
+def test_chapter_span_ignores_front_and_back_matter():
+    from audiobook_factory.text_extractor import ScannedChapter
+
+    scanned = [ScannedChapter(num=n, title=t, word_count=100, probably_matter=m)
+               for n, t, m in ((1, "Copyright", True), (2, "One", False), (3, "Two", False), (4, "Index", True))]
+    assert chapter_span(scanned) == (2, 3)
+    assert chapter_span([]) == (0, 0)

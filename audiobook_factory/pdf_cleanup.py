@@ -76,6 +76,21 @@ def _repeating_keys(per_page_keys: Sequence[set[str]]) -> set[str]:
     return {key for key, n in counts.items() if n >= needed}
 
 
+_CHAPTER_LINE = re.compile(r"^(?:chapter|part|book|section)\s+(?:\d+|[ivxlcdm]+)\b", re.I)
+
+
+def _exact_key(line: str) -> str:
+    return " ".join(line.split()).casefold()
+
+
+def _is_running(line: str, repeating: set[str], exact_counts: Counter) -> bool:
+    """A header/footer seen on many pages. "Chapter 3" alone on one page is a heading:
+    with digits masked it looks like "Chapter 1", "Chapter 2"... on other pages."""
+    if not (_is_header_candidate(line) and _running_key(line) in repeating):
+        return False
+    return not (_CHAPTER_LINE.match(line.strip()) and exact_counts[_exact_key(line)] == 1)
+
+
 def _is_header_candidate(line: str) -> bool:
     """Short, contains letters: a lone "* * *" or "Yes." must never count as a header."""
     return len(line) <= _MAX_HEADER_CHARS and sum(ch.isalpha() for ch in line) >= 3
@@ -140,15 +155,14 @@ def _page_lines(pages: Sequence[str]) -> list[list[str]]:
             if _is_header_candidate(lines[i]) and not is_page_number(lines[i])
         })
     repeating = _repeating_keys(keys)
+    exact_counts = Counter(_exact_key(lines[i]) for lines in split for i in set(edge_indices(lines)))
 
     cleaned: list[list[str]] = []
     for lines in split:
         edges = set(edge_indices(lines))
         kept = []
         for i, line in enumerate(lines):
-            if i in edges and line and (
-                is_page_number(line) or (_is_header_candidate(line) and _running_key(line) in repeating)
-            ):
+            if i in edges and line and (is_page_number(line) or _is_running(line, repeating, exact_counts)):
                 continue
             kept.append(line)
         cleaned.append(kept)
@@ -223,6 +237,7 @@ def clean_blocks(blocks: Sequence[Any]) -> list[Any]:
         for page in pages
     ]
     repeating = _repeating_keys(keys)
+    exact_counts = Counter(_exact_key(blocks[i].text) for page in pages for i in first_last[page])
 
     kept: list[Any] = []
     for i, block in enumerate(blocks):
@@ -230,7 +245,7 @@ def clean_blocks(blocks: Sequence[Any]) -> list[Any]:
             edge = block.page >= 0 and i in first_last.get(block.page, ())
             if (block.page < 0 or edge) and is_page_number(block.text.strip()):
                 continue
-            if edge and _is_header_candidate(block.text) and _running_key(block.text) in repeating:
+            if edge and _is_running(block.text, repeating, exact_counts):
                 continue
         kept.append(block)
 

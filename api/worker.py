@@ -575,7 +575,10 @@ async def _execute_task(task_id: str) -> None:
 
         if task.cancel_token.is_cancelled:
             await task.update_status("cancelled")
-            await task.add_log("⛔ Generation task cancelled by user.")
+            if getattr(task.cancel_token, "reason", "") == "session":
+                await task.add_log("⏱ Stopped before the session limit, progress saved.")
+            else:
+                await task.add_log("⛔ Generation task cancelled by user.")
             await task.end_session()
         else:
             task.output_files = list(out_files or [])

@@ -164,6 +164,10 @@ class AudiobookConfig:
     # ── Optional extras (both off by default) ─────────────────────────────────
     book_credits:        bool  = False    # speak opening and closing credits as extra chapters
     retail_check:        bool  = False    # write an ACX-style "<Book> - retail check.txt" report (never blocks)
+    # Numbers of the book's first and last chapter (0 = unknown: a run counts as the
+    # whole book). Credits only go round the whole book, never round a selection.
+    book_first_chapter:  int   = 0
+    book_last_chapter:   int   = 0
 
     # ── Parallelism & Hardware Optimization ───────────────────────────────────
     parallel_mode:       str   = "auto"   # "chunks" | "chapters" | "auto"
@@ -424,6 +428,7 @@ class CancelToken:
     """Shared flag — the UI Cancel button sets this to stop mid-pipeline."""
     def __init__(self):
         self._cancelled = threading.Event()
+        self.reason = ""   # "session": stopped by the session guard, not by a person
 
     def cancel(self):
         self._cancelled.set()
