@@ -442,3 +442,73 @@ def test_enqueue_copies_every_upload_and_removal_deletes_the_copies(monkeypatch,
     assert all(v.startswith(folder) for v in payload["cfg_vals"][1:])
     q.remove(q.status()[0].id)
     assert not os.path.exists(folder)
+
+
+def test_queue_rechecks_for_a_generate_run_after_extracting_the_book(monkeypatch):
+    calls = {"active": 0, "order": []}
+
+    class _Run:
+        done, cancelled, error, out_files = True, False, "", ["a.mp3"]
+
+    class _Prep:
+        problem, show, cfg, load_chapters = "", None, object(), None
+
+    class _AppMod:
+        _UI_KEYS = ("book_title",)
+        _multi_user_enabled = staticmethod(lambda: False)
+
+        @staticmethod
+        def _active_local_run():
+            calls["active"] += 1
+            # idle before extracting; a Generate run appears while extracting (checks 2 and 3 see it)
+            calls["order"].append("check")
+            return object() if calls["order"].count("prepared") and calls["active"] < 4 else None
+
+        @staticmethod
+        def _prepare_run(*a):
+            calls["order"].append("prepared")
+            return _Prep
+
+        @staticmethod
+        def _start_run(*a):
+            calls["order"].append("start")
+            return _Run
+
+    monkeypatch.setattr(ui_queue, "_POLL_SEC", 0.01)
+    _, _, q = _mount_with_app(monkeypatch, _AppMod, ("book_title",))
+    item = ui_queue.BookItem(1, "t", {"session": "s", "book": "b", "scan": None, "pages": "", "ocr": "",
+                                      "choices": None, "cfg_vals": ()})
+    q.run_book(item, threading.Event())
+    order = calls["order"]
+    assert order[order.index("prepared") + 1] == "check", "re-check right after extraction"
+    assert order[-1] == "start" and calls["active"] >= 3
+
+
+def test_removing_a_book_that_ran_keeps_its_copies_for_a_later_remake(monkeypatch, tmp_path):
+    pytest.importorskip("gradio")
+    from gradio import helpers
+
+    book = tmp_path / "book.txt"
+    book.write_text("x", encoding="utf-8")
+    keys = ("book_title",)
+
+    class _AppMod:
+        _UI_KEYS = keys
+        _multi_user_enabled = staticmethod(lambda: False)
+        _ui_values = staticmethod(lambda vals: dict(zip(keys, vals)))
+        _file_path = staticmethod(lambda obj: obj or "")
+        _build_config = staticmethod(lambda ui, **kw: None)
+        _book_output_dir = staticmethod(lambda title: str(tmp_path / title))
+        _get_session_id = staticmethod(lambda request, token: token)
+
+    demo, C, q = _mount_with_app(monkeypatch, _AppMod, keys)
+    fn = next(f for f in demo.fns.values() if getattr(f, "name", "") == "on_add")
+    values = {id(C["book_file"]): str(book), id(C["book_title"]): "T"}
+    for _ in range(2):
+        fn.fn(*helpers.special_args(fn.fn, [values.get(id(b)) for b in fn.inputs], object(), None)[0])
+    ran, fresh = q.status()
+    ran.payload["ran"] = True
+    q.remove(ran.id)
+    q.remove(fresh.id)
+    assert os.path.isdir(ran.payload["folder"]), "a book that ran keeps its cover and voice copies"
+    assert not os.path.exists(fresh.payload["folder"])

@@ -459,6 +459,28 @@ def _queue_task_done() -> None:
         pass
 
 
+# Tasks that passed the wait and have not finished: task id -> its config. A pool
+# still loading is invisible to ``all_pools()``, so these cover the load window.
+_started: dict[str, AudiobookConfig] = {}
+
+
+def _blocking_started(cfg: AudiobookConfig, task_id: str) -> list[str]:
+    """Engines of started tasks whose model this task cannot share (other engine or load key)."""
+    from audiobook_factory.pipeline import _load_key_matches
+
+    return [
+        other.tts_provider_name for tid, other in list(_started.items())
+        if tid != task_id and not other.preview_mode
+        and (other.tts_provider_name != cfg.tts_provider_name or not _load_key_matches(_pool_load_key_of(other), cfg))
+    ]
+
+
+def _pool_load_key_of(cfg: AudiobookConfig) -> tuple:
+    from audiobook_factory.pipeline import _pool_load_key
+
+    return _pool_load_key(cfg, "")
+
+
 def _blocking_providers(manager: GPUPoolManager, cfg: AudiobookConfig) -> list[str]:
     """Busy providers this task must wait for.
 
@@ -478,7 +500,7 @@ def _blocking_providers(manager: GPUPoolManager, cfg: AudiobookConfig) -> list[s
 
 
 async def _wait_for_other_providers_idle(
-    cfg: AudiobookConfig, task: Task, timeout: float = 600.0
+    cfg: AudiobookConfig, task: Task, timeout: float | None = None
 ) -> None:
     """Waits for any other-provider GPU pool to finish before this task starts.
 
@@ -489,6 +511,11 @@ async def _wait_for_other_providers_idle(
     different engines can otherwise be scheduled at the same time and race on
     the same pool slot. Serialize provider switches here instead of letting
     that race surface as a confusing mid-run error.
+
+    It waits as long as the blocking task runs (a book takes hours) and returns
+    early only when this task is cancelled; *timeout* (seconds) is for tests.
+    When nothing blocks, the task is recorded in ``_started`` in the same step
+    (no await in between), so a task sent together with it sees it.
     """
     if cfg.preview_mode:
         return
@@ -500,7 +527,9 @@ async def _wait_for_other_providers_idle(
             return
         # Off the event loop; busy_providers() also counts a pool still loading.
         blocking = await asyncio.to_thread(_blocking_providers, manager, cfg)
+        blocking += _blocking_started(cfg, task.task_id)
         if not blocking:
+            _started[task.task_id] = cfg
             return
         if not announced:
             await task.add_log(
@@ -508,7 +537,7 @@ async def _wait_for_other_providers_idle(
                 f"loading '{cfg.tts_provider_name}' (TTS engines can't share GPU memory)."
             )
             announced = True
-        if time.monotonic() - start > timeout:
+        if timeout is not None and time.monotonic() - start > timeout:
             await task.add_log(
                 "⚠️ Timed out waiting for the other TTS provider to free up; proceeding anyway."
             )
@@ -614,6 +643,7 @@ async def _execute_task(task_id: str) -> None:
         await task.end_session(error=str(e))
 
     finally:
+        _started.pop(task_id, None)
         _queue_task_done()
 
 
