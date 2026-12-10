@@ -70,6 +70,7 @@ _NUMERIC_RANGES: dict[str, tuple[float | None, float | None]] = {
     "max_chapter_retries": (0, None),
     "verify_max_retries": (0, None),
     "verify_max_wer": (0.0, None),
+    "verify_min_voice_similarity": (-1.0, 1.0),
 }
 _VALID_CHANNELS: tuple[int, ...] = (1, 2)
 
@@ -219,6 +220,8 @@ class AudiobookConfig:
     verify_max_retries:       int   = 2        # Re-synthesis attempts for a chunk that fails verification
     verify_asr_model:         str   = "openai/whisper-large-v3-turbo"  # Whisper model for verify_chunks="asr"
     verify_max_wer:           float = 0.3      # Transcript error rate above which a chunk is rejected
+    verify_voice:             bool  = False    # Reject chunks that do not sound like the narrator clip (speaker embedding)
+    verify_min_voice_similarity: float = 0.5   # Cosine floor for verify_voice; provisional, to be calibrated on Kaggle
 
     # ── Book text cleanup ─────────────────────────────────────────────────────
     footnotes:                str  = "skip"    # "skip" | "inline" (read after its sentence) | "end" (read under "Notes." at chapter end)

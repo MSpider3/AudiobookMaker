@@ -150,6 +150,7 @@ _VALUE_FLAGS: tuple[tuple[str, str], ...] = (
     ("batch_size", "batch_size"),
     ("gpu_count", "gpu_count"),
     ("verify", "verify_chunks"),
+    ("min_voice_similarity", "verify_min_voice_similarity"),
     ("footnotes", "footnotes"),
 )
 # argparse destination → (AudiobookConfig field, value set when the flag is present).
@@ -163,6 +164,7 @@ _SWITCH_FLAGS: tuple[tuple[str, str, bool], ...] = (
     ("redo_flagged", "redo_flagged", True),
     ("book_credits", "book_credits", True),
     ("retail_check", "retail_check", True),
+    ("verify_voice", "verify_voice", True),
 )
 
 # ── Settings allowlists for progress JSON (BUG-R4-C1-A4-H1) ─────────────────
@@ -686,6 +688,11 @@ def _build_parser() -> argparse.ArgumentParser:
     nar.add_argument("--verify", choices=["off", "duration", "asr"], default=None,
                      help="Check every chunk and re-synthesize failures: by duration/silence "
                           "(free) or by transcribing it with Whisper (asr).")
+    nar.add_argument("--verify-voice", action="store_true", default=False,
+                     help="Also re-synthesize chunks whose voice drifts from the narrator clip "
+                          "(speaker-embedding similarity; off by default).")
+    nar.add_argument("--min-voice-similarity", type=float, default=None,
+                     help="Cosine floor for --verify-voice (default 0.5, provisional).")
 
     nar.add_argument("--footnotes", choices=["skip", "inline", "end"], default=None,
                      help="EPUB footnotes: skip them (default), read each after its sentence, "
