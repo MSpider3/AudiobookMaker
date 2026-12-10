@@ -257,6 +257,10 @@ class AudiobookConfig:
             filtered.pop("tts_model_name", None)
         if not isinstance(filtered.get("tts_options", {}), dict):
             filtered["tts_options"] = {}
+        # Free-text book tags from a hand-edited JSON or an API request: always text.
+        for key in _BOOK_TAG_FIELDS:
+            if key in filtered and not isinstance(filtered[key], str):
+                filtered[key] = "" if filtered[key] is None else str(filtered[key])
 
         # Version check
         incoming_version = data.get("config_version", 0)
@@ -409,6 +413,11 @@ def coerce_option(option: Any, value: Any, strict: bool = False) -> Any:
             raise ValueError(f"file not found: {path}")
         return path
     return str(value)
+
+
+_BOOK_TAG_FIELDS: tuple[str, ...] = (
+    "narrator", "series", "series_index", "year", "description", "abs_library_dir",
+)
 
 
 class CancelToken:

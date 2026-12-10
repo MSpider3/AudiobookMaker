@@ -183,3 +183,39 @@ class TestMarkdown:
         path = _write(tmp_path, "n.md", f"# My Book\n\n{_para('x')}\n")
 
         assert scan(path).title == "My Book"
+
+
+class TestHostileInput:
+    @pytest.mark.parametrize("text", [
+        "<!--" * 50_000,
+        "[" * 200_000,
+        "![" * 100_000,
+        "[a](" * 50_000,
+        "[a](" + "(" * 200_000,
+        "a" + "_" * 200_000 + "b",
+        "# a" + " " * 200_000 + "x",
+    ])
+    def test_markdown_conversion_is_linear(self, text):
+        import time
+        start = time.perf_counter()
+        text_extractor._markdown_to_html(text)
+        assert time.perf_counter() - start < 1.0
+
+    def test_link_with_parenthesised_url_and_closed_atx_heading(self):
+        html = text_extractor._markdown_to_html("# Title ##\n\nSee [Foo](https://x.example/wiki/Foo_(bar)) now.")
+        assert "<h1>Title</h1>" in html
+        assert "See Foo now." in html and "wiki" not in html
+
+    def test_unclosed_comment_is_kept_and_closed_one_dropped(self):
+        assert text_extractor._strip_html_comments("a<!--x-->b<!--c") == "ab<!--c"
+
+
+class TestDecoding:
+    def test_bom_wins_over_meta_charset(self):
+        data = b'\xef\xbb\xbf<meta charset="iso-8859-1">caf\xc3\xa9'
+        assert text_extractor._decode_html_bytes(data) == '<meta charset="iso-8859-1">café'
+
+    @pytest.mark.parametrize("charset", ["undefined", "base64", "no-such-codec"])
+    def test_bogus_declared_charset_falls_back(self, charset):
+        data = f'<meta charset="{charset}">caf'.encode("ascii") + "é".encode("utf-8")
+        assert text_extractor._decode_html_bytes(data).endswith("café")

@@ -33,6 +33,8 @@ _NS: dict[str, str] = {
 _NARRATOR_ROLE: str = "nrt"
 _MP4_FORMATS: frozenset[str] = frozenset({"m4b", "m4a", "mp4", "mov"})
 _MAX_OPF_BYTES: int = 5_000_000
+# Audio tags (not metadata.json) are capped: a huge -metadata value bloats every file.
+_MAX_TAG_CHARS: int = 4000
 
 
 def _text(el: ET.Element | None) -> str:
@@ -51,6 +53,21 @@ def _read_capped(zf: zipfile.ZipFile, name: str) -> bytes:
     if info.file_size > _MAX_OPF_BYTES:
         raise ValueError(f"{name} declares {info.file_size} bytes (limit {_MAX_OPF_BYTES})")
     return zf.read(info)
+
+
+def _publication_year(root: ET.Element) -> str:
+    """Year of the ``opf:event="publication"`` date, else of the first usable dc:date.
+
+    Years below 1000 are placeholders (calibre writes 0101-01-01 for "unknown").
+    """
+    dates = root.findall(".//dc:date", _NS)
+    event = f"{{{_NS['opf']}}}event"
+    published = [d for d in dates if (d.get(event) or "").strip().lower() == "publication"]
+    for el in published + dates:
+        match = re.match(r"\d{4}", _text(el))
+        if match and int(match.group()) >= 1000:
+            return match.group()
+    return ""
 
 
 def read_epub_metadata(path: str) -> dict[str, str]:
@@ -93,9 +110,7 @@ def read_epub_metadata(path: str) -> dict[str, str]:
                 if ref.get("group-position"):
                     out["series_index"] = _clean_index(ref["group-position"])
 
-    date = _text(root.find(".//dc:date", _NS))
-    if re.match(r"\d{4}", date):
-        out["year"] = date[:4]
+    out["year"] = _publication_year(root)
     desc = re.sub(r"<[^>]+>", " ", html.unescape(_text(root.find(".//dc:description", _NS))))
     if desc.strip():
         out["description"] = " ".join(html.unescape(desc).split())
@@ -120,7 +135,7 @@ def extra_tags(config) -> list[tuple[str, str]]:
         ("date", config.year),
         ("description", config.description),
     ]
-    return [(k, " ".join(str(v).split())) for k, v in pairs if str(v or "").strip()]
+    return [(k, " ".join(str(v).split())[:_MAX_TAG_CHARS]) for k, v in pairs if str(v or "").strip()]
 
 
 def tag_mp4_series(config, path: str, fmt: str) -> None:

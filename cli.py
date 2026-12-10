@@ -571,6 +571,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Directory for the generated audio files and the progress file.",
     )
     out.add_argument(
+        "--abs-library-dir",
+        metavar="DIR",
+        default=None,
+        help="Also place the finished book in this Audiobookshelf library as Author/Series/Title "
+             "(never taken from the JSON).",
+    )
+    out.add_argument(
         "--output-format",
         choices=_output_format_choices(),
         default=None,
@@ -1071,6 +1078,16 @@ def _apply_cli_overrides(meta: dict, settings: dict, args: Any) -> None:
         meta["cover_image_b64"] = ""
     if getattr(args, "output_dir", None):
         settings["output_dir"] = os.path.abspath(os.path.expanduser(args.output_dir))
+    # The export writes (and replaces) files there, so a shared JSON must not
+    # choose it (same reasoning as output_dir, BUG-R4-C1-A4-H1).
+    saved_library = str(settings.pop("abs_library_dir", "") or "").strip()
+    if getattr(args, "abs_library_dir", None):
+        settings["abs_library_dir"] = os.path.abspath(os.path.expanduser(args.abs_library_dir))
+    elif saved_library:
+        print(_warn(
+            f"  ⚠️  The Audiobookshelf library folder saved in the JSON ({saved_library}) is not used; "
+            "pass --abs-library-dir to export there."
+        ))
 
     transcript_file = getattr(args, "voice_transcript_file", None)
     if transcript_file:

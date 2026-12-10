@@ -1339,7 +1339,7 @@ def read_text_file(path: str) -> str:
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*(?:\n[ \t]*)+")
 _TXT_NOTE_MARK = re.compile(r"(?<=[^\s\[(])\[\d{1,3}\]")       # "tables[1]"
 _TXT_NOTE_BODY = re.compile(r"^\[\d{1,3}\][ \t]+\S")            # "[1] The Salt Road …"
-_MD_ATX_HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*?)[ \t#]*$")
+_MD_ATX_HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*)$")
 
 
 def _txt_blocks(raw: str) -> list[_Block]:
@@ -1363,10 +1363,15 @@ def _txt_blocks(raw: str) -> list[_Block]:
         text = _TXT_NOTE_MARK.sub("", text)
         heading = _MD_ATX_HEADING.match(text.strip()) if "\n" not in text.strip() else None
         if heading:
-            blocks.append(_Block(text, level=len(heading.group(1)), title=heading.group(2)))
+            blocks.append(_Block(text, level=len(heading.group(1)), title=_atx_title(heading)))
         else:
             blocks.append(_Block(text))
     return blocks
+
+
+def _atx_title(match: re.Match) -> str:
+    """The heading text of an _MD_ATX_HEADING match, without closing '#'s."""
+    return match.group(2).rstrip(" \t#")
 
 
 def _extract_txt(
@@ -1381,26 +1386,34 @@ def _extract_txt(
 
 # ── HTML / Markdown extraction ────────────────────────────────────────────────
 
-_HTML_MAX_BYTES: int = 64 * 1024 * 1024
+# The largest novels are a few MiB of HTML; a BeautifulSoup tree takes about
+# 10-20x the markup in memory, so 64 MiB could need over 1 GiB.
+_HTML_MAX_BYTES: int = 16 * 1024 * 1024
 _HTML_META_CHARSET = re.compile(rb"<meta[^>]+charset\s*=\s*[\"']?\s*([\w.:-]+)", re.I)
 _MD_FRONT_KEY = re.compile(r"^(title|author)\s*:\s*(.*?)\s*$", re.I)
 _MD_SETEXT = re.compile(r"^\s{0,3}(=+|-+)\s*$")
 _MD_FENCE = re.compile(r"^\s*(```|~~~)")
-_MD_COMMENT = re.compile(r"<!--.*?-->", re.S)
-_MD_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)|!\[[^\]]*\]\[[^\]]*\]")
-_MD_LINK = re.compile(r"\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])")
+# Each inner part stops at the next bracket / unbalanced parenthesis, so a
+# match attempt is bounded and a flood of '[' or '(' stays linear. URLs may
+# hold one level of parentheses (Wikipedia links).
+_MD_URL = r"\((?:[^()]|\([^()]*\))*\)"
+_MD_IMAGE = re.compile(r"!\[[^\[\]]*\](?:" + _MD_URL + r"|\[[^\[\]]*\])")
+_MD_LINK = re.compile(r"\[([^\[\]]*)\](?:" + _MD_URL + r"|\[[^\[\]]*\])")
 _MD_REF_DEF = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*\S+.*$")
-_MD_EMPHASIS = re.compile(r"\*+|`+|(?<!\w)_+|_+(?!\w)")
+_MD_EMPHASIS = re.compile(r"\*+|`+|(?<!\w)_+|(?<!_)_+(?!\w)")   # (?<!_): one try per run
 _MD_LIST_OR_QUOTE = re.compile(r"^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?")
 
 
 def _decode_html_bytes(data: bytes) -> str:
-    """Decodes by the declared <meta charset>, then UTF-8, then chardet, then cp1252."""
+    """Decodes by a BOM, the declared <meta charset>, UTF-8, chardet, then cp1252."""
+    for bom, codec in ((b"\xef\xbb\xbf", "utf-8-sig"), (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
+        if data.startswith(bom):   # a BOM outranks <meta charset> (HTML encoding sniffing)
+            return data.decode(codec, errors="replace")
     declared = _HTML_META_CHARSET.search(data[:4096])
     if declared:
         try:
             return data.decode(declared.group(1).decode("ascii", "ignore"), errors="replace")
-        except LookupError:
+        except (LookupError, ValueError):   # unknown or non-text codec ("undefined", "base64"); UnicodeError is a ValueError
             pass
     try:
         return data.decode("utf-8-sig")
@@ -1416,6 +1429,20 @@ def _decode_html_bytes(data: bytes) -> str:
     return data.decode("cp1252", errors="replace")
 
 
+def _strip_html_comments(text: str) -> str:
+    """Removes <!-- ... --> comments in one pass; an unclosed one is kept as text."""
+    parts: list[str] = []
+    pos = 0
+    while True:
+        start = text.find("<!--", pos)
+        end = text.find("-->", start + 4) if start >= 0 else -1
+        if end < 0:
+            parts.append(text[pos:])
+            return "".join(parts)
+        parts.append(text[pos:start])
+        pos = end + 3
+
+
 def _markdown_to_html(raw: str) -> str:
     """Minimal Markdown -> HTML: headings and paragraphs of speakable text only.
 
@@ -1425,7 +1452,7 @@ def _markdown_to_html(raw: str) -> str:
     """
     import html as html_lib
 
-    text = _MD_COMMENT.sub("", raw.replace("\r\n", "\n").replace("\r", "\n").lstrip("﻿"))
+    text = _strip_html_comments(raw.replace("\r\n", "\n").replace("\r", "\n").lstrip("﻿"))
     meta: dict[str, str] = {}
     front = re.match(r"---[ \t]*\n(.*?)\n(?:---|\.\.\.)[ \t]*(?:\n|$)", text, re.S)
     if front:
@@ -1463,7 +1490,7 @@ def _markdown_to_html(raw: str) -> str:
             flush()
         elif atx:
             flush()
-            out.append(f"<h{len(atx.group(1))}>{inline(atx.group(2))}</h{len(atx.group(1))}>")
+            out.append(f"<h{len(atx.group(1))}>{inline(_atx_title(atx))}</h{len(atx.group(1))}>")
         elif setext and para:
             level = 1 if setext.group(1)[0] == "=" else 2
             heading = inline(" ".join(para))

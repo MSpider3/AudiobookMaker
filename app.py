@@ -1118,6 +1118,7 @@ def set_provider_option(value: Any, state: Any, provider: Any, key: str) -> dict
 _BOOK_TAG_KEYS: tuple[str, ...] = (
     "narrator", "series", "series_index", "year", "description", "abs_library_dir",
 )
+_PER_BOOK_TAG_KEYS: tuple[str, ...] = ("series", "series_index", "year", "description")
 _UI_KEYS: tuple[str, ...] = (
     # Book
     "book_title", "author", "language", "cover_image", "output_format", "lufs",
@@ -2731,6 +2732,9 @@ def on_book_upload(file_obj: Any, json_sel: Any) -> tuple[Any, ...]:
         "selected_chapters": gr.update(choices=choices, value=selected),
         "book_title": result.title or gr.update(),
         "author": result.author or gr.update(),
+        # Tags of the previous book must not carry over (narrator is the user's
+        # own choice). After a progress-JSON restore (json_sel) they are kept.
+        **({} if json_sel else dict.fromkeys(_PER_BOOK_TAG_KEYS, "")),
         **read_epub_metadata(path),
         "scan_state": result,
         "total_pages": f"**Total pages:** {result.page_count}" if pages and result.page_count else "",

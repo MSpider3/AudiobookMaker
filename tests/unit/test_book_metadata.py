@@ -76,6 +76,21 @@ class TestReadEpubMetadata:
         assert bm.read_epub_metadata(str(bad)) == {}
         assert bm.read_epub_metadata(str(tmp_path / "missing.epub")) == {}
 
+    def test_year_prefers_publication_event_and_skips_placeholders(self, tmp_path):
+        extra = ('<dc:date opf:event="modification">2020-01-01</dc:date>'
+                 '<dc:date opf:event="publication">1999-03-02</dc:date>')
+        assert bm.read_epub_metadata(_epub(tmp_path, extra))["year"] == "1999"
+        opf_dates = _OPF.replace("<dc:date>2011-05-04T00:00:00+00:00</dc:date>", "<dc:date>0101-01-01T00:00:00+00:00</dc:date>")
+        path = str(tmp_path / "calibre.epub")
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("META-INF/container.xml", _CONTAINER)
+            zf.writestr("content.opf", opf_dates.format(extra=extra))
+        assert bm.read_epub_metadata(path)["year"] == "1999"
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("META-INF/container.xml", _CONTAINER)
+            zf.writestr("content.opf", opf_dates.format(extra=""))
+        assert "year" not in bm.read_epub_metadata(path)
+
     def test_oversized_container_is_not_read(self, tmp_path, monkeypatch):
         path = _epub(tmp_path, "")
         monkeypatch.setattr(bm, "_MAX_OPF_BYTES", 10)
@@ -148,6 +163,26 @@ class TestExport:
         cfg = _cfg(tmp_path, abs_library_dir=str(lib))
         assert bm.export_to_audiobookshelf(cfg, [str(f)]) == str(book_dir)
         assert f.read_bytes() == b"audio"
+
+    def test_incomplete_book_is_not_exported(self, tmp_path):
+        from audiobook_factory.pipeline import _export_if_complete
+        lib = tmp_path / "lib"
+        cfg = _cfg(tmp_path, abs_library_dir=str(lib))
+        logs: list[str] = []
+        _export_if_complete(cfg, self._files(tmp_path), [3], logs.append)
+        _export_if_complete(cfg, [], [], logs.append)
+        assert not lib.exists() and len(logs) == 2 and all("skipped" in line for line in logs)
+        _export_if_complete(cfg, [str(tmp_path / "out" / "book.mp3")], [], logs.append)
+        assert (lib / "Ann Author" / "Saga" / "My Book" / "book.mp3").is_file()
+
+    def test_tag_values_are_text_and_only_audio_tags_are_capped(self, tmp_path):
+        cfg = AudiobookConfig.from_dict({"book_title": "My Book", "author": "Ann Author", "series": None,
+                                         "year": 1999, "series_index": 2.5, "description": "x" * 10_000,
+                                         "abs_library_dir": str(tmp_path / "lib")})
+        assert (cfg.series, cfg.year, cfg.series_index) == ("", "1999", "2.5")
+        assert dict(bm.extra_tags(cfg))["description"] == "x" * bm._MAX_TAG_CHARS
+        book_dir = bm.export_to_audiobookshelf(cfg, self._files(tmp_path))
+        assert json.load(open(os.path.join(book_dir, "metadata.json")))["description"] == "x" * 10_000
 
     def test_off_when_library_empty(self, tmp_path):
         assert bm.export_to_audiobookshelf(_cfg(tmp_path), self._files(tmp_path)) == ""
