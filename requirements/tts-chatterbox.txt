@@ -1,0 +1,17 @@
+# ─── AudiobookMaker — Chatterbox Multilingual v3 provider (tts_provider_name = "chatterbox") ─
+# Provider: audiobook_factory/tts_providers/chatterbox_provider.py
+# Upstream: https://github.com/resemble-ai/chatterbox  (weights: ResembleAI/chatterbox, MIT)
+#
+# Install with:  python -m audiobook_factory.engine_envs install chatterbox
+# Own uv environment on Python 3.12: chatterbox-tts pins torch==2.6.0 and
+# transformers==5.2.0, which the main environment cannot share. Its other pins
+# (numpy<2 on Python <3.13, safetensors 0.5.3, diffusers 0.29.0, resemble-perth
+# from GitHub) come with it. Weights download on first use. Code and weights MIT.
+# The v3 checkpoint option (from_pretrained(t3_model="v3")) is NOT in PyPI 0.1.7 (the newest
+# release); it landed on master in #516 (3f35dfc) / 65b1843. Pinned to master's ab55923
+# (2026-11-04, still version 0.1.7, same dependency pins as the PyPI release):
+# https://github.com/resemble-ai/chatterbox/blob/ab55923c27757c90cfcc407baa57dc25a7d25217/pyproject.toml
+# https://github.com/resemble-ai/chatterbox/blob/ab55923c27757c90cfcc407baa57dc25a7d25217/src/chatterbox/mtl_tts.py
+# Needs git on the machine.
+chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@ab55923c27757c90cfcc407baa57dc25a7d25217
+soundfile

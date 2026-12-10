@@ -976,6 +976,14 @@ def _voice_ui(provider: Any, model: Any = None) -> _VoiceUi:
     )
 
 
+_NO_CLONING_HINT: str = "built-in voices, no cloning"
+
+
+def _speaker_hint(voice: Any) -> str:
+    """Label under the speaker list when the voice cannot be cloned from a clip."""
+    return _NO_CLONING_HINT if voice.show_speaker and not voice.show_clip else ""
+
+
 def _transcript_hint(info: Any) -> str:
     """Says how the engine uses the reference clip's transcript."""
     mode = getattr(info, "transcript", "optional")
@@ -1005,11 +1013,13 @@ def _pick_speaker(info: Any, current: Any) -> str | None:
     voices = list(getattr(info, "preset_voices", ()) or ())
     if not voices:
         return None
-    # Older files stored "[English] ryan"; the engine now lists "Ryan".
-    wanted = str(current or "").split()[-1].lower() if str(current or "").strip() else ""
-    for voice in voices:
-        if voice.lower() == wanted:
-            return voice
+    current = str(current or "").strip().lower()
+    # Older files stored "[English] ryan"; the engine now lists "Ryan". Labels
+    # with spaces ("cosette (Non-commercial use only)") must match whole.
+    for wanted in (current, current.split()[-1] if current else ""):
+        for voice in voices:
+            if voice.lower() == wanted:
+                return voice
     return voices[0]
 
 
@@ -2663,7 +2673,8 @@ def _provider_updates(
             value=_pick_language(info, language),
             allow_custom_value=not languages,
         ),
-        "tts_timbre": gr.update(choices=voices, value=_pick_speaker(info, timbre), visible=voice.show_speaker),
+        "tts_timbre": gr.update(choices=voices, value=_pick_speaker(info, timbre), visible=voice.show_speaker,
+                                  info=_speaker_hint(voice)),
         "tts_instruct": gr.update(visible=voice.show_instruct, info=_instruct_hint(info)),
         "clip_group": gr.update(visible=voice.show_clip),
         "voice_transcript": gr.update(visible=voice.show_transcript, info=_transcript_hint(info)),
@@ -2707,7 +2718,7 @@ def on_model_change(provider: Any, model: Any) -> tuple[Any, ...]:
     info = _provider_info(provider)
     voice = _voice_ui(provider, model)
     return _slots(_MODEL_SLOTS, {
-        "tts_timbre": gr.update(visible=voice.show_speaker),
+        "tts_timbre": gr.update(visible=voice.show_speaker, info=_speaker_hint(voice)),
         "tts_instruct": gr.update(visible=voice.show_instruct),
         "clip_group": gr.update(visible=voice.show_clip),
         "voice_transcript": gr.update(visible=voice.show_transcript, info=_transcript_hint(info)),
@@ -4222,7 +4233,7 @@ def build_app() -> gr.Blocks:
                 gr.Markdown("### 2 · Narrator voice")
                 C["tts_timbre"] = gr.Dropdown(
                     label="Preset speaker", choices=voices0, value=_pick_speaker(info0, None),
-                    visible=voice0.show_speaker, interactive=True,
+                    visible=voice0.show_speaker, interactive=True, info=_speaker_hint(voice0),
                 )
                 C["tts_instruct"] = gr.Textbox(
                     label="Voice / style instruction", lines=2, visible=voice0.show_instruct,

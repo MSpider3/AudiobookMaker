@@ -1358,3 +1358,83 @@ class TestTransformersCompatibilityShim:
         record = logging.LogRecord("x", logging.WARNING, __file__, 1, "still writable", None, None)
         handler.emit(record)                         # must not raise "I/O operation on closed file"
         assert not hasattr(sink, "close") and sink.write("text") == 4
+
+
+# ── Voice design kept in the book folder; cache key per mode ─────────────────
+# Upstream API relied on (Qwen3-TTS model card, https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign
+# and https://github.com/QwenLM/Qwen3-TTS): generate_voice_design(text, language, instruct) for VoiceDesign,
+# generate_custom_voice(text, speaker, language, instruct) for CustomVoice (no reference clip),
+# create_voice_clone_prompt(ref_audio, ref_text) + generate_voice_clone for Base.
+
+class TestDesignKeptInBookFolder:
+
+    _CONFIG = dict(tts_model_name=_DESIGN, tts_instruct="A calm, low-pitched male narrator.",
+                   language="English", seed=7)
+
+    def test_clip_and_transcript_are_saved_in_the_book_folder(self, env, tmp_path):
+        book = tmp_path / "book"
+        book.mkdir()
+        p = env.provider(output_dir=str(book), **self._CONFIG)
+        p.synthesize_batch(["Chapter one."], b"")
+        saved = sorted(os.listdir(book / "designed_voice"))
+        key = p._design_spec().key
+        assert saved == [f"{key}.json", f"{key}.wav"]
+        meta = json.loads((book / "designed_voice" / f"{key}.json").read_text(encoding="utf-8"))
+        assert meta["text"] == qp._CALIBRATION_TEXTS["english"] and meta["instruct"] == self._CONFIG["tts_instruct"]
+
+    def test_resume_on_a_fresh_machine_clones_the_saved_clip_without_redesigning(
+        self, env, tmp_path, monkeypatch
+    ):
+        book = tmp_path / "book"
+        book.mkdir()
+        first = env.provider(output_dir=str(book), **self._CONFIG)
+        first.synthesize_batch(["Chapter one."], b"")
+        with open(first._model.prompt_calls[0]["ref_audio"], "rb") as fh:
+            clip = fh.read()
+        assert len(FakeQwen3TTSModel.all_calls("design")) == 1
+
+        FakeQwen3TTSModel.reset()
+        monkeypatch.setenv("ABM_QWEN_CACHE_DIR", str(tmp_path / "other_machine_cache"))
+        resumed = env.provider(output_dir=str(book), **self._CONFIG)
+        resumed.synthesize_batch(["Chapter two."], b"")
+        assert FakeQwen3TTSModel.all_calls("design") == [], "the saved voice is reused, never re-designed"
+        assert [name for name, _ in FakeQwen3TTSModel.loads] == [_BASE]
+        call = resumed._model.prompt_calls[0]
+        assert call["ref_text"] == qp._CALIBRATION_TEXTS["english"]
+        with open(call["ref_audio"], "rb") as fh:
+            assert fh.read() == clip
+
+    def test_missing_book_folder_is_not_created_by_an_audition(self, env, tmp_path):
+        p = env.provider(output_dir=str(tmp_path / "not_yet"), **self._CONFIG)
+        p.design_voice()
+        assert not (tmp_path / "not_yet").exists()
+
+
+class TestModeSeparatesCachedChunks:
+
+    def _fingerprint(self, **config):
+        from audiobook_factory.pipeline import _chunk_cache_fingerprint
+
+        return _chunk_cache_fingerprint(AudiobookConfig(**config), ["Chapter one."])
+
+    def test_mode_speaker_and_design_prompt_change_the_chunk_cache_key(self):
+        custom = dict(tts_provider_name="qwen", tts_model_name=_CUSTOM, tts_timbre="Ryan")
+        design = dict(tts_provider_name="qwen", tts_model_name=_DESIGN, tts_instruct="A calm male narrator.")
+        keys = {
+            "custom_ryan": self._fingerprint(**custom),
+            "custom_serena": self._fingerprint(**{**custom, "tts_timbre": "Serena"}),
+            "custom_styled": self._fingerprint(**{**custom, "tts_instruct": "Slow."}),
+            "design": self._fingerprint(**design),
+            "design_other_prompt": self._fingerprint(**{**design, "tts_instruct": "A bright young woman."}),
+            "design_direct": self._fingerprint(**{**design, "tts_options": {"design_then_clone": False}}),
+            "base": self._fingerprint(tts_provider_name="qwen", tts_model_name=_BASE),
+        }
+        assert len(set(keys.values())) == len(keys)
+        assert keys["design"] == self._fingerprint(**design), "the same settings keep the cache"
+
+    def test_custom_voice_needs_no_clip_and_lists_its_speakers(self, env):
+        p = env.provider(tts_model_name=_CUSTOM, tts_timbre="Ryan", voice_file="")
+        assert p._needs_voice_ref() is False
+        p.synthesize_batch(["Hello."], b"")
+        assert FakeQwen3TTSModel.all_calls("clone") == [] and p._model.prompt_calls == []
+        assert set(p.list_speakers()) == set(QwenTTSProvider.info().preset_voices)

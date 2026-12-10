@@ -23,8 +23,10 @@ import base64
 import json
 import os
 import sys
+import threading
+import time
 import traceback
-from typing import Any
+from typing import Any, Callable
 
 # Only these provider methods can be called from the main process.
 ALLOWED_METHODS: frozenset[str] = frozenset({
@@ -55,8 +57,37 @@ def decode(value: Any) -> Any:
     return value
 
 
+_PARENT_POLL_SECONDS: float = 2.0
+
+
+def watch_parent(parent_pid: int, *, getppid: Callable[[], int] = os.getppid,
+                 on_orphaned: Callable[[], None] = lambda: os._exit(0),
+                 sleep: Callable[[float], None] = time.sleep,
+                 interval: float = _PARENT_POLL_SECONDS) -> bool:
+    """Calls *on_orphaned* once the parent process is gone; returns True when it did.
+
+    Reading stdin cannot notice this: a worker in the middle of a long synthesis
+    is not reading. A killed parent leaves the worker reparented (``getppid``
+    changes), and an orphan would keep its GPU memory. Polling the process id,
+    not PR_SET_PDEATHSIG, because that signal fires when the *thread* that
+    started the worker exits, and pool threads come and go.
+    """
+    while getppid() == parent_pid:
+        sleep(interval)
+    on_orphaned()
+    return True
+
+
+def start_parent_watcher() -> threading.Thread:
+    """Starts :func:`watch_parent` for the current parent on a daemon thread."""
+    thread = threading.Thread(target=watch_parent, args=(os.getppid(),), name="parent-watch", daemon=True)
+    thread.start()
+    return thread
+
+
 def main(argv: list[str]) -> int:
     engine, device = argv[0], argv[1]
+    start_parent_watcher()
     dtype = argv[2] if len(argv) > 2 and argv[2] else None
     # Engines print freely; only protocol lines may reach the parent's pipe.
     protocol = os.fdopen(os.dup(1), "w", buffering=1, encoding="utf-8")

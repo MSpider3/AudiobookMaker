@@ -809,6 +809,7 @@ def _run_pipeline(
         begin_job=True,
         # A second book on the same engine with another model/precision must reload.
         load_key=_pool_load_key(config, recommended_dtype),
+        cpu_only=_wants_cpu(config),
     )
     if pool is not None:
         log(f"[Pipeline] Devices : {', '.join(pool.devices)}")
@@ -1852,10 +1853,20 @@ def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str], with_
             config.repetition_penalty, config.speed, config.nfe_step,
             config.seed, config.quantization,
             sorted((str(k), str(v)) for k, v in (getattr(config, "tts_options", None) or {}).items()),
-        ],
+        ] + ([extra] if (extra := _provider_cache_extra(config)) else []),  # only when set: old keys stay valid
         ensure_ascii=False,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _provider_cache_extra(config: AudiobookConfig) -> str:
+    """The engine's run-time choice that changes the audio (see ``BaseTTSProvider.cache_key_extra``)."""
+    try:
+        from audiobook_factory.tts_providers import provider_class
+        return provider_class(config.tts_provider_name).cache_key_extra(config)
+    except Exception as exc:  # an unknown engine fails later, with a clearer message
+        logger.debug("No cache-key extra for %s: %s", config.tts_provider_name, exc)
+        return ""
 
 
 def _cache_key_stale(
@@ -1888,7 +1899,12 @@ def _pool_load_key(config: AudiobookConfig, dtype: str) -> tuple:
 
     options = json.dumps(config.tts_options or {}, sort_keys=True, default=str)
     return (canonical_name(config.tts_provider_name), config.tts_model_name, config.quantization,
-            dtype, config.gpu_count, options)
+            dtype, config.gpu_count, options, _wants_cpu(config))
+
+
+def _wants_cpu(config: AudiobookConfig) -> bool:
+    """``device="cpu"`` (``--device cpu``): run on the CPU even when GPUs are visible."""
+    return str(getattr(config, "device", "") or "").strip().lower() == "cpu"
 
 
 def _load_key_matches(held: Any, config: AudiobookConfig) -> bool:
@@ -1898,7 +1914,7 @@ def _load_key_matches(held: Any, config: AudiobookConfig) -> bool:
     know the preflight's dtype choice, which is the same for every book on a
     machine. A pool with no key (hand-built) fits anything.
     """
-    if not (isinstance(held, tuple) and len(held) == 6):
+    if not (isinstance(held, tuple) and len(held) == 7):
         return True
     wanted = _pool_load_key(config, "")
     return held[:3] + held[4:] == wanted[:3] + wanted[4:]

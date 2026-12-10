@@ -1,0 +1,15 @@
+# ─── AudiobookMaker — Silero TTS provider (tts_provider_name = "silero") ──────
+# Provider: audiobook_factory/tts_providers/silero_provider.py
+# Upstream: https://github.com/snakers4/silero-models  (models from models.silero.ai)
+#
+# Install with:  python -m audiobook_factory.engine_envs install silero
+# torch comes from the main environment (the engine's venv falls back to it).
+# The `silero` pip package (0.5.5) is deliberately NOT used: it fetches its model list
+# from the repository's master branch at run time. Its only dependency besides torch and
+# numpy is omegaconf, which the model files need when they are unpickled.
+#
+# Licence: CC BY-NC-SA 4.0 (non-commercial) for the weights, except v5_cis_base and
+# v5_cis_base_nostress, which are MIT (LICENSE_CIS).
+omegaconf>=2.1.0
+soundfile
+numpy

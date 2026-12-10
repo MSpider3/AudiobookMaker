@@ -11,6 +11,7 @@ provider. ``cleanup()`` ends the worker, which frees all its GPU memory.
 """
 from __future__ import annotations
 
+import atexit
 import dataclasses
 import json
 import logging
@@ -29,6 +30,37 @@ logger = logging.getLogger(__name__)
 _ROOT: str = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _THREAD_VARS: tuple[str, ...] = ("OMP_NUM_THREADS", "MKL_NUM_THREADS")
 WORKER_ENV_FLAG: str = "ABM_ENGINE_WORKER"
+_TERMINATE_WAIT_SECONDS: float = 10.0
+_LIVE_WORKERS: set[subprocess.Popen] = set()
+
+
+def reap(process: subprocess.Popen, graceful_seconds: float = 30.0) -> None:
+    """Ends *process* and collects it: wait, then terminate, then kill."""
+    for action, wait in ((None, graceful_seconds), ("terminate", _TERMINATE_WAIT_SECONDS), ("kill", 5.0)):
+        if action:
+            try:
+                getattr(process, action)()
+            except OSError as exc:   # already gone
+                logger.debug("[remote] %s failed: %s", action, exc)
+        try:
+            process.wait(timeout=wait)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    _LIVE_WORKERS.discard(process)
+
+
+def _reap_all() -> None:
+    for process in list(_LIVE_WORKERS):
+        try:
+            reap(process, graceful_seconds=0.0)
+        except Exception as exc:  # an exit hook must never raise; the worker's parent watcher still ends it
+            logger.debug("[remote] Could not reap a worker at exit: %s", exc)
+            _LIVE_WORKERS.discard(process)
+
+
+# A normal interpreter exit; a killed parent is covered by the worker's own parent watcher.
+atexit.register(_reap_all)
 
 
 class RemoteProvider(BaseTTSProvider):
@@ -83,6 +115,7 @@ class RemoteProvider(BaseTTSProvider):
             [self._python, "-m", "audiobook_factory.engine_worker", self._engine, worker_device, self._dtype],
             cwd=_ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
         )
+        _LIVE_WORKERS.add(self._process)
         return self._process
 
     def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
@@ -102,6 +135,7 @@ class RemoteProvider(BaseTTSProvider):
                 failure = None
             if not line:
                 code = process.poll()
+                _LIVE_WORKERS.discard(process)
                 self._process = None
                 self._ready = False
                 raise RuntimeError(
@@ -162,9 +196,6 @@ class RemoteProvider(BaseTTSProvider):
                 self._call("cleanup")
         except Exception as exc:
             logger.debug("[remote] cleanup call failed: %s", exc)
-        try:
-            process.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            process.kill()
+        reap(process)
         self._process = None
         self._ready = False

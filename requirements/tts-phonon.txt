@@ -1,0 +1,12 @@
+# ─── AudiobookMaker — Phonon providers (tts_provider_name = "phonon" and "phonon40") ──
+# Provider: audiobook_factory/tts_providers/phonon_provider.py
+# Upstream: https://github.com/gradium-ai/xn-ptts  (PyPI ptts 0.8.4: Python >=3.9, abi3 wheels, depends on numpy only)
+#
+# Install with:  python -m audiobook_factory.engine_envs install phonon     (31m, English, Apache-2.0)
+#                python -m audiobook_factory.engine_envs install phonon40   (40m, 15 languages, CC BY-NC 4.0)
+# No PyTorch: a Rust runtime that runs on the CPU. The environment falls back to the main one for numpy.
+#
+# Models download from Hugging Face on first use. The 40m models are gated (CC BY-NC 4.0, non-commercial
+# use only): accept the terms on https://huggingface.co/gradium/phonon-40m-<language> and set HF_TOKEN.
+ptts==0.8.4
+soundfile
