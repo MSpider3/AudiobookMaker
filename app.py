@@ -128,7 +128,7 @@ _ETA_MIN_SPAN_SEC: float = 5.0
 _AUDIO_EXTENSIONS: tuple[str, ...] = (
     ".mp3", ".m4b", ".m4a", ".flac", ".wav", ".ogg", ".aac", ".webm", ".mp4", ".mov",
 )
-_BOOK_FILE_TYPES: tuple[str, ...] = (".epub", ".mobi", ".azw3", ".azw", ".pdf", ".docx", ".odt", ".txt")
+_BOOK_FILE_TYPES: tuple[str, ...] = (".epub", ".mobi", ".azw3", ".azw", ".pdf", ".docx", ".odt", ".txt", ".html", ".htm", ".md", ".markdown")
 _OUTPUT_FORMATS: tuple[str, ...] = ("mp3", "m4b", "flac", "wav")
 _SAMPLE_RATES: tuple[int, ...] = (22050, 24000, 44100, 48000)
 _BITRATES: tuple[int, ...] = (64, 96, 128, 192, 256, 320)

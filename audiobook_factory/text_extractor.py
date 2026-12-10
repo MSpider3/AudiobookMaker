@@ -68,7 +68,7 @@ class ScannedChapter:
 @dataclass
 class ScanResult:
     """Result of a fast pre-scan before any heavy processing."""
-    file_type:  str              # "epub" | "mobi" | "pdf" | "docx" | "txt" | "odt"
+    file_type:  str              # "epub" | "mobi" | "pdf" | "docx" | "txt" | "odt" | "html" | "markdown"
     has_toc:    bool             # True when chapters were found/detected
     chapters:   list[ScannedChapter] = field(default_factory=list)
     title:      str = ""
@@ -107,6 +107,10 @@ _EXTENSION_TYPES: dict[str, str] = {
     ".docx": "docx",
     ".odt":  "odt",
     ".txt":  "txt",
+    ".html": "html",
+    ".htm":  "html",
+    ".md":   "markdown",
+    ".markdown": "markdown",
 }
 
 
@@ -804,7 +808,7 @@ def scan(path: str, *, include_matter: bool = False) -> ScanResult:
     Parameters
     ----------
     path : str
-        Book file (.epub, .mobi/.azw3, .pdf, .docx, .odt, .txt).
+        Book file (.epub, .mobi/.azw3, .pdf, .docx, .odt, .txt, .html, .md).
     include_matter : bool
         Also list front/back matter (copyright, dedication, "also by", …) in
         reading order, each with ``probably_matter=True``. The UI should show
@@ -831,6 +835,8 @@ def scan(path: str, *, include_matter: bool = False) -> ScanResult:
         return _scan_odt(path, include_matter=include_matter)
     elif ftype == "txt":
         return _scan_txt(path, include_matter=include_matter)
+    elif ftype in ("html", "markdown"):
+        return _scan_html_book(path, ftype, include_matter=include_matter)
     return ScanResult(file_type=ftype, has_toc=False, page_count=0)
 
 
@@ -936,7 +942,7 @@ def extract(
     Parameters
     ----------
     path : str
-        Book file (.epub, .mobi/.azw3, .pdf, .docx, .odt, .txt).
+        Book file (.epub, .mobi/.azw3, .pdf, .docx, .odt, .txt, .html, .md).
     selections : list[int] | list[str] | None
         Chapter titles (as listed by ``scan()``) or chapter numbers. ``None``
         extracts every chapter except flagged front/back matter; flagged
@@ -980,6 +986,8 @@ def extract(
                              language=language, page_ranges=page_ranges)
     elif ftype == "txt":
         return _extract_txt(path, log=log, selections=selections), None
+    elif ftype in ("html", "markdown"):
+        return _extract_html_book(path, ftype, selections, log=log, language=language), None
     else:
         return _extract_paged(path, ftype, page_ranges, log=log, selections=selections,
                               enable_ocr=enable_ocr, language=language), None
@@ -1354,6 +1362,176 @@ def _extract_txt(
     log("  Reading TXT file...")
     sections, _detected = _plan_sections(_txt_blocks(read_text_file(path)))
     return _chapters_from_sections(sections, selections, TextNormalizer(), log)
+
+
+# ── HTML / Markdown extraction ────────────────────────────────────────────────
+
+_HTML_MAX_BYTES: int = 64 * 1024 * 1024
+_HTML_META_CHARSET = re.compile(rb"<meta[^>]+charset\s*=\s*[\"']?\s*([\w.:-]+)", re.I)
+_MD_FRONT_KEY = re.compile(r"^(title|author)\s*:\s*(.*?)\s*$", re.I)
+_MD_SETEXT = re.compile(r"^\s{0,3}(=+|-+)\s*$")
+_MD_FENCE = re.compile(r"^\s*(```|~~~)")
+_MD_COMMENT = re.compile(r"<!--.*?-->", re.S)
+_MD_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)|!\[[^\]]*\]\[[^\]]*\]")
+_MD_LINK = re.compile(r"\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])")
+_MD_REF_DEF = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*\S+.*$")
+_MD_EMPHASIS = re.compile(r"\*+|`+|(?<!\w)_+|_+(?!\w)")
+_MD_LIST_OR_QUOTE = re.compile(r"^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?")
+
+
+def _decode_html_bytes(data: bytes) -> str:
+    """Decodes by the declared <meta charset>, then UTF-8, then chardet, then cp1252."""
+    declared = _HTML_META_CHARSET.search(data[:4096])
+    if declared:
+        try:
+            return data.decode(declared.group(1).decode("ascii", "ignore"), errors="replace")
+        except LookupError:
+            pass
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    try:
+        import chardet  # type: ignore
+        guess = chardet.detect(data[:200_000])
+        if guess.get("encoding") and (guess.get("confidence") or 0.0) >= 0.5:
+            return data.decode(guess["encoding"], errors="replace")
+    except Exception as exc:
+        logger.debug("HTML encoding detection failed: %s", exc)
+    return data.decode("cp1252", errors="replace")
+
+
+def _markdown_to_html(raw: str) -> str:
+    """Minimal Markdown -> HTML: headings and paragraphs of speakable text only.
+
+    Handles YAML front matter (title/author only), ATX and setext headings,
+    and drops fenced code, comments, images and rule lines. Not a full
+    Markdown parser: nested structure (tables, nested lists) is flattened.
+    """
+    import html as html_lib
+
+    text = _MD_COMMENT.sub("", raw.replace("\r\n", "\n").replace("\r", "\n").lstrip("﻿"))
+    meta: dict[str, str] = {}
+    front = re.match(r"---[ \t]*\n(.*?)\n(?:---|\.\.\.)[ \t]*(?:\n|$)", text, re.S)
+    if front:
+        for line in front.group(1).split("\n"):
+            key = _MD_FRONT_KEY.match(line)
+            if key:
+                meta[key.group(1).lower()] = key.group(2).strip("\"'")
+        text = text[front.end():]
+
+    def inline(line: str) -> str:
+        line = _MD_LINK.sub(r"\1", _MD_IMAGE.sub("", line))
+        return html_lib.escape(_MD_EMPHASIS.sub("", line).strip())
+
+    out: list[str] = []
+    para: list[str] = []
+
+    def flush() -> None:
+        if para:
+            joined = " ".join(p for p in (inline(x) for x in para) if p)
+            if joined:
+                out.append(f"<p>{joined}</p>")
+            para.clear()
+
+    in_fence = False
+    for line in text.split("\n"):
+        if _MD_FENCE.match(line):
+            flush()
+            in_fence = not in_fence
+            continue
+        if in_fence or _MD_REF_DEF.match(line):
+            continue
+        atx = _MD_ATX_HEADING.match(line.strip())
+        setext = _MD_SETEXT.match(line)
+        if not line.strip():
+            flush()
+        elif atx:
+            flush()
+            out.append(f"<h{len(atx.group(1))}>{inline(atx.group(2))}</h{len(atx.group(1))}>")
+        elif setext and para:
+            level = 1 if setext.group(1)[0] == "=" else 2
+            heading = inline(" ".join(para))
+            para.clear()
+            out.append(f"<h{level}>{heading}</h{level}>")
+        elif setext and re.fullmatch(r"\s*(?:-{3,}|\*{3,}|_{3,})\s*", line):
+            continue                                  # thematic break
+        else:
+            para.append(_MD_LIST_OR_QUOTE.sub("", line, count=1))
+    flush()
+
+    head = f"<title>{html_lib.escape(meta['title'])}</title>" if "title" in meta else ""
+    if "author" in meta:
+        head += f'<meta name="author" content="{html_lib.escape(meta["author"], quote=True)}">'
+    return f"<html><head>{head}</head><body>{''.join(out)}</body></html>"
+
+
+def _html_book_plan(path: str, ftype: str):
+    """Plans chapters of an HTML or Markdown book. Returns (ingestor, sections, title, author)."""
+    from audiobook_factory.extractor_engine import (  # type: ignore
+        DocumentIngestor, HtmlDoc, TocEntry, make_soup,
+    )
+
+    size = os.path.getsize(path)
+    if size > _HTML_MAX_BYTES:
+        raise ExtractionError(f"{ftype.upper()} file too large ({size} bytes, limit {_HTML_MAX_BYTES}).")
+    with open(path, "rb") as f:
+        data = f.read()
+    markup = _markdown_to_html(_decode_html_bytes(data)) if ftype == "markdown" else _decode_html_bytes(data)
+
+    soup = make_soup(markup)
+    for junk in soup.find_all(["script", "style", "template", "noscript"]):
+        junk.decompose()
+    author_tag = soup.find("meta", attrs={"name": re.compile(r"^author$", re.I)})
+    author = (author_tag.get("content") or "").strip() if author_tag else ""
+    body = soup.body or soup
+
+    # The highest heading level (h1, h2, h3) that yields more than one chapter.
+    heads = [h for h in (body.find_all(f"h{n}") for n in (1, 2, 3))]
+    first_h1 = heads[0][0].get_text(" ", strip=True) if heads[0] else ""
+    title_tag = soup.find("title")
+    title = (title_tag.get_text(" ", strip=True) if title_tag else "") or first_h1
+    chosen = next((h for h in heads if len(h) > 1), [])
+
+    entries: list[TocEntry] = []
+    for i, heading in enumerate(chosen):
+        heading["id"] = f"ab-heading-{i}"
+        label = heading.get_text(" ", strip=True)
+        if label:
+            entries.append(TocEntry(label, "book.html", "chapter", anchor=heading["id"]))
+    if not entries:     # no usable headings: the whole file is one chapter
+        entries.append(TocEntry(title or _FULL_BOOK_TITLE, "book.html", "chapter"))
+
+    ingestor = DocumentIngestor()
+    sections, _skipped = ingestor.plan_html_sections(
+        [HtmlDoc(name="book.html", html=body.decode_contents())], entries,
+    )
+    return ingestor, sections, title, author
+
+
+def _scan_html_book(path: str, ftype: str, *, include_matter: bool = False) -> ScanResult:
+    try:
+        _ingestor, sections, title, author = _html_book_plan(path, ftype)
+    except Exception as e:
+        logger.warning("%s scan failed for %s: %s", ftype.upper(), path, e)
+        return ScanResult(file_type=ftype, has_toc=False, warning=str(e))
+    return ScanResult(
+        file_type=ftype, has_toc=any(not s.probably_matter for s in sections),
+        chapters=_scanned_from_sections(sections, include_matter), title=title, author=author,
+    )
+
+
+def _extract_html_book(
+    path: str, ftype: str, selections: list[int] | list[str] | None, *, log, language: str | None = None,
+) -> list[ExtractedChapter]:
+    from audiobook_factory.extractor_engine import TextNormalizer, select_sections  # type: ignore
+
+    log(f"  Reading {ftype.upper()} file...")
+    ingestor, sections, _title, _author = _html_book_plan(path, ftype)
+    items, _skipped = ingestor.convert_sections(
+        select_sections(sections, selections), TextNormalizer(), ocr_book=None, language=language,
+    )
+    return _chapters_from_items(items, log)
 
 
 # ── PDF / DOCX / ODT extraction ───────────────────────────────────────────────
