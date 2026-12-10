@@ -310,3 +310,21 @@ class TestSingleFile:
             assert len(provider.texts) == 1 and _BAD in provider.texts[0]
             assert any("Combined file created" in line for line in logs)
             assert not [f for f in os.listdir(td) if f.startswith("Chapter ")], "no flags left, chapter files go"
+
+    def test_redo_without_chapter_files_or_chunks_does_not_resynthesize_the_book(self):
+        """rev-c: chunks deleted ("Finish book", archive without chunks) and chapter files gone:
+        the redo used to re-synthesize every chapter of the combined book."""
+        with tempfile.TemporaryDirectory() as td:
+            cfg, provider, chapters, first = self._flagged_book(td)
+            for name in os.listdir(td):
+                if name.startswith("Chapter "):
+                    os.remove(os.path.join(td, name))
+            shutil.rmtree(os.path.join(td, ".temp_chunks"))
+            book_mtime = os.path.getmtime(first[0])
+            provider.broken = False
+
+            second, logs = _run(_config(td, single_file_mode=True, output_format="mp3", redo_flagged=True), chapters)
+
+            assert provider.texts == [], "no chapter may be synthesized again"
+            assert second == first and os.path.getmtime(first[0]) == book_mtime
+            assert any("Can't remake chunks" in line and "1, 2" in line for line in logs)

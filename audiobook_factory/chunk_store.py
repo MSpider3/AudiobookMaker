@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -30,6 +31,8 @@ _CHAPTER_DIR_RE = re.compile(r"^abm_ch\d+$")
 _PREFERRED_EXT: str = ".flac"
 _CHUNK_EXTS: tuple[str, ...] = (".flac", ".wav")
 _EDITS_KEY: str = "chunk_edits"
+# Edits are a read-modify-write of one progress key; two UI clicks must not lose one.
+_EDITS_LOCK = threading.Lock()
 
 
 class EditRefused(RuntimeError):
@@ -209,9 +212,10 @@ def drop_stale_edits(prog_path: str, chapter: int, stale: list[int]) -> None:
     """Removes stale edits from the progress file, under its existing lock."""
     if not stale:
         return
-    entry = _entry(prog_path, chapter)
-    kept = {str(i): e for i, e in edits_of(entry).items() if i not in stale}
-    update_chapter_fields(prog_path, chapter, {_EDITS_KEY: kept})
+    with _EDITS_LOCK:
+        entry = _entry(prog_path, chapter)
+        kept = {str(i): e for i, e in edits_of(entry).items() if i not in stale}
+        update_chapter_fields(prog_path, chapter, {_EDITS_KEY: kept})
 
 
 def _entry(prog_path: str, chapter: int) -> dict[str, Any]:
@@ -248,12 +252,13 @@ def save_edit(
         raise ValueError("A chunk can't be empty.")
     if text != original and len(_expand_chunks([text], max_len, pause)[0]) != 1:
         raise ValueError(f"Too long for one chunk (the limit is {max_len} characters); shorten it.")
-    edits = {str(i): e for i, e in edits_of(_entry(prog_path, chapter)).items()}
-    if text == original:
-        edits.pop(str(index), None)
-    else:
-        edits[str(index)] = {"original": original, "text": text}
-    update_chapter_fields(prog_path, chapter, {_EDITS_KEY: edits})
+    with _EDITS_LOCK:
+        edits = {str(i): e for i, e in edits_of(_entry(prog_path, chapter)).items()}
+        if text == original:
+            edits.pop(str(index), None)
+        else:
+            edits[str(index)] = {"original": original, "text": text}
+        update_chapter_fields(prog_path, chapter, {_EDITS_KEY: edits})
 
 
 # ── Listing ───────────────────────────────────────────────────────────────────
