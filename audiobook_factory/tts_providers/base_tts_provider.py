@@ -33,6 +33,7 @@ import hashlib
 import io
 import logging
 import os
+import sys
 import tempfile
 import threading
 from abc import ABC, abstractmethod
@@ -581,6 +582,36 @@ def add_clone_to_path(env_var: str, marker: str, engine: str) -> None:
 
 _HASH_BLOCK_BYTES: int = 1 << 20
 _OOM_MARKER: str = "out of memory"
+_PR_SET_PDEATHSIG: int = 1
+_SIGKILL: int = 9
+
+
+def _load_libc() -> Any:
+    """libc on Linux, else None (loaded in the parent, never after fork)."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        import ctypes
+        return ctypes.CDLL("libc.so.6", use_errno=True)
+    except (OSError, ImportError):
+        return None
+
+
+_LIBC: Any = _load_libc()
+
+
+def die_with_parent() -> None:
+    """``preexec_fn`` for engine CLI programs: the child gets SIGKILL if the app dies, so it frees the GPU.
+
+    A no-op off Linux or without libc. Standard prctl(PR_SET_PDEATHSIG) approach; preexec_fn is only unsafe
+    with threads in rare fork-time deadlocks, and this body is one C call.
+    """
+    if _LIBC is not None:
+        _LIBC.prctl(_PR_SET_PDEATHSIG, _SIGKILL)
+
+
+# What to pass as subprocess ``preexec_fn``: Windows rejects any preexec_fn, so only Linux gets the function.
+CHILD_PREEXEC_FN: Any = die_with_parent if _LIBC is not None else None
 
 
 def sha256_of_file(path: str) -> str:

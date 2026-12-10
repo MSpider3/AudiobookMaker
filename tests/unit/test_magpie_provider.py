@@ -16,6 +16,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tarfile
 
@@ -29,6 +30,7 @@ if _ROOT not in sys.path:
 from audiobook_factory import engine_envs
 from audiobook_factory.pipeline import AudiobookConfig
 from audiobook_factory.tts_providers import get_tts_provider
+from audiobook_factory.tts_providers.base_tts_provider import CHILD_PREEXEC_FN
 from audiobook_factory.tts_providers.registry import canonical_name
 
 _FAKE_PROGRAM = """#!{python}
@@ -111,6 +113,18 @@ class TestMagpieSynthesis:
         assert _option(args, "--speaker") == "4" and _option(args, "--device") == "cpu" and "--force" in args
         assert "--seed" not in args and call["text"] == "Hello there."
         assert duration == pytest.approx(1.0) and sf.info(io.BytesIO(audio)).samplerate == 22050
+
+    def test_child_dies_with_the_app(self, nemo, monkeypatch):
+        seen = {}
+        real_run = subprocess.run
+
+        def spy(command, **kwargs):
+            seen.update(kwargs)
+            return real_run(command, **kwargs)
+
+        monkeypatch.setattr("audiobook_factory.tts_providers.magpie_provider.subprocess.run", spy)
+        _magpie().synthesize("Hello.", b"", return_bytes=True)
+        assert seen["preexec_fn"] is CHILD_PREEXEC_FN
 
     def test_text_starting_with_a_dash_goes_through_the_input_file(self, nemo):
         _magpie().synthesize("- Not an option, a line of dialogue.", b"", return_bytes=True)

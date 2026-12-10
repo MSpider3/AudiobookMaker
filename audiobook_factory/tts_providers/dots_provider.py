@@ -49,6 +49,12 @@ logger = logging.getLogger(__name__)
 _SOAR_ID: str = "dots-studio/dots.tts-soar"
 _BASE_ID: str = "dots-studio/dots.tts-base"
 _MF_ID: str = "dots-studio/dots.tts-mf"
+# Pinned Hugging Face commits as of 2026-12-11; from_pretrained(revision=...) downloads exactly these.
+_REVISIONS: dict[str, str] = {
+    _SOAR_ID: "2f9b3e18d70d670d4c701da2dc55ded5755815ce",
+    _BASE_ID: "b5aac65a395e04a60a8dacd4e2f4aadc5ad3dbe1",
+    _MF_ID: "c28105adc8228143392b4e346994ff613ee48a06",
+}
 _SAMPLE_RATE: int = 48000
 _PRECISIONS: tuple[str, ...] = ("float32", "float16", "bfloat16")
 # MeanFlow checkpoints carry their own step count and fused guidance.
@@ -196,7 +202,7 @@ class DotsTTSProvider(BaseTTSProvider):
                     f"dots.tts is not installed ({exc}). Run: python -m audiobook_factory.engine_envs install dots"
                 ) from exc
             self.bind_device()   # upstream uses the current CUDA device
-            load: dict[str, Any] = {"precision": precision}
+            load: dict[str, Any] = {"precision": precision, "revision": _REVISIONS.get(model_id)}
             if self._clip_only is None:
                 self._clip_only = self._use_optimize() and self._is_small_gpu()
                 if self._clip_only:
@@ -219,7 +225,8 @@ class DotsTTSProvider(BaseTTSProvider):
                 logger.warning("[dots] The optimised runtime failed to load (%s); using the plain one.", exc)
                 self._eager_only = True
                 self.cleanup()
-                self._runtime = DotsTtsRuntime.from_pretrained(model_id, precision=precision)
+                self._runtime = DotsTtsRuntime.from_pretrained(
+                    model_id, precision=precision, revision=_REVISIONS.get(model_id))
             self._loaded_key = (model_id, precision)
             logger.info("[dots] Ready on %s.", self._device)
 

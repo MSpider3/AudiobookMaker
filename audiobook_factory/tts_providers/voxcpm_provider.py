@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _MODEL_ID: str = "openbmb/VoxCPM2"
+_REVISION: str = "7936080b41163874f38610f46f438e2c0757f9fd"  # openbmb/VoxCPM2 as of 2026-12-11
 _SAMPLE_RATE: int = 48000
 _DTYPES: tuple[str, ...] = ("float32", "float16", "bfloat16")
 _DEFAULT_DTYPE: str = "float32"
@@ -152,7 +153,8 @@ class VoxCPMProvider(BaseTTSProvider):
             self.bind_device()
             model_id = self.resolve_model_id()
             logger.info("[VoxCPM] Loading %s on %s (%s)...", model_id, self._device, dtype_name)
-            folder = self._patched_snapshot(snapshot_download(repo_id=model_id), dtype_name)
+            folder = self._patched_snapshot(snapshot_download(
+                repo_id=model_id, revision=_REVISION if model_id == _MODEL_ID else None), dtype_name)
             try:
                 # optimize=False: no torch.compile (untested on T4); no denoiser (a ModelScope download).
                 self._model = VoxCPM.from_pretrained(folder, load_denoiser=False, optimize=False, device=self._device)

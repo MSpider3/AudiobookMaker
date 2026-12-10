@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from audiobook_factory.tts_providers.base_tts_provider import (
@@ -37,6 +38,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _REPO_ID: str = "hexgrad/Kokoro-82M"
+_REVISION: str = "f3ff3571791e39611d31c381e3a41a3af07b4987"  # hexgrad/Kokoro-82M as of 2026-12-11
+_WEIGHTS_FILE: str = "kokoro-v1_0.pth"
 _SAMPLE_RATE: int = 24000
 _DEFAULT_VOICE: str = "af_heart"
 # config.language (lower case) -> language codes of its voices ("a" American, "b" British English).
@@ -111,6 +114,7 @@ class KokoroProvider(BaseTTSProvider):
         super().__init__(config)
         self._device = device or getattr(config, "device", None) or "cpu"
         self._model: Any = None
+        self._snapshot: Path | None = None   # pinned copy of the repo; KModel/KPipeline get paths into it
         self._pipelines: dict[str, Any] = {}
         self._lock = threading.RLock()
 
@@ -139,7 +143,14 @@ class KokoroProvider(BaseTTSProvider):
                 ) from exc
             self.bind_device()
             logger.info("[Kokoro] Loading %s on %s...", _REPO_ID, self._device)
-            self._model = KModel(repo_id=_REPO_ID).to(self._device).eval()
+            from huggingface_hub import snapshot_download
+
+            # KModel/KPipeline download "latest main" themselves, so hand them local paths of a pinned snapshot.
+            self._snapshot = Path(snapshot_download(
+                repo_id=_REPO_ID, revision=_REVISION,
+                allow_patterns=["config.json", _WEIGHTS_FILE, "voices/*.pt"]))
+            self._model = KModel(repo_id=_REPO_ID, config=str(self._snapshot / "config.json"),
+                                 model=str(self._snapshot / _WEIGHTS_FILE)).to(self._device).eval()
             logger.info("[Kokoro] Ready on %s.", self._device)
 
     def _pipeline(self, code: str) -> Any:
@@ -151,7 +162,7 @@ class KokoroProvider(BaseTTSProvider):
 
     def cleanup(self) -> None:
         with self._lock:
-            self._model, self._pipelines = None, {}
+            self._model, self._snapshot, self._pipelines = None, None, {}
         import gc
         gc.collect()
         try:
@@ -182,7 +193,7 @@ class KokoroProvider(BaseTTSProvider):
             self._ensure_initialised()
             self.bind_device()
             pipeline = self._pipeline(voice[0])
-            parts = [self.to_mono_float32(result.audio) for result in pipeline(text, voice=voice, speed=speed)
+            parts = [self.to_mono_float32(result.audio) for result in pipeline(text, voice=str(self._snapshot / "voices" / f"{voice}.pt"), speed=speed)
                      if result.audio is not None]
         if not parts:
             raise RuntimeError(f"Kokoro produced no audio for: {text[:60]!r}")

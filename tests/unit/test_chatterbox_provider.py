@@ -20,6 +20,7 @@ if _ROOT not in sys.path:
 
 from audiobook_factory.pipeline import AudiobookConfig
 from audiobook_factory.tts_providers import get_tts_provider
+from audiobook_factory.tts_providers.chatterbox_provider import _REVISION
 
 
 class _FakeChatterbox:
@@ -70,6 +71,22 @@ class TestChatterbox:
     def test_loads_v3_explicitly(self, chatterbox):
         _provider().synthesize("Text.", _voice(), return_bytes=True)
         assert _FakeChatterbox.instances[-1].t3_model == "v3"
+
+    def test_pinned_snapshot_goes_to_from_local_when_available(self, chatterbox, monkeypatch):
+        calls: dict = {}
+
+        def from_local(cls, ckpt_dir, device, t3_model=None):
+            calls["local"] = (ckpt_dir, device, t3_model)
+            return cls()
+
+        hub = types.ModuleType("huggingface_hub")
+        hub.snapshot_download = lambda **kw: calls.setdefault("download", kw) and "/snap"
+        monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+        monkeypatch.setattr(_FakeChatterbox, "from_local", classmethod(from_local), raising=False)
+        _provider().synthesize("Text.", _voice(), return_bytes=True)
+        assert calls["download"]["revision"] == _REVISION and calls["download"]["repo_id"] == "ResembleAI/chatterbox"
+        assert "t3_mtl23ls_v3.safetensors" in calls["download"]["allow_patterns"]
+        assert calls["local"] == ("/snap", "cpu", "v3")
 
     def test_falls_back_to_v2_when_install_has_no_t3_model(self, chatterbox, monkeypatch, caplog):
         loads: list[tuple] = []

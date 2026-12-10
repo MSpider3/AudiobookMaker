@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _MODEL_ID: str = "ResembleAI/chatterbox"
+_REVISION: str = "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18"  # ResembleAI/chatterbox as of 2026-12-11
+_T3_FILE: str = "t3_mtl23ls_v3.safetensors"   # file of _T3_MODEL in the repo
 _T3_MODEL: str = "v3"   # omitting it loads v2 (upstream's code default)
 # Upstream generate() caps every call at 1000 speech tokens of 40 ms (mtl_tts.py, not configurable)
 # and trims the last token, so a take this long was cut off (or never stopped).
@@ -49,6 +52,13 @@ def _load_model(model_cls: Any, device: str) -> Any:
     except (TypeError, ValueError):   # no introspectable signature: try v3 and let it fail loudly
         accepted = {"t3_model": None}
     if "t3_model" in accepted or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in accepted.values()):
+        if hasattr(model_cls, "from_local"):   # upstream's from_pretrained hardcodes revision="main": pin it here
+            from huggingface_hub import snapshot_download
+            checkpoint = snapshot_download(
+                repo_id=_MODEL_ID, revision=_REVISION, token=os.getenv("HF_TOKEN"),
+                allow_patterns=["ve.pt", _T3_FILE, "s3gen.pt", "grapheme_mtl_merged_expanded_v1.json",
+                                "conds.pt", "Cangjie5_TC.json"])
+            return model_cls.from_local(checkpoint, device, t3_model=_T3_MODEL)
         return model_cls.from_pretrained(device, t3_model=_T3_MODEL)
     logger.warning("Chatterbox v3 not available in this install; using v2")
     return model_cls.from_pretrained(device)
