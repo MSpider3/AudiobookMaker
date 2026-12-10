@@ -126,7 +126,7 @@ _DRY_RUN_FLAGGED_TEXT_CHARS: int = 60
 # are honoured from the command line only: a JSON that carries them (the
 # pipeline writes the last run's settings back) would otherwise wipe or redo
 # finished chapters on every resume.
-_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged")
+_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged", "redo_chunks")
 
 # argparse destination → AudiobookConfig field, for flags that simply replace a value.
 _VALUE_FLAGS: tuple[tuple[str, str], ...] = (

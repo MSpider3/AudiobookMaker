@@ -74,6 +74,7 @@ from audiobook_factory.notify import notify
 from audiobook_factory.session_guard import SessionGuard
 from audiobook_factory.credits import add_credit_tasks, is_credit_entry, without_credits
 from audiobook_factory.retail_check import run_retail_check
+from audiobook_factory import chunk_store
 from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hms as _format_hms  # noqa: F401
 from audiobook_factory.text_extractor import ExtractedChapter
 from audiobook_factory.text_processing import smart_sentence_splitter
@@ -672,7 +673,7 @@ def _run_pipeline(
         settings_dict = dict(asdict(config))
         # One-shot instructions describe this run, not the book: saved back
         # they would wipe or redo finished chapters on every later resume.
-        settings_dict.update(force_reprocess=False, redo_chapters=[], redo_flagged=False, preview_mode=False)
+        settings_dict.update(force_reprocess=False, redo_chapters=[], redo_flagged=False, redo_chunks={}, preview_mode=False)
     except Exception as e:
         logger.warning("Error serializing config: %s", e)
 
@@ -718,28 +719,35 @@ def _run_pipeline(
             ))
         else:
             log("[Pipeline] No flagged chunks to redo in the chapters of this run.")
+    # The chunk editor names chunks (or a chapter to rebuild, with an empty list) itself.
+    if not config.force_reprocess:
+        done = {int(e["num"]) for e in progress_data["chapters"]
+                if str(e.get("num", "")).isdigit() and e.get("status") == "completed"}
+        wanted_nums = {n for n, _ in tasks} - redo
+        for num, indices in chunk_store.normalize_redo(getattr(config, "redo_chunks", None)).items():
+            if num in done and num in wanted_nums:
+                redo_flagged[num] = sorted(set(redo_flagged.get(num, [])) | set(indices))
+        if redo_flagged and not getattr(config, "redo_flagged", False):
+            log("[Pipeline] 🩹 Remaking chunks: " + ", ".join(
+                f"chapter {num} ({len(idx) or 'rebuild'})" for num, idx in sorted(redo_flagged.items())
+            ))
 
     # A finished single-file book has no per-chapter files left (they are
     # removed once combined); without this check a re-run would see every
     # chapter as "completed but missing" and synthesize the whole book again.
     # Chapter files kept for a later flagged-chunk redo don't count while the
     # book is newer than all of them; a newer chapter file means a stale book.
-    if config.single_file_mode and not config.force_reprocess and not redo:
+    # A chunk redo or edit rebuilds the book, so it never takes this shortcut.
+    if config.single_file_mode and not config.force_reprocess and not redo and not redo_flagged:
         combined_path = _combined_book_path(config)
         newest_chapter = _newest_chapter_file_mtime(config, tasks)
         if os.path.exists(combined_path) and all(
             status_by_num.get(num) == "completed" for num, _ in tasks
         ) and (
             newest_chapter is None
-            or (not redo_flagged and newest_chapter <= os.path.getmtime(combined_path))
+            or newest_chapter <= os.path.getmtime(combined_path)
         ):
-            if redo_flagged:
-                log(
-                    "[Pipeline] ⚠ Can't redo flagged chunks: the chapter files of the combined book are "
-                    "gone, so it can't be rebuilt from them. Redo the whole chapter(s) instead: "
-                    + ", ".join(str(num) for num in sorted(redo_flagged))
-                )
-            elif newest_chapter is not None:
+            if newest_chapter is not None:
                 run_nums = {num for num, _ in tasks}
                 flagged_count = sum(
                     len(_flagged_chunk_indices(e)) for e in progress_data["chapters"] if e.get("num") in run_nums
@@ -827,7 +835,13 @@ def _run_pipeline(
             ch_status = status_by_num.get(num, "pending")
             forced = config.force_reprocess or num in redo
             redo_chunks = redo_flagged.get(num) if ch_status == "completed" and not forced else None
-            if redo_chunks:
+            if redo_chunks is None and ch_status == "completed" and not forced and config.single_file_mode:
+                # Chapter files of a combined single-file book are gone; the kept chunks rebuild one.
+                gone = make_safe_filename(chapter.title, num, config.output_dir, f".{config.output_format}")
+                if not os.path.exists(os.path.join(config.output_dir, gone)) \
+                        and _flagged_redo_problem(config, chapter, num, []) is None:
+                    redo_chunks = []
+            if redo_chunks is not None:
                 problem = _flagged_redo_problem(config, chapter, num, redo_chunks)
                 if problem:
                     log(
@@ -836,7 +850,7 @@ def _run_pipeline(
                     )
                     redo_chunks = None
 
-            if ch_status == "completed" and not forced and not redo_chunks:
+            if ch_status == "completed" and not forced and redo_chunks is None:
                 log(f"[Chapter {position}/{total}] ⏩ Already completed. Skipping.")
                 _update_chapter_prog(num, 1.0)
                 # Find the existing file to return its path
@@ -856,6 +870,8 @@ def _run_pipeline(
             log(f"\n[Chapter {position}/{total}] '{chapter.title}'")
             if redo_chunks:
                 log(f"  [Ch{num}] 🩹 Re-synthesizing flagged chunk(s) {redo_chunks}; the rest comes from the cache.")
+            elif redo_chunks is not None:
+                log(f"  [Ch{num}] 🔧 Rebuilding the chapter from its kept chunks.")
             if forced and ch_status == "completed":
                 for p in [prog_path_out, prog_path_tmp]:
                     update_chapter_status(p, num, "pending", reset_chunks=True)
@@ -1233,7 +1249,7 @@ def _reconcile_chapter_entries(
         if match is not None:
             used.add(id(match))
             entry["status"] = match.get("status", "pending")
-            for key in ("retry_count", "last_error", "duration", "flagged_chunks"):
+            for key in ("retry_count", "last_error", "duration", "flagged_chunks", "chunk_edits"):
                 if key in match:
                     entry[key] = match[key]
             if str(match.get("num")) == str(num):
@@ -1617,7 +1633,7 @@ def _process_chapter_with_retry(
 
     Retries up to config.max_chapter_retries times. Clears CUDA cache before retrying.
     Updates progress JSON with retry count and error messages on failure.
-    With ``redo_chunks`` only those chunks are re-synthesized, on every
+    With ``redo_chunks`` (an empty list rebuilds from the cache) only those chunks are re-synthesized, on every
     attempt; the cache is never discarded, so it never becomes a whole-chapter redo.
     """
     max_attempts = max(1, config.max_chapter_retries + 1)
@@ -1646,7 +1662,7 @@ def _process_chapter_with_retry(
         # left in the chunk cache; the last retry starts clean in case a
         # cached chunk is the problem.
         fresh = discard_cache if attempt == 1 else attempt == max_attempts
-        if redo_chunks:
+        if redo_chunks is not None:
             fresh = False
 
         try:
@@ -1766,6 +1782,15 @@ def _plan_chapter_chunks(config: AudiobookConfig, chapter: ExtractedChapter) -> 
     return text, sentences, chunks
 
 
+def _progress_entry(prog_path: str, idx: int) -> dict[str, Any]:
+    """One chapter's entry of the progress file ({} when missing)."""
+    try:
+        chapters = read_progress_file(prog_path).get("chapters", [])
+    except (FileNotFoundError, ValueError):
+        return {}
+    return next((c for c in chapters if isinstance(c, dict) and str(c.get("num")) == str(idx)), {})
+
+
 def _flagged_chunk_indices(entry: Any) -> list[int]:
     """Chunk indices listed in a progress entry's ``flagged_chunks``."""
     if not isinstance(entry, dict):
@@ -1789,7 +1814,9 @@ def _chapters_with_flags(progress_path: str, tasks: list[tuple[int, ExtractedCha
 def _flagged_redo_problem(
     config: AudiobookConfig, chapter: ExtractedChapter, idx: int, redo_chunks: list[int],
 ) -> str | None:
-    """Why the flagged chunks of a chapter can't be redone alone, or None when they can.
+    """Why the given chunks of a chapter can't be redone alone, or None when they can.
+
+    An empty ``redo_chunks`` asks whether the chapter can be rebuilt from its kept chunks.
 
     The chunk texts are not stored: they are planned again from the chapter
     text, and the cache key proves the cached chunks were made from that same
@@ -1803,15 +1830,16 @@ def _flagged_redo_problem(
             stored_key = kf.read().strip()
     except OSError:
         return "its chunk cache is gone"
+    # The key hashes the planned text, never an edit (see chunk_store), so edits can't invalidate it.
     tts_jobs = [c.text for c in _plan_chapter_chunks(config, chapter)[2]]
     # Chunk files and flag indices are numbered after the chapter pipeline's own split.
     chunk_count = len(_expand_chunks(tts_jobs, config.max_len, float(config.pause))[0])
-    if stored_key != _chunk_cache_fingerprint(config, tts_jobs) or max(redo_chunks) >= chunk_count:
+    if stored_key != _chunk_cache_fingerprint(config, tts_jobs) or (redo_chunks and max(redo_chunks) >= chunk_count):
         return "its text, voice or TTS settings changed since the chunks were cached"
     wanted = set(redo_chunks)
     missing = [
         i for i in range(chunk_count)
-        if i not in wanted and not _validate_chunk_file(os.path.join(temp_dir, f"chunk_ch_{idx}_{i}.wav"))
+        if i not in wanted and not _validate_chunk_file(chunk_store.existing_chunk(temp_dir, idx, i) or "")
     ]
     if missing:
         return f"{len(missing)} cached chunk(s) are missing"
@@ -1824,17 +1852,17 @@ def _prune_chapter_temp_dir(temp_dir: str, idx: int, keep_chunks: bool) -> None:
     Args:
         temp_dir: The chapter's `.temp_chunks/abm_chNNN` directory.
         idx: Chapter number used in chunk filenames.
-        keep_chunks: When True, chunk WAVs and their cache key survive so an
-            interrupted chapter can resume instead of starting over.
+        keep_chunks: When True, chunk files and their cache key survive: an
+            interrupted chapter resumes from them, and a finished one keeps
+            them for the chunk editor until the book is finished.
     """
     if not keep_chunks:
         shutil.rmtree(temp_dir, ignore_errors=True)
         return
-    chunk_prefix = f"chunk_ch_{idx}_"
     kept = 0
     try:
         for name in os.listdir(temp_dir):
-            if name.startswith(chunk_prefix) and name.endswith(".wav"):
+            if chunk_store.is_chunk_file(name, idx):
                 kept += 1
             elif name != _CHUNK_CACHE_KEY_FILE:
                 target = os.path.join(temp_dir, name)
@@ -2078,7 +2106,8 @@ def _process_chapter(
         verifier: Optional ChunkVerifier.
         post_speed: Time-stretch applied while encoding (1.0 = none).
         redo_chunks: Re-synthesize only these chunks and take the rest from
-            the chunk cache (see ``_flagged_redo_problem``).
+            the chunk cache (see ``_flagged_redo_problem``); an empty list
+            re-masters the chapter from its cached chunks alone.
     """
     from audiobook_factory.chapter_pipeline import _expand_chunks, run_chapter_pipeline
 
@@ -2087,21 +2116,12 @@ def _process_chapter(
 
     temp_dir = _chapter_temp_dir(config, idx)
     os.makedirs(temp_dir, exist_ok=True)
-    chunk_prefix = f"chunk_ch_{idx}_"
-    resume = bool(redo_chunks) or (
+    resume = redo_chunks is not None or (
         getattr(config, "resume_incomplete_chunks", True) and not config.force_reprocess and not fresh
     )
 
     def _clear_chunk_cache() -> int:
-        removed = 0
-        try:
-            for f_name in os.listdir(temp_dir):
-                if f_name.startswith(chunk_prefix) and f_name.endswith((".wav", ".part")):
-                    os.remove(os.path.join(temp_dir, f_name))
-                    removed += 1
-        except OSError as exc:
-            logger.warning("Could not clear chunk files in %s: %s", temp_dir, exc)
-        return removed
+        return chunk_store.clear_chunks(temp_dir, idx)
 
     if not resume:
         _clear_chunk_cache()
@@ -2158,7 +2178,7 @@ def _process_chapter(
             except OSError as exc:
                 logger.warning("[Ch%d] Could not write chunk cache key: %s", idx, exc)
         elif redo_chunks:
-            _cleanup_chunk_files([os.path.join(temp_dir, f"{chunk_prefix}{i}.wav") for i in redo_chunks])
+            chunk_store.remove_chunks(temp_dir, idx, redo_chunks)
 
         # ── Synthesis ─────────────────────────────────────────────────────────
         voice_bytes = b""
@@ -2173,10 +2193,18 @@ def _process_chapter(
             update_chapter_chunks(prog_path_out, idx, indices)
 
         chunk_texts = _expand_chunks(tts_jobs, config.max_len, float(config.pause))[0]
+        # Edits from the chunk editor apply after planning: the cache key above hashed the plan only.
+        overrides, stale = chunk_store.resolve_overrides(
+            chunk_store.edits_of(_progress_entry(prog_path_out, idx)), chunk_texts,
+        )
+        if stale:
+            log(f"  [Ch{idx}] Dropping edit(s) of chunk(s) {stale}: the chapter text changed since they were made.")
+            chunk_store.drop_stale_edits(prog_path_out, idx, stale)
 
         def _chunk_flagged(chunk_index: int, reason: str) -> None:
+            spoken = overrides.get(chunk_index, chunk_texts[chunk_index])
             with flagged_lock:
-                flagged.append({"chunk": chunk_index, "reason": reason, "text": chunk_texts[chunk_index][:120]})
+                flagged.append({"chunk": chunk_index, "reason": reason, "text": spoken[:120]})
             log(f"  [Ch{idx}] ⚠ Chunk {chunk_index} kept despite failing verification: {reason}")
 
         chapter_wav_path = os.path.join(temp_dir, "chapter_mastered.wav")
@@ -2188,7 +2216,7 @@ def _process_chapter(
             out_dir=temp_dir,
             chapter_index=idx,
             # A redo always resumes from the cache, whatever resume_incomplete_chunks says.
-            config=dataclasses.replace(config, resume_incomplete_chunks=True) if redo_chunks else config,
+            config=dataclasses.replace(config, resume_incomplete_chunks=True) if redo_chunks is not None else config,
             pool=pool,
             cancel_token=cancel,
             log_callback=log,
@@ -2200,6 +2228,7 @@ def _process_chapter(
             chunks_completed_cb=_chunks_done,
             chunk_flagged_cb=_chunk_flagged,
             master_info=master_info,
+            chunk_text_overrides=overrides,
         )
 
         if cancel.is_cancelled:
@@ -2231,9 +2260,12 @@ def _process_chapter(
         )
 
         audio_seconds = (sum(chunk_durations) + sum(c.pause_after for c in chunks)) / (post_speed or 1.0)
+        carried = [] if redo_chunks is None else [
+            f for f in chunk_store.entry_flags(prog_path_out, idx) if int(f["chunk"]) not in set(redo_chunks)
+        ]
         update_chapter_fields(prog_path_out, idx, {
             "duration": round(audio_seconds, 2),
-            "flagged_chunks": sorted(flagged, key=lambda item: item["chunk"]),
+            "flagged_chunks": sorted(carried + flagged, key=lambda item: item["chunk"]),
         })
         log(f"  [Ch{idx}] 🎧 {_format_hms(audio_seconds)} of audio.")
 
@@ -2246,10 +2278,10 @@ def _process_chapter(
                 sub_future.result(timeout=30.0)
             except Exception as exc:
                 logger.warning("[Ch%d] Subtitle future failed: %s", idx, exc)
-        # An unfinished chapter keeps its chunk WAVs so the next attempt or
-        # run resumes from them instead of re-synthesizing the whole chapter;
-        # a finished one keeps them while it has flagged chunks to redo.
-        keep_chunks = bool(flagged) if chapter_done else (
+        # An unfinished chapter keeps its chunks so the next attempt or run
+        # resumes from them instead of re-synthesizing the whole chapter; a
+        # finished one keeps them for the chunk editor, until "Finish book".
+        keep_chunks = chapter_done or (
             not config.force_reprocess
             and getattr(config, "resume_incomplete_chunks", True)
         )

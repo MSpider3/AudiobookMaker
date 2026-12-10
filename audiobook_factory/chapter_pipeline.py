@@ -33,6 +33,7 @@ import torch
 from audiobook_factory.gpu_pool import GPUDetector, ProviderPool
 from audiobook_factory.chunk_planner import _chunk
 from audiobook_factory.config import AudiobookConfig, CancelToken
+from audiobook_factory import chunk_store
 from audiobook_factory.utils import _check_rust, _cleanup_chunk_files
 
 if TYPE_CHECKING:
@@ -382,18 +383,6 @@ def _as_wav_bytes(audio: bytes | str, chunk_index: int) -> bytes:
     return data
 
 
-def _write_chunk_atomically(path: str, data: bytes) -> None:
-    """Writes a chunk WAV so that a file on disk is always a complete chunk.
-
-    The chunk cache treats an existing file as finished work, so a crash
-    mid-write must never leave a truncated file under the final name.
-    """
-    tmp_path = f"{path}.part"
-    with open(tmp_path, "wb") as fh:
-        fh.write(data)
-    os.replace(tmp_path, path)
-
-
 def _verify_and_repair(
     provider: BaseTTSProvider,
     verifier: "ChunkVerifier",
@@ -521,8 +510,7 @@ def _synthesize_batch(
                     )
                     if chunk_flagged_cb is not None:
                         chunk_flagged_cb(chunk_index, flag)
-            path = os.path.join(out_dir, f"chunk_ch_{chapter_index}_{chunk_index}.wav")
-            _write_chunk_atomically(path, data)
+            path = chunk_store.write_chunk(out_dir, chapter_index, chunk_index, data)
             master_queue.put(_SynthResult(chunk_index, audio=path, duration=duration))
             finished.append(chunk_index)
             progress_state.increment()
@@ -682,6 +670,7 @@ def run_chapter_pipeline(
     chunks_completed_cb: Callable[[list[int]], None] | None = None,
     chunk_flagged_cb: Callable[[int, str], None] | None = None,
     master_info: dict | None = None,
+    chunk_text_overrides: dict[int, str] | None = None,
 ) -> list[float]:
     """Synthesizes, masters, and writes one chapter.
 
@@ -713,10 +702,13 @@ def run_chapter_pipeline(
             verification, receiving (chunk_index, reason).
         master_info: Optional dict; ``master_info["normalized"]`` is set to
             whether the written WAV is loudness-normalised.
+        chunk_text_overrides: ``{chunk index: text}`` spoken instead of the
+            planned text (the chunk editor). Applied after the plan, so the
+            cache key is unaffected.
 
-    A chapter that finishes with flagged chunks keeps its chunk WAVs in
-    ``out_dir``, so those chunks can later be redone on their own; otherwise
-    the chunk files are removed once the chapter is mastered.
+    Chunk files stay in ``out_dir`` (FLAC) after the chapter is mastered, so a
+    chunk can later be edited and remade on its own; the caller decides when
+    they are deleted.
 
     Returns:
         List of float durations in seconds, one per chunk.
@@ -732,6 +724,8 @@ def run_chapter_pipeline(
 
     # ── Stage A: plan chunks ──────────────────────────────────────────────────
     all_chunks, pauses = _expand_chunks(sentences, config.max_len, float(config.pause), chunk_pauses)
+    overrides = chunk_text_overrides or {}
+    all_chunks = [overrides.get(i, text) for i, text in enumerate(all_chunks)]
 
     total_chunks = len(all_chunks)
     if total_chunks == 0:
@@ -749,8 +743,8 @@ def run_chapter_pipeline(
 
     for idx, chunk_text in enumerate(all_chunks):
         if resume and (reusable is None or idx in reusable):
-            chunk_path = os.path.join(out_dir, f"chunk_ch_{chapter_index}_{idx}.wav")
-            if os.path.exists(chunk_path) and _validate_chunk_file(chunk_path):
+            chunk_path = chunk_store.existing_chunk(out_dir, chapter_index, idx)
+            if chunk_path and _validate_chunk_file(chunk_path):
                 try:
                     import soundfile
                     info = soundfile.info(chunk_path)
@@ -775,7 +769,9 @@ def run_chapter_pipeline(
     # All of a chapter's GPUs are taken in one step: one at a time, two jobs
     # sharing the pool could each hold one and wait forever for the other.
     device_providers: dict[str, BaseTTSProvider] = {}
-    if isinstance(pinned_device, str):
+    if pending_count == 0:
+        pass  # rebuilding from cached chunks: no synthesis, so no GPU is needed
+    elif isinstance(pinned_device, str):
         # One GPU: the pinned one if it frees up quickly, else any free one.
         provider = pool.acquire(cancel_token=cancel_token, preferred_device=pinned_device)
         device_providers[pool.device_of_provider(provider)] = provider
@@ -790,23 +786,17 @@ def run_chapter_pipeline(
     stage_b_threads: list[threading.Thread] = []
     worker_errors: list[BaseException] = []
     device_stats: dict[str, int] = {device: 0 for device in active_devices}
-    work_share = _WorkShare(workers=stage_b_thread_count)
+    work_share = _WorkShare(workers=max(1, stage_b_thread_count))
 
     durations_res: list[float] = [0.0] * total_chunks
     stage_c_exception: BaseException | None = None
-    _chapter_succeeded: bool = False
-    flagged_indices: set[int] = set()
-
-    def _note_flagged(chunk_index: int, reason: str) -> None:
-        flagged_indices.add(chunk_index)
-        if chunk_flagged_cb is not None:
-            chunk_flagged_cb(chunk_index, reason)
 
     try:
         log_callback(
             f"  [Ch{chapter_index}] Synthesizing {total_chunks} chunk(s) "
             f"({cached_count} cached, {pending_count} pending) "
-            f"on {stage_b_thread_count} device(s): {', '.join(active_devices)}..."
+            + (f"on {stage_b_thread_count} device(s): {', '.join(active_devices)}..."
+               if pending_count else "(re-mastering from the cache)...")
         )
         for provider in device_providers.values():
             # Pools outlive a single run, so a pooled provider still carries
@@ -832,7 +822,7 @@ def run_chapter_pipeline(
                     verifier,
                     chunk_completed_cb,
                     chunks_completed_cb,
-                    _note_flagged,
+                    chunk_flagged_cb,
                     device_stats,
                     work_share,
                 ),
@@ -945,7 +935,6 @@ def run_chapter_pipeline(
         thread_c.join()
 
         if stage_c_exception is None and not cancel_token.is_cancelled and os.path.exists(out_wav_path) and os.path.getsize(out_wav_path) > 0:
-            _chapter_succeeded = True
             if pending_count and len(active_devices) > 1:
                 # Chunks, batches and busy time per device: equal busy times
                 # mean the devices really worked side by side.
@@ -971,14 +960,6 @@ def run_chapter_pipeline(
         if torch.cuda.is_available():
             gc.collect()
             torch.cuda.empty_cache()
-
-        # Flagged chunks can be redone alone later, which needs the rest of the cache.
-        if _chapter_succeeded and not flagged_indices:
-            chunk_files_to_clean = [
-                os.path.join(out_dir, f"chunk_ch_{chapter_index}_{i}.wav")
-                for i in range(total_chunks)
-            ]
-            _cleanup_chunk_files(chunk_files_to_clean)
 
     if cancel_token.is_cancelled:
         raise CancelledError("Chapter pipeline cancelled.")

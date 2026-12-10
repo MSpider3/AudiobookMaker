@@ -149,16 +149,19 @@ class TestChunkCacheKept:
             assert [item["chunk"] for item in entry["flagged_chunks"]] == [1]
             assert _BAD in entry["flagged_chunks"][0]["text"]
             assert sorted(os.listdir(_cache_dir(td))) == [
-                "chunk_cache.key", "chunk_ch_1_0.wav", "chunk_ch_1_1.wav", "chunk_ch_1_2.wav",
+                "chunk_cache.key", "chunk_ch_1_0.flac", "chunk_ch_1_1.flac", "chunk_ch_1_2.flac",
             ]
 
-    def test_chapter_without_flags_is_pruned(self):
+    def test_chapter_without_flags_keeps_its_chunks(self):
+        # Changed with the chunk editor: chunks are always kept (as FLAC) until "Finish book".
         with tempfile.TemporaryDirectory() as td:
             _install_provider(_config(td))
             files, _ = _run(_config(td), [_chapter(1)])
             assert len(files) == 1
             assert _progress(td)["chapters"][0]["flagged_chunks"] == []
-            assert not os.path.exists(_cache_dir(td))
+            kept = sorted(os.listdir(_cache_dir(td)))
+            assert "chunk_cache.key" in kept and any(name.endswith(".flac") for name in kept)
+            assert not any(name.endswith((".part", ".wav")) for name in kept)
 
 
 class TestRedoFlagged:
@@ -175,7 +178,7 @@ class TestRedoFlagged:
             assert sf.info(redone[0]).duration < before, "the long take must be replaced"
             entry = _progress(td)["chapters"][0]
             assert entry["status"] == "completed" and entry["flagged_chunks"] == []
-            assert not os.path.exists(_cache_dir(td)), "no flags left, so the cache is pruned"
+            assert os.path.exists(_cache_dir(td)), "chunks are kept for the chunk editor, flags or not"
             assert any("Re-synthesizing flagged chunk(s) [1]" in line for line in logs)
 
     def test_redo_flagged_is_not_saved_to_the_progress_file(self):
@@ -191,7 +194,7 @@ class TestRedoFlagged:
             _run(_config(td, redo_flagged=True), [_chapter(1, _TEXT)])
             assert all(_BAD in text for text in provider.texts) and provider.texts
             assert [item["chunk"] for item in _progress(td)["chapters"][0]["flagged_chunks"]] == [1]
-            assert os.path.exists(os.path.join(_cache_dir(td), "chunk_ch_1_0.wav"))
+            assert os.path.exists(os.path.join(_cache_dir(td), "chunk_ch_1_0.flac"))
 
     def test_redo_resumes_even_when_chunk_resume_is_off(self):
         with tempfile.TemporaryDirectory() as td:
