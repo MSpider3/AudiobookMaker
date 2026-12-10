@@ -445,3 +445,70 @@ def test_superscript_digits_are_skipped_not_a_crash():
     assert chunk_store.normalize_redo({"²": [1], "2": ["²", "3"]}) == {2: [3]}
     assert chunk_store.edits_of({"chunk_edits": {"²": {"original": "a", "text": "b"}}}) == {}
     assert not chunk_store.is_index("²") and chunk_store.is_index(" 7 ")
+
+
+class TestRound2:
+
+    def test_transcript_given_as_a_path_still_works_after_the_clip_is_copied(self, book, tmp_path):
+        clip = tmp_path / "narrator.wav"
+        shutil.copyfile(_VOICE, clip)
+        txt = tmp_path / "narrator.txt"
+        txt.write_text("words spoken in the clip")
+        cfg = _config(book, voice_file=str(clip), voice_transcript=str(txt))
+        _install(cfg)
+        _run(cfg, [_chapter(1)])
+        assert _progress(book)["settings"]["voice_transcript"] == "words spoken in the clip"
+
+    def test_a_file_that_is_not_audio_is_not_copied(self, book, tmp_path):
+        from audiobook_factory import pipeline
+        secret = tmp_path / "notes.txt"
+        secret.write_text("x" * 500)
+        logs: list[str] = []
+        cfg = pipeline._stash_voice_clip(_config(book, voice_file=str(secret)), logs.append)
+        assert cfg.voice_file == str(secret) and not os.path.exists(os.path.join(book, "voice"))
+        assert logs and "not readable audio" in logs[0]
+
+    def _gone_book(self, book, tmp_path, two=False):
+        clip = tmp_path / "clip.wav"
+        shutil.copyfile(_VOICE, clip)
+        cfg = _config(book, voice_file=str(clip))
+        _install(cfg)
+        chapters = [_chapter(1)] + ([_chapter(2)] if two else [])
+        files, _ = _run(cfg, chapters)
+        GPUPoolManager.instance().shutdown()
+        os.remove(book + "/voice/clip.wav")
+        return files, chapters
+
+    def test_rebuild_without_clip_refuses_changed_text_and_deletes_nothing(self, book, tmp_path):
+        files, _ = self._gone_book(book, tmp_path)
+        os.remove(files[0])
+        cfg = _config(book, voice_file=os.path.join(book, "voice", "clip.wav"), redo_chunks={1: []})
+        redone, _ = _run(cfg, [_chapter(1, _TEXT + "\n\nA fourth, new paragraph.")])
+        assert not redone or not os.path.exists(redone[0])
+        assert len(os.listdir(_cache(book))) > 3  # chunks and keys still there
+
+    def test_rebuild_leaves_another_chapter_with_a_missing_file_alone(self, book, tmp_path):
+        files, chapters = self._gone_book(book, tmp_path, two=True)
+        for f in files:
+            os.remove(f)
+        before = sorted(os.listdir(_cache(book, 2)))
+        cfg = _config(book, voice_file=os.path.join(book, "voice", "clip.wav"), redo_chunks={1: []})
+        _run(cfg, chapters)
+        assert sorted(os.listdir(_cache(book, 2))) == before
+
+    def test_rebuild_without_clip_works_when_only_the_voice_is_missing(self, book, tmp_path):
+        files, chapters = self._gone_book(book, tmp_path)
+        os.remove(files[0])
+        cfg = _config(book, voice_file=os.path.join(book, "voice", "clip.wav"), redo_chunks={1: []})
+        redone, _ = _run(cfg, chapters)
+        assert os.path.exists(redone[0])
+
+    def test_superscript_chapter_number_does_not_crash_the_run(self, book, tmp_path):
+        cfg = _config(book)
+        _install(cfg)
+        files, _ = _run(cfg, [_chapter(1)])
+        prog = _progress(book)
+        prog["chapters"].append({"num": "²", "status": "completed"})
+        with open(_prog_path(book), "w", encoding="utf-8") as fh:
+            json.dump(prog, fh)
+        _run(_config(book, redo_chunks={1: []}), [_chapter(1)])

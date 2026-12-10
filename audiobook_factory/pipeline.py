@@ -99,6 +99,7 @@ _CANCELLED_ERRORS: tuple[type[BaseException], ...] = (CancelledError, asyncio.Ca
 
 _CHUNK_CACHE_KEY_FILE: str = "chunk_cache.key"
 _VOICE_DIR_NAME: str = "voice"
+_CHUNK_NOVOICE_KEY_FILE: str = "chunk_cache_novoice.key"
 # Sidecar in each chapter temp dir recording what its cached chunk WAVs were
 # synthesized from, so a resume never splices in audio made from other
 # text, another voice, or different TTS settings.
@@ -627,14 +628,15 @@ def _run_pipeline(
 
     from audiobook_factory.tts_providers import get_tts_provider, provider_info
 
-    if not rebuild_only:
-        config = _stash_voice_clip(config, log)
     engine = provider_info(config.tts_provider_name)
     # Providers that change speed themselves get config.speed; for the rest
     # the finished chapter is time-stretched while it is encoded.
     post_speed = 1.0 if engine.supports_speed else _clamp_speed(config.speed)
 
     _resolve_voice_transcript(config, log)
+    # After the transcript: a transcript .txt must sit next to the original clip.
+    if not rebuild_only:
+        config = _stash_voice_clip(config, log)
 
     log(f"[Pipeline] Starting — {total} chapter(s)")
     log(f"[Pipeline] Output  : {config.output_dir}")
@@ -669,7 +671,7 @@ def _run_pipeline(
     # (number 0 would make _number_chapters renumber the whole book).
     tasks = add_credit_tasks(_number_chapters(without_credits(chapters)), config)
     total = len(tasks)
-    redo = {int(n) for n in (getattr(config, "redo_chapters", None) or []) if str(n).lstrip("-").isdigit()}
+    redo = {int(n) for n in (getattr(config, "redo_chapters", None) or []) if chunk_store.is_index(str(n).lstrip("-"))}
 
     from dataclasses import asdict
     settings_dict = {}
@@ -706,7 +708,7 @@ def _run_pipeline(
 
     status_by_num: dict[int, str] = {
         int(entry["num"]): entry.get("status", "pending") for entry in progress_data["chapters"]
-        if str(entry.get("num", "")).isdigit()
+        if chunk_store.is_index(entry.get("num", ""))
     }
 
     # Chapter number → flagged chunk indices to re-synthesize in this run.
@@ -726,7 +728,7 @@ def _run_pipeline(
     # The chunk editor names chunks (or a chapter to rebuild, with an empty list) itself.
     if not config.force_reprocess:
         done = {int(e["num"]) for e in progress_data["chapters"]
-                if str(e.get("num", "")).isdigit() and e.get("status") == "completed"}
+                if chunk_store.is_index(e.get("num", "")) and e.get("status") == "completed"}
         wanted_nums = {n for n, _ in tasks} - redo
         for num, indices in chunk_store.normalize_redo(getattr(config, "redo_chunks", None)).items():
             if num in done and num in wanted_nums:
@@ -885,6 +887,9 @@ def _run_pipeline(
                     )
                     redo_chunks = None
 
+            if pool is None and redo_chunks is None:
+                log(f"  [Ch{num}] ⏩ Rebuild-only run (no TTS engine): leaving this chapter alone.")
+                return None
             if ch_status == "completed" and not forced and redo_chunks is None:
                 log(f"[Chapter {position}/{total}] ⏩ Already completed. Skipping.")
                 _update_chapter_prog(num, 1.0)
@@ -995,7 +1000,7 @@ def _run_pipeline(
                 curr_prog = read_progress_file(prog_path_out)
                 failed_nums = {
                     int(c["num"]) for c in curr_prog.get("chapters", [])
-                    if c.get("status") == "failed" and str(c.get("num", "")).isdigit()
+                    if c.get("status") == "failed" and chunk_store.is_index(c.get("num", ""))
                 }
                 failed_tasks = [t for t in tasks if t[0] in failed_nums]
                 if failed_tasks:
@@ -1017,7 +1022,7 @@ def _run_pipeline(
         # Credits of an earlier run (since switched off) are not book chapters finished elsewhere.
         credit_nums = {
             int(e["num"]) for e in progress_data["chapters"]
-            if str(e.get("num", "")).isdigit() and is_credit_entry(e.get("title", ""), e.get("num"), e.get("text", ""))
+            if chunk_store.is_index(e.get("num", "")) and is_credit_entry(e.get("title", ""), e.get("num"), e.get("text", ""))
         }
         missing = _chapters_missing_output(
             {n: s for n, s in status_by_num.items() if n not in credit_nums}, tasks, output_order,
@@ -1297,7 +1302,7 @@ def _reconcile_chapter_entries(
         if isinstance(entry, dict) and id(entry) not in used and str(entry.get("num")) not in taken:
             reconciled.append(entry)
             taken.add(str(entry.get("num")))
-    reconciled.sort(key=lambda e: (int(e["num"]) if str(e.get("num", "")).isdigit() else 10**9))
+    reconciled.sort(key=lambda e: (int(e["num"]) if chunk_store.is_index(e.get("num", "")) else 10**9))
     return reconciled
 
 
@@ -1783,6 +1788,13 @@ def _stash_voice_clip(config: AudiobookConfig, log: Callable[[str], None]) -> Au
     source = config.voice_file
     if not source or not os.path.isfile(source):
         return config
+    try:
+        decodes = sf.info(source).frames > 0
+    except Exception:
+        decodes = False
+    if not decodes:  # never copy an arbitrary file into a folder the UI serves
+        log("[Pipeline] ⚠ The voice clip is not readable audio; it is not copied into the book folder.")
+        return config
     target = os.path.join(config.output_dir, _VOICE_DIR_NAME, os.path.basename(source))
     if os.path.abspath(source) == os.path.abspath(target):
         return config
@@ -1796,7 +1808,7 @@ def _stash_voice_clip(config: AudiobookConfig, log: Callable[[str], None]) -> Au
     return dataclasses.replace(config, voice_file=target)
 
 
-def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str]) -> str:
+def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str], with_voice: bool = True) -> str:
     """Hashes everything that determines what a chapter's chunk WAVs sound like.
 
     Cached chunks are only reusable when the chunk text, the narrator voice
@@ -1804,7 +1816,7 @@ def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str]) -> st
     """
     voice_digest = ""
     for source in (getattr(config, "voice_preset", ""), config.voice_file):
-        if source and os.path.exists(source):
+        if with_voice and source and os.path.exists(source):
             try:
                 with open(source, "rb") as vf:
                     voice_digest += hashlib.sha256(vf.read()).hexdigest()
@@ -1826,11 +1838,20 @@ def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str]) -> st
 
 
 def _cache_key_stale(
-    config: AudiobookConfig, tts_jobs: list[str], stored_key: str, redo_chunks: list[int] | None, key: str = "",
+    config: AudiobookConfig, tts_jobs: list[str], stored_key: str, redo_chunks: list[int] | None,
+    key: str = "", temp_dir: str = "",
 ) -> bool:
-    """True when the cached chunks no longer match. A rebuild without its clip can't hash the voice, so it trusts them."""
+    """True when the cached chunks no longer match.
+
+    A rebuild whose clip is gone can't hash the voice, so only the voice part is
+    trusted: the key without the voice digest (stored next to it) must still match.
+    """
     if redo_chunks == [] and _voice_gone(config):
-        return False
+        try:
+            with open(os.path.join(temp_dir, _CHUNK_NOVOICE_KEY_FILE), encoding="utf-8") as fh:
+                return fh.read().strip() != _chunk_cache_fingerprint(config, tts_jobs, with_voice=False)
+        except OSError:
+            return True
     return stored_key != (key or _chunk_cache_fingerprint(config, tts_jobs))
 
 
@@ -1905,7 +1926,7 @@ def _flagged_chunk_indices(entry: Any) -> list[int]:
         return []
     return sorted({
         int(item["chunk"]) for item in (entry.get("flagged_chunks") or [])
-        if isinstance(item, dict) and str(item.get("chunk", "")).isdigit()
+        if isinstance(item, dict) and chunk_store.is_index(item.get("chunk", ""))
     })
 
 
@@ -1942,7 +1963,7 @@ def _flagged_redo_problem(
     tts_jobs = [c.text for c in _plan_chapter_chunks(config, chapter)[2]]
     # Chunk files and flag indices are numbered after the chapter pipeline's own split.
     chunk_count = len(_expand_chunks(tts_jobs, config.max_len, float(config.pause))[0])
-    if _cache_key_stale(config, tts_jobs, stored_key, redo_chunks) or (redo_chunks and max(redo_chunks) >= chunk_count):
+    if _cache_key_stale(config, tts_jobs, stored_key, redo_chunks, temp_dir=temp_dir) or (redo_chunks and max(redo_chunks) >= chunk_count):
         return "its text, voice or TTS settings changed since the chunks were cached"
     wanted = set(redo_chunks)
     missing = [
@@ -2270,7 +2291,16 @@ def _process_chapter(
                 stored_key = kf.read().strip()
         except OSError:
             pass
-        if _cache_key_stale(config, tts_jobs, stored_key, redo_chunks, cache_key):
+        stale = _cache_key_stale(config, tts_jobs, stored_key, redo_chunks, cache_key, temp_dir)
+        if stale and pool is None:
+            raise RuntimeError(f"Chapter {idx}: its kept chunks no longer match and no TTS engine is loaded; nothing was deleted.")
+        if not _voice_gone(config):
+            try:
+                with open(os.path.join(temp_dir, _CHUNK_NOVOICE_KEY_FILE), "w", encoding="utf-8") as kf:
+                    kf.write(_chunk_cache_fingerprint(config, tts_jobs, with_voice=False))
+            except OSError as exc:
+                logger.debug("Could not write the voice-free cache key: %s", exc)
+        if stale:
             removed = _clear_chunk_cache()
             if removed and resume:
                 log(
