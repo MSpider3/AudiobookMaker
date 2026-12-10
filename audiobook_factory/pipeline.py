@@ -26,6 +26,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -69,10 +70,16 @@ from audiobook_factory.config import (  # noqa: F401
     validate as _validate_config,
 )
 from audiobook_factory.chunk_planner import _chunk  # noqa: F401
+from audiobook_factory.notify import notify
+from audiobook_factory.session_guard import SessionGuard
+from audiobook_factory.credits import add_credit_tasks, is_credit_entry, without_credits
+from audiobook_factory.retail_check import run_retail_check
+from audiobook_factory import chunk_store
 from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hms as _format_hms  # noqa: F401
 from audiobook_factory.text_extractor import ExtractedChapter
 from audiobook_factory.text_processing import smart_sentence_splitter
 from audiobook_factory.filename_sanitizer import make_safe_filename
+from audiobook_factory.book_metadata import export_to_audiobookshelf, looks_like_image as _looks_like_image, extra_tags, tag_mp4_series
 from audiobook_factory.progress_io import (
     read_progress_file,
     write_progress_file,
@@ -91,6 +98,8 @@ _CANCELLED_ERRORS: tuple[type[BaseException], ...] = (CancelledError, asyncio.Ca
 # ThreadPoolExecutor raises concurrent.futures.CancelledError. Both mean "stop".
 
 _CHUNK_CACHE_KEY_FILE: str = "chunk_cache.key"
+_VOICE_DIR_NAME: str = "voice"
+_CHUNK_NOVOICE_KEY_FILE: str = "chunk_cache_novoice.key"
 # Sidecar in each chapter temp dir recording what its cached chunk WAVs were
 # synthesized from, so a resume never splices in audio made from other
 # text, another voice, or different TTS settings.
@@ -534,21 +543,62 @@ def run_pipeline(
     prog_queue:  "queue.Queue[tuple[int,int]]",
     cancel:      CancelToken | None = None,
 ) -> list[str]:
+    """Run the pipeline and send the optional "done" / "failed" notification (see notify.py)."""
+    started = time.monotonic()
+    cancel = cancel or CancelToken()
+    guard_log = log_queue.put if log_queue is not None else logger.info
+    guard = SessionGuard(cancel, config.output_dir, guard_log)  # no-op off Kaggle/Colab
+    guard.start()
+    outcome: dict[str, list[int]] = {}
+    try:
+        files = _run_pipeline(config, chapters, log_queue, prog_queue, cancel, outcome=outcome)
+    except Exception as exc:  # cancellation is a BaseException and is not reported
+        if not config.preview_mode and not cancel.is_cancelled:
+            notify("failed", f"Audiobook failed: {config.book_title}", f"{type(exc).__name__}: {str(exc)[:300]}")
+        raise
+    finally:
+        guard.finish()
+    # A cancelled run returns normally with the files saved so far: not "done".
+    if config.preview_mode or cancel.is_cancelled:
+        return files
+    failed = outcome.get("failed_chapters", [])
+    elapsed = _format_hms(time.monotonic() - started)
+    if failed or not files:
+        notify(
+            "partial", f"Audiobook incomplete: {config.book_title}",
+            f"{len(failed)} chapter(s) failed {failed[:20]}; {len(files)} file(s) in {elapsed}",
+        )
+    else:
+        notify("done", f"Audiobook done: {config.book_title}", f"{len(files)} file(s) in {elapsed}")
+    return files
+
+
+def _run_pipeline(
+    config:      AudiobookConfig,
+    chapters:    list[ExtractedChapter],
+    log_queue:   "queue.Queue[str]",
+    prog_queue:  "queue.Queue[tuple[int,int]]",
+    cancel:      CancelToken | None = None,
+    outcome:     dict[str, list[int]] | None = None,
+) -> list[str]:
     """
     Run the full audiobook generation pipeline.
 
     Returns list of output file paths (one per chapter).
     In preview_mode returns an empty list (no audio files generated).
+    ``outcome``, if given, receives ``failed_chapters``: chapters of this run
+    without an output file.
     """
     _validate_config(config)
 
     from audiobook_factory.preflight import run_preflight_checks, PreflightError
 
     recommended_dtype = "float16"
+    rebuild_only = _is_rebuild_only(config)  # re-mastering kept chunks: no clip, no model
     try:
         preflight = run_preflight_checks(
-            voice_ref=config.voice_file if config.voice_file else None,
-            check_voice_ref=bool(config.voice_file),
+            voice_ref=config.voice_file if config.voice_file and not rebuild_only else None,
+            check_voice_ref=bool(config.voice_file) and not rebuild_only,
         )
         recommended_dtype = preflight.recommended_dtype
     except PreflightError as exc:
@@ -584,6 +634,10 @@ def run_pipeline(
     post_speed = 1.0 if engine.supports_speed else _clamp_speed(config.speed)
 
     _resolve_voice_transcript(config, log)
+    # After the transcript: a transcript .txt must sit next to the original clip.
+    if not rebuild_only:
+        config = _stash_voice_clip(config, log)
+        config = _stash_cover_image(config, log)
 
     log(f"[Pipeline] Starting — {total} chapter(s)")
     log(f"[Pipeline] Output  : {config.output_dir}")
@@ -593,6 +647,9 @@ def run_pipeline(
         log(f"[Pipeline] ⚠ {engine.display_name} weights are licensed {engine.license} — non-commercial use only.")
     if config.pronunciation_map:
         log(f"[Pipeline] Pronunciation fixes: {len(config.pronunciation_map)}")
+        from audiobook_factory.pronunciation_book import validate_rules
+        for warning in validate_rules(config.pronunciation_map, [c.text for c in chapters]):
+            log(f"[Pipeline] ⚠ {warning}")
     if config.export_text:
         log("[Pipeline] Text export: enabled")
 
@@ -611,8 +668,11 @@ def run_pipeline(
                     logger.debug("Could not remove %s: %s", p, exc)
 
     # ── Build per-chapter tasks ───────────────────────────────────────────────
-    tasks = _number_chapters(chapters)
-    redo = {int(n) for n in (getattr(config, "redo_chapters", None) or []) if str(n).lstrip("-").isdigit()}
+    # Chapters reloaded from a progress file already hold earlier credit entries
+    # (number 0 would make _number_chapters renumber the whole book).
+    tasks = add_credit_tasks(_number_chapters(without_credits(chapters)), config)
+    total = len(tasks)
+    redo = {int(n) for n in (getattr(config, "redo_chapters", None) or []) if re.fullmatch(r"-?[0-9]+", str(n).strip())}
 
     from dataclasses import asdict
     settings_dict = {}
@@ -620,7 +680,7 @@ def run_pipeline(
         settings_dict = dict(asdict(config))
         # One-shot instructions describe this run, not the book: saved back
         # they would wipe or redo finished chapters on every later resume.
-        settings_dict.update(force_reprocess=False, redo_chapters=[], redo_flagged=False, preview_mode=False)
+        settings_dict.update(force_reprocess=False, redo_chapters=[], redo_flagged=False, redo_chunks={}, preview_mode=False)
     except Exception as e:
         logger.warning("Error serializing config: %s", e)
 
@@ -649,7 +709,7 @@ def run_pipeline(
 
     status_by_num: dict[int, str] = {
         int(entry["num"]): entry.get("status", "pending") for entry in progress_data["chapters"]
-        if str(entry.get("num", "")).isdigit()
+        if chunk_store.is_index(entry.get("num", ""))
     }
 
     # Chapter number → flagged chunk indices to re-synthesize in this run.
@@ -666,28 +726,35 @@ def run_pipeline(
             ))
         else:
             log("[Pipeline] No flagged chunks to redo in the chapters of this run.")
+    # The chunk editor names chunks (or a chapter to rebuild, with an empty list) itself.
+    if not config.force_reprocess:
+        done = {int(e["num"]) for e in progress_data["chapters"]
+                if chunk_store.is_index(e.get("num", "")) and e.get("status") == "completed"}
+        wanted_nums = {n for n, _ in tasks} - redo
+        for num, indices in chunk_store.normalize_redo(getattr(config, "redo_chunks", None)).items():
+            if num in done and num in wanted_nums:
+                redo_flagged[num] = sorted(set(redo_flagged.get(num, [])) | set(indices))
+        if redo_flagged and not getattr(config, "redo_flagged", False):
+            log("[Pipeline] 🩹 Remaking chunks: " + ", ".join(
+                f"chapter {num} ({len(idx) or 'rebuild'})" for num, idx in sorted(redo_flagged.items())
+            ))
 
     # A finished single-file book has no per-chapter files left (they are
     # removed once combined); without this check a re-run would see every
     # chapter as "completed but missing" and synthesize the whole book again.
     # Chapter files kept for a later flagged-chunk redo don't count while the
     # book is newer than all of them; a newer chapter file means a stale book.
-    if config.single_file_mode and not config.force_reprocess and not redo:
+    # A chunk redo or edit rebuilds the book, so it never takes this shortcut.
+    if config.single_file_mode and not config.force_reprocess and not redo and not redo_flagged:
         combined_path = _combined_book_path(config)
         newest_chapter = _newest_chapter_file_mtime(config, tasks)
         if os.path.exists(combined_path) and all(
             status_by_num.get(num) == "completed" for num, _ in tasks
         ) and (
             newest_chapter is None
-            or (not redo_flagged and newest_chapter <= os.path.getmtime(combined_path))
+            or newest_chapter <= os.path.getmtime(combined_path)
         ):
-            if redo_flagged:
-                log(
-                    "[Pipeline] ⚠ Can't redo flagged chunks: the chapter files of the combined book are "
-                    "gone, so it can't be rebuilt from them. Redo the whole chapter(s) instead: "
-                    + ", ".join(str(num) for num in sorted(redo_flagged))
-                )
-            elif newest_chapter is not None:
+            if newest_chapter is not None:
                 run_nums = {num for num, _ in tasks}
                 flagged_count = sum(
                     len(_flagged_chunk_indices(e)) for e in progress_data["chapters"] if e.get("num") in run_nums
@@ -700,6 +767,28 @@ def run_pipeline(
             progress(total, total)
             return [combined_path]
 
+    # A chunk redo of a combined single-file book rebuilds every chapter from its
+    # kept chunks (the chapter files are gone). A chapter with neither (chunks
+    # deleted by "Finish book", an archive saved without chunks, a book made
+    # before chunks were kept) would be re-synthesized whole, so nothing starts.
+    if config.single_file_mode and not config.force_reprocess and not redo and redo_flagged \
+            and os.path.exists(_combined_book_path(config)):
+        unrebuildable = [
+            num for num, chapter in tasks
+            if not os.path.exists(os.path.join(config.output_dir, make_safe_filename(
+                chapter.title, num, config.output_dir, f".{config.output_format}")))
+            and _flagged_redo_problem(config, chapter, num, redo_flagged.get(num, [])) is not None
+        ]
+        if unrebuildable:
+            log(
+                "[Pipeline] ⚠ Can't remake chunks: chapter(s) "
+                + ", ".join(str(num) for num in unrebuildable)
+                + " of the combined book have neither a chapter file nor kept chunks, so the book can't be "
+                "rebuilt from them. Redo the whole chapter(s) instead."
+            )
+            progress(total, total)
+            return [_combined_book_path(config)]
+
     # ── Shared TTS Provider / GPU Pool Setup ──────────────────────────────────
     from audiobook_factory.chunk_verifier import ChunkVerifier
     from audiobook_factory.gpu_pool import GPUPoolManager
@@ -709,7 +798,7 @@ def run_pipeline(
     # a leftover preview model from a different engine can otherwise
     # starve the pool warmup of VRAM.
     _cleanup_preview_provider()
-    pool = GPUPoolManager.instance().get_pool(
+    pool = None if rebuild_only else GPUPoolManager.instance().get_pool(
         provider_name=config.tts_provider_name,
         provider_factory=lambda dev: get_tts_provider(
             config.tts_provider_name, config, device=dev, dtype_override=recommended_dtype
@@ -718,8 +807,13 @@ def run_pipeline(
         gpu_count_override=config.gpu_count,
         # Taken with the pool so another engine cannot evict it before the run starts.
         begin_job=True,
+        # A second book on the same engine with another model/precision must reload.
+        load_key=_pool_load_key(config, recommended_dtype),
     )
-    log(f"[Pipeline] Devices : {', '.join(pool.devices)}")
+    if pool is not None:
+        log(f"[Pipeline] Devices : {', '.join(pool.devices)}")
+    else:
+        log("[Pipeline] Rebuild only: the TTS engine is not loaded.")
 
     verifier: Any = None
     subtitle_futures: list[tuple[int, concurrent.futures.Future]] = []
@@ -732,6 +826,10 @@ def run_pipeline(
             speed=config.speed if engine.supports_speed else 1.0,
             asr_model=getattr(config, "verify_asr_model", "openai/whisper-large-v3-turbo"),
             max_error_rate=getattr(config, "verify_max_wer", 0.3),
+            # Preset-only engines don't clone the clip, so comparing with it would flag every chunk.
+            voice_file=(config.voice_file or None) if engine.supports_voice_clone and not rebuild_only else None,
+            check_voice=bool(getattr(config, "verify_voice", False)),
+            min_voice_similarity=getattr(config, "verify_min_voice_similarity", 0.5),
         )
         if verifier.enabled:
             log(f"[Pipeline] Chunk verification: {verifier.mode}")
@@ -775,7 +873,13 @@ def run_pipeline(
             ch_status = status_by_num.get(num, "pending")
             forced = config.force_reprocess or num in redo
             redo_chunks = redo_flagged.get(num) if ch_status == "completed" and not forced else None
-            if redo_chunks:
+            if redo_chunks is None and ch_status == "completed" and not forced and config.single_file_mode:
+                # Chapter files of a combined single-file book are gone; the kept chunks rebuild one.
+                gone = make_safe_filename(chapter.title, num, config.output_dir, f".{config.output_format}")
+                if not os.path.exists(os.path.join(config.output_dir, gone)) \
+                        and _flagged_redo_problem(config, chapter, num, []) is None:
+                    redo_chunks = []
+            if redo_chunks is not None:
                 problem = _flagged_redo_problem(config, chapter, num, redo_chunks)
                 if problem:
                     log(
@@ -784,7 +888,7 @@ def run_pipeline(
                     )
                     redo_chunks = None
 
-            if ch_status == "completed" and not forced and not redo_chunks:
+            if ch_status == "completed" and not forced and redo_chunks is None:
                 log(f"[Chapter {position}/{total}] ⏩ Already completed. Skipping.")
                 _update_chapter_prog(num, 1.0)
                 # Find the existing file to return its path
@@ -801,9 +905,14 @@ def run_pipeline(
                     return None
                 log(f"  [Ch{num}] ⚠ Warning: Marked 'completed' but file not found. Re-generating.")
 
+            if pool is None and redo_chunks is None:
+                log(f"  [Ch{num}] ⏩ Rebuild-only run (no TTS engine): leaving this chapter alone.")
+                return None
             log(f"\n[Chapter {position}/{total}] '{chapter.title}'")
             if redo_chunks:
                 log(f"  [Ch{num}] 🩹 Re-synthesizing flagged chunk(s) {redo_chunks}; the rest comes from the cache.")
+            elif redo_chunks is not None:
+                log(f"  [Ch{num}] 🔧 Rebuilding the chapter from its kept chunks.")
             if forced and ch_status == "completed":
                 for p in [prog_path_out, prog_path_tmp]:
                     update_chapter_status(p, num, "pending", reset_chunks=True)
@@ -892,7 +1001,7 @@ def run_pipeline(
                 curr_prog = read_progress_file(prog_path_out)
                 failed_nums = {
                     int(c["num"]) for c in curr_prog.get("chapters", [])
-                    if c.get("status") == "failed" and str(c.get("num", "")).isdigit()
+                    if c.get("status") == "failed" and chunk_store.is_index(c.get("num", ""))
                 }
                 failed_tasks = [t for t in tasks if t[0] in failed_nums]
                 if failed_tasks:
@@ -911,7 +1020,14 @@ def run_pipeline(
         _log_run_summary(prog_path_out, tasks, log)
 
         # ── Single File Mode (Combine all chapters) ───────────────────────────────
-        missing = _chapters_missing_output(status_by_num, tasks, output_order)
+        # Credits of an earlier run (since switched off) are not book chapters finished elsewhere.
+        credit_nums = {
+            int(e["num"]) for e in progress_data["chapters"]
+            if chunk_store.is_index(e.get("num", "")) and is_credit_entry(e.get("title", ""), e.get("num"), e.get("text", ""))
+        }
+        missing = _chapters_missing_output(
+            {n: s for n, s in status_by_num.items() if n not in credit_nums}, tasks, output_order,
+        )
         if config.single_file_mode and len(output_files) > 1 and missing:
             logger.warning(
                 "[Pipeline] Not combining: chapter(s) %s did not finish; keeping the %d chapter file(s).",
@@ -919,42 +1035,155 @@ def run_pipeline(
             )
             log(f"[Pipeline] ⚠ Single-file output skipped: chapter(s) {missing} missing or failed. Chapter files kept.")
         elif config.single_file_mode and len(output_files) > 1:
-            log("\n[Pipeline] 📦 Combining chapters into a single file...")
-            titles = {num: chapter.title for num, chapter in tasks}
-            try:
-                full_path = _combine_chapters(
-                    config, output_files, [titles.get(output_order.get(p, 0), "") for p in output_files]
-                )
-                log(f"[Pipeline] 📦 Combined file created: {os.path.basename(full_path)}")
-                still_flagged = _chapters_with_flags(prog_path_out, tasks)
-                if still_flagged:
-                    # "Redo flagged chunks" rebuilds the book from these files.
-                    log(
-                        f"[Pipeline] Chapter files kept: chapter(s) {still_flagged} have flagged chunks "
-                        "that can be redone on their own."
-                    )
-                for p in output_files if not still_flagged else []:
-                    try:
-                        os.remove(p)
-                    except OSError as exc:
-                        log(
-                            f"[Pipeline] ⚠ Could not delete chapter file {os.path.basename(p)} ({exc}). "
-                            "Delete it by hand, or re-runs will not see the book as already complete."
-                        )
-                output_files = [full_path]
-            except Exception as e:
-                log(f"[Pipeline] ❌ Failed to combine: {e}")
+            output_files = _combine_single_file(
+                config, output_files, [output_order.get(p, 0) for p in output_files],
+                {num: chapter.title for num, chapter in tasks},
+                subtitle_futures, cancel, prog_path_out, tasks, log,
+            )
 
+        if outcome is not None:
+            outcome["failed_chapters"] = sorted({num for num, _ in tasks} - set(output_order.values()))
+        run_retail_check(config, output_files, log)
+        _export_if_complete(config, output_files, missing, log)
         log(f"\n[Pipeline] ✅ Complete — {len(output_files)} file(s) generated.")
         return output_files
 
     finally:
-        pool.end_job()
+        if pool is not None:
+            pool.end_job()
         for p in [prog_path_out, prog_path_tmp]:
             _finalize_progress_file(p, chapters)
         _await_subtitle_futures(subtitle_futures, cancel)
         if verifier is not None:
+            for line in verifier.mismatches.report_lines():
+                log(f"[Pipeline] {line}")
             verifier.close()
+
+
+def _export_if_complete(
+    config: AudiobookConfig, files: list[str], missing: list[int], log: Callable[[str], None],
+) -> None:
+    """Audiobookshelf export of a finished book only: a partial book would look complete there."""
+    if not str(config.abs_library_dir or "").strip():
+        return
+    if missing or not files:
+        log(f"[Pipeline] ⚠ Audiobookshelf export skipped: the book is incomplete (chapter(s) {missing} missing).")
+        return
+    export_to_audiobookshelf(config, files, log)
+
+
+def _combine_single_file(
+    config: AudiobookConfig,
+    files: list[str],
+    chapter_nums: list[int],
+    titles: dict[int, str],
+    subtitle_futures: list[tuple[int, concurrent.futures.Future]],
+    cancel: CancelToken | None,
+    prog_path: str,
+    tasks: list[tuple[int, ExtractedChapter]],
+    log: Callable[[str], None],
+) -> list[str]:
+    """Combines chapter audio (and subtitles) into one book; returns the output files.
+
+    Chapter subtitles are awaited first so they exist before they are merged.
+    Chapter files are deleted after a successful combine unless chapters still
+    have flagged chunks; a chapter's subtitle file of a type is deleted only
+    when the book subtitle file of that type was written. On failure the
+    chapter files are all kept.
+    """
+    log("\n[Pipeline] 📦 Combining chapters into a single file...")
+    _await_subtitle_futures(subtitle_futures, cancel)
+    durations: list[float] = []
+    try:
+        full_path = _combine_chapters(
+            config, files, [titles.get(n, "") for n in chapter_nums], durations_out=durations
+        )
+        log(f"[Pipeline] 📦 Combined file created: {os.path.basename(full_path)}")
+    except Exception as e:
+        log(f"[Pipeline] ❌ Failed to combine: {e}")
+        return files
+    chapter_subs = [
+        {ext: path for ext, path in (
+            (e, os.path.join(config.output_dir, make_safe_filename(titles.get(n, ""), n, config.output_dir, e)))
+            for e in _enabled_subtitle_exts(config)
+        ) if os.path.exists(path)}
+        for n in chapter_nums
+    ]
+    book_exts = _write_book_subtitles(config, chapter_subs, durations, full_path)
+    for ext in book_exts:
+        log(f"[Pipeline] 📝 Book subtitles written: {os.path.basename(os.path.splitext(full_path)[0] + ext)}")
+    still_flagged = _chapters_with_flags(prog_path, tasks)
+    if still_flagged:
+        # "Redo flagged chunks" rebuilds the book from these files.
+        log(
+            f"[Pipeline] Chapter files kept: chapter(s) {still_flagged} have flagged chunks "
+            "that can be redone on their own."
+        )
+        return [full_path]
+    for p in files:
+        try:
+            os.remove(p)
+        except OSError as exc:
+            log(
+                f"[Pipeline] ⚠ Could not delete chapter file {os.path.basename(p)} ({exc}). "
+                "Delete it by hand, or re-runs will not see the book as already complete."
+            )
+    for subs in chapter_subs:
+        for ext in book_exts:
+            if ext in subs:
+                try:
+                    os.remove(subs[ext])
+                except OSError as exc:
+                    logger.warning("Could not delete chapter subtitle %s: %s", subs[ext], exc)
+    return [full_path]
+
+
+def _enabled_subtitle_exts(config: AudiobookConfig) -> list[str]:
+    """Subtitle extensions the config exports."""
+    return [e for e, on in ((".lrc", config.export_lrc), (".srt", config.export_srt),
+                            (".vtt", config.export_vtt)) if on]
+
+
+def _write_book_subtitles(
+    config: AudiobookConfig,
+    chapter_subs: list[dict[str, str]],
+    durations: list[float],
+    full_path: str,
+) -> list[str]:
+    """Merges chapter subtitles into one file per type next to the combined audio.
+
+    Reuses ``scripts/combine_book.py`` (loaded by path; it stays standalone).
+    Never raises: a failure logs a warning and returns no extensions.
+
+    Args:
+        chapter_subs: Per chapter (in book order), extension -> existing subtitle path.
+        durations: Chapter durations in seconds, as used for the chapter markers.
+        full_path: The combined audio file.
+
+    Returns:
+        Extensions (e.g. ``".srt"``) for which a book subtitle file was written.
+    """
+    if not any(chapter_subs) or len(durations) != len(chapter_subs):
+        return []
+    try:
+        import importlib.util
+
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "scripts", "combine_book.py")
+        spec = importlib.util.spec_from_file_location("_combine_book_script", script)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault(spec.name, module)   # @dataclass looks its module up in sys.modules
+        spec.loader.exec_module(module)
+        chapters = [
+            module.Chapter(number=i, title="", subtitles=subs, seconds=sec)
+            for i, (subs, sec) in enumerate(zip(chapter_subs, durations), 1)
+        ]
+        book = module.Book(title=config.book_title, author=config.author)
+        written = module.combine_subtitles(chapters, book, full_path)
+        return [os.path.splitext(p)[1] for p in written]
+    except Exception as exc:
+        logger.warning("Could not combine chapter subtitles into book subtitles: %s", exc)
+        return []
 
 
 def _chapter_files_on_disk(config: AudiobookConfig, tasks: list[tuple[int, ExtractedChapter]]) -> bool:
@@ -1062,7 +1291,7 @@ def _reconcile_chapter_entries(
         if match is not None:
             used.add(id(match))
             entry["status"] = match.get("status", "pending")
-            for key in ("retry_count", "last_error", "duration", "flagged_chunks"):
+            for key in ("retry_count", "last_error", "duration", "flagged_chunks", "chunk_edits"):
                 if key in match:
                     entry[key] = match[key]
             if str(match.get("num")) == str(num):
@@ -1074,7 +1303,7 @@ def _reconcile_chapter_entries(
         if isinstance(entry, dict) and id(entry) not in used and str(entry.get("num")) not in taken:
             reconciled.append(entry)
             taken.add(str(entry.get("num")))
-    reconciled.sort(key=lambda e: (int(e["num"]) if str(e.get("num", "")).isdigit() else 10**9))
+    reconciled.sort(key=lambda e: (int(e["num"]) if chunk_store.is_index(e.get("num", "")) else 10**9))
     return reconciled
 
 
@@ -1178,7 +1407,12 @@ def _combined_book_path(config: AudiobookConfig) -> str:
     )
 
 
-def _combine_chapters(config: AudiobookConfig, files: list[str], titles: list[str]) -> str:
+def _combine_chapters(
+    config: AudiobookConfig,
+    files: list[str],
+    titles: list[str],
+    durations_out: list[float] | None = None,
+) -> str:
     """Joins chapter files into one audiobook file with chapter markers.
 
     Audio is stream-copied (no re-encode). Containers that carry chapters
@@ -1189,6 +1423,8 @@ def _combine_chapters(config: AudiobookConfig, files: list[str], titles: list[st
         config: AudiobookConfig of the run.
         files: Chapter audio files in reading order.
         titles: Chapter titles aligned with ``files``.
+        durations_out: If given, filled with each chapter's duration in seconds
+            (the span used for its chapter marker).
 
     Returns:
         Path of the combined file.
@@ -1218,12 +1454,16 @@ def _combine_chapters(config: AudiobookConfig, files: list[str], titles: list[st
         fh.write(f"album={_ffmetadata_escape(config.book_title)}\n")
         fh.write(f"artist={_ffmetadata_escape(config.author)}\n")
         fh.write("genre=Audiobook\n")
+        for key, value in extra_tags(config):
+            fh.write(f"{key}={_ffmetadata_escape(value)}\n")
         start_ms = 0
         for p, title in zip(files, titles):
             end_ms = start_ms + max(1, int(round(_probe_duration(p) * 1000)))
             fh.write("\n[CHAPTER]\nTIMEBASE=1/1000\n")
             fh.write(f"START={start_ms}\nEND={end_ms}\n")
             fh.write(f"title={_ffmetadata_escape(title or os.path.splitext(os.path.basename(p))[0])}\n")
+            if durations_out is not None:
+                durations_out.append((end_ms - start_ms) / 1000)
             start_ms = end_ms
 
     with_chapters = fmt in _CHAPTER_MARKER_FORMATS
@@ -1263,7 +1503,16 @@ def _combine_chapters(config: AudiobookConfig, files: list[str], titles: list[st
                 os.remove(tmp)
             except OSError:
                 pass
+    _tag_series(config, full_path, fmt)
     return full_path
+
+
+def _tag_series(config: AudiobookConfig, path: str, fmt: str) -> None:
+    """Series tags for mp4-family files; a failure only loses the tag."""
+    try:
+        tag_mp4_series(config, path, fmt)
+    except Exception as exc:
+        logger.warning("Could not write the series tags to %s: %s", os.path.basename(path), exc)
 
 
 def _subtitle_cues(
@@ -1426,7 +1675,7 @@ def _process_chapter_with_retry(
 
     Retries up to config.max_chapter_retries times. Clears CUDA cache before retrying.
     Updates progress JSON with retry count and error messages on failure.
-    With ``redo_chunks`` only those chunks are re-synthesized, on every
+    With ``redo_chunks`` (an empty list rebuilds from the cache) only those chunks are re-synthesized, on every
     attempt; the cache is never discarded, so it never becomes a whole-chapter redo.
     """
     max_attempts = max(1, config.max_chapter_retries + 1)
@@ -1455,7 +1704,7 @@ def _process_chapter_with_retry(
         # left in the chunk cache; the last retry starts clean in case a
         # cached chunk is the problem.
         fresh = discard_cache if attempt == 1 else attempt == max_attempts
-        if redo_chunks:
+        if redo_chunks is not None:
             fresh = False
 
         try:
@@ -1518,7 +1767,69 @@ def _chapter_has_text(chapter: ExtractedChapter) -> bool:
     return bool((chapter.text or "").strip())
 
 
-def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str]) -> str:
+def _is_rebuild_only(config: AudiobookConfig) -> bool:
+    """True when the run only re-masters chapters from kept chunks (every ``redo_chunks`` list is empty): no TTS needed."""
+    redo = chunk_store.normalize_redo(getattr(config, "redo_chunks", None))
+    return bool(redo) and not any(redo.values()) and not (
+        config.force_reprocess or getattr(config, "redo_chapters", None) or getattr(config, "redo_flagged", False)
+    )
+
+
+def _voice_gone(config: AudiobookConfig) -> bool:
+    """A narrator clip is set but its file no longer exists."""
+    return bool(config.voice_file) and not os.path.isfile(config.voice_file)
+
+
+def _stash_voice_clip(config: AudiobookConfig, log: Callable[[str], None]) -> AudiobookConfig:
+    """Copies the narrator clip into ``<book>/voice/`` and points the config at the copy.
+
+    Uploads and queue copies live in temp folders that a reboot wipes, which would
+    make Remake of an older book impossible. The original stays if the copy fails.
+    """
+    source = config.voice_file
+    if not source or not os.path.isfile(source):
+        return config
+    try:
+        decodes = sf.info(source).frames > 0
+    except Exception:
+        decodes = False
+    if not decodes:  # never copy an arbitrary file into a folder the UI serves
+        log("[Pipeline] ⚠ The voice clip is not readable audio; it is not copied into the book folder.")
+        return config
+    target = os.path.join(config.output_dir, _VOICE_DIR_NAME, os.path.basename(source))
+    if os.path.abspath(source) == os.path.abspath(target):
+        return config
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copyfile(source, target)
+    except OSError as exc:
+        logger.warning("Could not copy the voice clip into the book folder: %s", exc)
+        log(f"[Pipeline] ⚠ Could not keep a copy of the voice clip in the book folder ({exc}); Remake may need the original.")
+        return config
+    return dataclasses.replace(config, voice_file=target)
+
+
+def _stash_cover_image(config: AudiobookConfig, log: Callable[[str], None]) -> AudiobookConfig:
+    """Copies the cover image into ``<book>/voice/`` like the narrator clip, so a later Remake keeps it."""
+    source = config.cover_image
+    if not source or not os.path.isfile(source):
+        return config
+    if not _looks_like_image(source):  # never copy an arbitrary file into a folder the UI serves
+        log("[Pipeline] ⚠ The cover image is not a JPEG/PNG/GIF/WebP file; it is not copied into the book folder.")
+        return config
+    target = os.path.join(config.output_dir, _VOICE_DIR_NAME, "cover" + os.path.splitext(source)[1].lower())
+    if os.path.abspath(source) == os.path.abspath(target):
+        return config
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copyfile(source, target)
+    except OSError as exc:
+        logger.warning("Could not copy the cover image into the book folder: %s", exc)
+        return config
+    return dataclasses.replace(config, cover_image=target)
+
+
+def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str], with_voice: bool = True) -> str:
     """Hashes everything that determines what a chapter's chunk WAVs sound like.
 
     Cached chunks are only reusable when the chunk text, the narrator voice
@@ -1526,7 +1837,7 @@ def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str]) -> st
     """
     voice_digest = ""
     for source in (getattr(config, "voice_preset", ""), config.voice_file):
-        if source and os.path.exists(source):
+        if with_voice and source and os.path.exists(source):
             try:
                 with open(source, "rb") as vf:
                     voice_digest += hashlib.sha256(vf.read()).hexdigest()
@@ -1557,6 +1868,52 @@ def _provider_cache_extra(config: AudiobookConfig) -> str:
         return ""
 
 
+def _cache_key_stale(
+    config: AudiobookConfig, tts_jobs: list[str], stored_key: str, redo_chunks: list[int] | None,
+    key: str = "", temp_dir: str = "",
+) -> bool:
+    """True when the cached chunks no longer match.
+
+    A rebuild whose clip is gone can't hash the voice, so only the voice part is
+    trusted: the key without the voice digest (stored next to it) must still match.
+    """
+    if redo_chunks == [] and _voice_gone(config):
+        try:
+            with open(os.path.join(temp_dir, _CHUNK_NOVOICE_KEY_FILE), encoding="utf-8") as fh:
+                return fh.read().strip() != _chunk_cache_fingerprint(config, tts_jobs, with_voice=False)
+        except OSError:
+            return True
+    return stored_key != (key or _chunk_cache_fingerprint(config, tts_jobs))
+
+
+def _pool_load_key(config: AudiobookConfig, dtype: str) -> tuple:
+    """What a loaded job pool depends on besides the engine name (``get_pool(load_key=...)``).
+
+    Engine options are in it whole: some only act when the model loads (higgs
+    ``dtype``, indextts ``use_deepspeed``, fish ``low_ram_load``...) and the
+    options carry no such marker. A book that differs only in a sampling
+    option therefore reloads too: slower, never the wrong model.
+    """
+    from audiobook_factory.tts_providers.registry import canonical_name
+
+    options = json.dumps(config.tts_options or {}, sort_keys=True, default=str)
+    return (canonical_name(config.tts_provider_name), config.tts_model_name, config.quantization,
+            dtype, config.gpu_count, options)
+
+
+def _load_key_matches(held: Any, config: AudiobookConfig) -> bool:
+    """True when a pool's load key fits *config*, ignoring the dtype slot.
+
+    Callers outside ``run_pipeline`` (the API worker, the voice preview) do not
+    know the preflight's dtype choice, which is the same for every book on a
+    machine. A pool with no key (hand-built) fits anything.
+    """
+    if not (isinstance(held, tuple) and len(held) == 6):
+        return True
+    wanted = _pool_load_key(config, "")
+    return held[:3] + held[4:] == wanted[:3] + wanted[4:]
+
+
 def _chapter_temp_dir(config: AudiobookConfig, idx: int) -> str:
     """The chapter's chunk cache directory."""
     return os.path.join(config.output_dir, ".temp_chunks", f"abm_ch{idx:03d}")
@@ -1585,13 +1942,22 @@ def _plan_chapter_chunks(config: AudiobookConfig, chapter: ExtractedChapter) -> 
     return text, sentences, chunks
 
 
+def _progress_entry(prog_path: str, idx: int) -> dict[str, Any]:
+    """One chapter's entry of the progress file ({} when missing)."""
+    try:
+        chapters = read_progress_file(prog_path).get("chapters", [])
+    except (FileNotFoundError, ValueError):
+        return {}
+    return next((c for c in chapters if isinstance(c, dict) and str(c.get("num")) == str(idx)), {})
+
+
 def _flagged_chunk_indices(entry: Any) -> list[int]:
     """Chunk indices listed in a progress entry's ``flagged_chunks``."""
     if not isinstance(entry, dict):
         return []
     return sorted({
         int(item["chunk"]) for item in (entry.get("flagged_chunks") or [])
-        if isinstance(item, dict) and str(item.get("chunk", "")).isdigit()
+        if isinstance(item, dict) and chunk_store.is_index(item.get("chunk", ""))
     })
 
 
@@ -1608,7 +1974,9 @@ def _chapters_with_flags(progress_path: str, tasks: list[tuple[int, ExtractedCha
 def _flagged_redo_problem(
     config: AudiobookConfig, chapter: ExtractedChapter, idx: int, redo_chunks: list[int],
 ) -> str | None:
-    """Why the flagged chunks of a chapter can't be redone alone, or None when they can.
+    """Why the given chunks of a chapter can't be redone alone, or None when they can.
+
+    An empty ``redo_chunks`` asks whether the chapter can be rebuilt from its kept chunks.
 
     The chunk texts are not stored: they are planned again from the chapter
     text, and the cache key proves the cached chunks were made from that same
@@ -1622,15 +1990,19 @@ def _flagged_redo_problem(
             stored_key = kf.read().strip()
     except OSError:
         return "its chunk cache is gone"
+    # The key hashes the planned text, never an edit (see chunk_store), so edits can't invalidate it.
     tts_jobs = [c.text for c in _plan_chapter_chunks(config, chapter)[2]]
     # Chunk files and flag indices are numbered after the chapter pipeline's own split.
     chunk_count = len(_expand_chunks(tts_jobs, config.max_len, float(config.pause))[0])
-    if stored_key != _chunk_cache_fingerprint(config, tts_jobs) or max(redo_chunks) >= chunk_count:
+    if (redo_chunks == [] and _voice_gone(config)
+            and not os.path.exists(os.path.join(temp_dir, _CHUNK_NOVOICE_KEY_FILE))):
+        return "the voice clip is gone and these chunks were kept before clip-free rebuilds existed; put the clip back to rebuild"
+    if _cache_key_stale(config, tts_jobs, stored_key, redo_chunks, temp_dir=temp_dir) or (redo_chunks and max(redo_chunks) >= chunk_count):
         return "its text, voice or TTS settings changed since the chunks were cached"
     wanted = set(redo_chunks)
     missing = [
         i for i in range(chunk_count)
-        if i not in wanted and not _validate_chunk_file(os.path.join(temp_dir, f"chunk_ch_{idx}_{i}.wav"))
+        if i not in wanted and not _validate_chunk_file(chunk_store.existing_chunk(temp_dir, idx, i) or "")
     ]
     if missing:
         return f"{len(missing)} cached chunk(s) are missing"
@@ -1643,19 +2015,19 @@ def _prune_chapter_temp_dir(temp_dir: str, idx: int, keep_chunks: bool) -> None:
     Args:
         temp_dir: The chapter's `.temp_chunks/abm_chNNN` directory.
         idx: Chapter number used in chunk filenames.
-        keep_chunks: When True, chunk WAVs and their cache key survive so an
-            interrupted chapter can resume instead of starting over.
+        keep_chunks: When True, chunk files and their cache key survive: an
+            interrupted chapter resumes from them, and a finished one keeps
+            them for the chunk editor until the book is finished.
     """
     if not keep_chunks:
         shutil.rmtree(temp_dir, ignore_errors=True)
         return
-    chunk_prefix = f"chunk_ch_{idx}_"
     kept = 0
     try:
         for name in os.listdir(temp_dir):
-            if name.startswith(chunk_prefix) and name.endswith(".wav"):
+            if chunk_store.is_chunk_file(name, idx):
                 kept += 1
-            elif name != _CHUNK_CACHE_KEY_FILE:
+            elif name not in (_CHUNK_CACHE_KEY_FILE, _CHUNK_NOVOICE_KEY_FILE):
                 target = os.path.join(temp_dir, name)
                 if os.path.isdir(target):
                     shutil.rmtree(target, ignore_errors=True)
@@ -1702,7 +2074,7 @@ def _tag_mp3(path: str, chapter: ExtractedChapter, config: AudiobookConfig, idx:
     The Rust fast path writes a bare MPEG stream, so without this the file
     carries no title/author/album/track for audiobook players to read.
     """
-    from mutagen.id3 import ID3, TALB, TCON, TIT2, TPE1, TRCK
+    from mutagen.id3 import ID3, TALB, TCOM, TCON, TDRC, TIT2, TPE1, TRCK, TXXX
 
     tags = ID3()
     tags.add(TIT2(encoding=3, text=chapter.title))
@@ -1710,6 +2082,11 @@ def _tag_mp3(path: str, chapter: ExtractedChapter, config: AudiobookConfig, idx:
     tags.add(TALB(encoding=3, text=config.book_title))
     tags.add(TRCK(encoding=3, text=str(idx)))
     tags.add(TCON(encoding=3, text="Audiobook"))
+    # The same frames ffmpeg writes for these keys (other keys become TXXX).
+    frames = {"composer": TCOM, "date": TDRC}
+    for key, value in extra_tags(config):
+        frame = frames.get(key)
+        tags.add(frame(encoding=3, text=value) if frame else TXXX(encoding=3, desc=key, text=value))
     tags.save(path, v2_version=3)
 
 
@@ -1818,6 +2195,7 @@ def _encode_chapter(
             "-metadata", f"album={config.book_title}",
             "-metadata", f"track={idx}",
             "-metadata", "genre=Audiobook",
+            *[a for k, v in extra_tags(config) for a in ("-metadata", f"{k}={v}")],
             out_path,
         ]
         return cmd
@@ -1834,6 +2212,7 @@ def _encode_chapter(
         except subprocess.CalledProcessError as e2:
             stderr_log2 = e2.stderr.decode("utf-8", errors="replace") if e2.stderr else str(e2)
             raise RuntimeError(f"FFmpeg encoding failed: {stderr_log2[-600:]}")
+    _tag_series(config, out_path, fmt)
 
 
 def _prepare_speech_text(text: str, config: AudiobookConfig) -> str:
@@ -1890,30 +2269,19 @@ def _process_chapter(
         verifier: Optional ChunkVerifier.
         post_speed: Time-stretch applied while encoding (1.0 = none).
         redo_chunks: Re-synthesize only these chunks and take the rest from
-            the chunk cache (see ``_flagged_redo_problem``).
+            the chunk cache (see ``_flagged_redo_problem``); an empty list
+            re-masters the chapter from its cached chunks alone.
     """
     from audiobook_factory.chapter_pipeline import _expand_chunks, run_chapter_pipeline
 
-    if pool is None:
-        raise RuntimeError("A TTS provider pool is required to synthesize a chapter.")
-
     temp_dir = _chapter_temp_dir(config, idx)
     os.makedirs(temp_dir, exist_ok=True)
-    chunk_prefix = f"chunk_ch_{idx}_"
-    resume = bool(redo_chunks) or (
+    resume = redo_chunks is not None or (
         getattr(config, "resume_incomplete_chunks", True) and not config.force_reprocess and not fresh
     )
 
     def _clear_chunk_cache() -> int:
-        removed = 0
-        try:
-            for f_name in os.listdir(temp_dir):
-                if f_name.startswith(chunk_prefix) and f_name.endswith((".wav", ".part")):
-                    os.remove(os.path.join(temp_dir, f_name))
-                    removed += 1
-        except OSError as exc:
-            logger.warning("Could not clear chunk files in %s: %s", temp_dir, exc)
-        return removed
+        return chunk_store.clear_chunks(temp_dir, idx)
 
     if not resume:
         _clear_chunk_cache()
@@ -1957,7 +2325,16 @@ def _process_chapter(
                 stored_key = kf.read().strip()
         except OSError:
             pass
-        if stored_key != cache_key:
+        stale = _cache_key_stale(config, tts_jobs, stored_key, redo_chunks, cache_key, temp_dir)
+        if stale and pool is None:
+            raise RuntimeError(f"Chapter {idx}: its kept chunks no longer match and no TTS engine is loaded; nothing was deleted.")
+        if not _voice_gone(config):
+            try:
+                with open(os.path.join(temp_dir, _CHUNK_NOVOICE_KEY_FILE), "w", encoding="utf-8") as kf:
+                    kf.write(_chunk_cache_fingerprint(config, tts_jobs, with_voice=False))
+            except OSError as exc:
+                logger.debug("Could not write the voice-free cache key: %s", exc)
+        if stale:
             removed = _clear_chunk_cache()
             if removed and resume:
                 log(
@@ -1970,7 +2347,7 @@ def _process_chapter(
             except OSError as exc:
                 logger.warning("[Ch%d] Could not write chunk cache key: %s", idx, exc)
         elif redo_chunks:
-            _cleanup_chunk_files([os.path.join(temp_dir, f"{chunk_prefix}{i}.wav") for i in redo_chunks])
+            chunk_store.remove_chunks(temp_dir, idx, redo_chunks)
 
         # ── Synthesis ─────────────────────────────────────────────────────────
         voice_bytes = b""
@@ -1985,10 +2362,18 @@ def _process_chapter(
             update_chapter_chunks(prog_path_out, idx, indices)
 
         chunk_texts = _expand_chunks(tts_jobs, config.max_len, float(config.pause))[0]
+        # Edits from the chunk editor apply after planning: the cache key above hashed the plan only.
+        overrides, stale = chunk_store.resolve_overrides(
+            chunk_store.edits_of(_progress_entry(prog_path_out, idx), config.max_len), chunk_texts,
+        )
+        if stale:
+            log(f"  [Ch{idx}] Dropping edit(s) of chunk(s) {stale}: the chapter text changed since they were made.")
+            chunk_store.drop_stale_edits(prog_path_out, idx, stale)
 
         def _chunk_flagged(chunk_index: int, reason: str) -> None:
+            spoken = overrides.get(chunk_index, chunk_texts[chunk_index])
             with flagged_lock:
-                flagged.append({"chunk": chunk_index, "reason": reason, "text": chunk_texts[chunk_index][:120]})
+                flagged.append({"chunk": chunk_index, "reason": reason, "text": spoken[:120]})
             log(f"  [Ch{idx}] ⚠ Chunk {chunk_index} kept despite failing verification: {reason}")
 
         chapter_wav_path = os.path.join(temp_dir, "chapter_mastered.wav")
@@ -2000,7 +2385,7 @@ def _process_chapter(
             out_dir=temp_dir,
             chapter_index=idx,
             # A redo always resumes from the cache, whatever resume_incomplete_chunks says.
-            config=dataclasses.replace(config, resume_incomplete_chunks=True) if redo_chunks else config,
+            config=dataclasses.replace(config, resume_incomplete_chunks=True) if redo_chunks is not None else config,
             pool=pool,
             cancel_token=cancel,
             log_callback=log,
@@ -2012,6 +2397,7 @@ def _process_chapter(
             chunks_completed_cb=_chunks_done,
             chunk_flagged_cb=_chunk_flagged,
             master_info=master_info,
+            chunk_text_overrides=overrides,
         )
 
         if cancel.is_cancelled:
@@ -2043,9 +2429,12 @@ def _process_chapter(
         )
 
         audio_seconds = (sum(chunk_durations) + sum(c.pause_after for c in chunks)) / (post_speed or 1.0)
+        carried = [] if redo_chunks is None else [
+            f for f in chunk_store.entry_flags(prog_path_out, idx) if int(f["chunk"]) not in set(redo_chunks)
+        ]
         update_chapter_fields(prog_path_out, idx, {
             "duration": round(audio_seconds, 2),
-            "flagged_chunks": sorted(flagged, key=lambda item: item["chunk"]),
+            "flagged_chunks": sorted(carried + flagged, key=lambda item: item["chunk"]),
         })
         log(f"  [Ch{idx}] 🎧 {_format_hms(audio_seconds)} of audio.")
 
@@ -2058,10 +2447,10 @@ def _process_chapter(
                 sub_future.result(timeout=30.0)
             except Exception as exc:
                 logger.warning("[Ch%d] Subtitle future failed: %s", idx, exc)
-        # An unfinished chapter keeps its chunk WAVs so the next attempt or
-        # run resumes from them instead of re-synthesizing the whole chapter;
-        # a finished one keeps them while it has flagged chunks to redo.
-        keep_chunks = bool(flagged) if chapter_done else (
+        # An unfinished chapter keeps its chunks so the next attempt or run
+        # resumes from them instead of re-synthesizing the whole chapter; a
+        # finished one keeps them for the chunk editor, until "Finish book".
+        keep_chunks = chapter_done or (
             not config.force_reprocess
             and getattr(config, "resume_incomplete_chunks", True)
         )
@@ -2145,8 +2534,12 @@ class _Deadline:
         return time.monotonic() >= self._end
 
 
-def _pool_for_preview(provider_name: str) -> Any:
+def _pool_for_preview(provider_name: str, config: AudiobookConfig | None = None) -> Any:
     """The idle job pool of *provider_name* to borrow a model from, or None.
+
+    With *config*, a pool loaded with another model size or engine options is
+    not borrowed (the preview would speak with the wrong model): it is freed
+    like another engine's pool and the caller loads its own.
 
     Refuses while any pool is synthesizing: a preview would then load a
     second copy of a model, or share a GPU with the job, and run out of
@@ -2170,7 +2563,14 @@ def _pool_for_preview(provider_name: str) -> Any:
                 manager.evict(name)
             except RuntimeError as exc:
                 raise RuntimeError(f"A book is being generated with {name}. Test the voice after it finishes.") from exc
-    return pools.get(provider_name)
+    pool = pools.get(provider_name)
+    if pool is not None and config is not None and not _load_key_matches(getattr(pool, "load_key", None), config):
+        try:
+            manager.evict(provider_name)
+        except RuntimeError as exc:
+            raise RuntimeError(f"A book is being generated with {provider_name}. Test the voice after it finishes.") from exc
+        return None
+    return pool
 
 
 def _cached_preview_provider(config: AudiobookConfig) -> Any:
@@ -2241,7 +2641,7 @@ def preview_tts(text: str, config: AudiobookConfig) -> bytes | None:
     with tempfile.TemporaryDirectory(dir=str(_TEMP_DIR)) as tmp:
         out_path = os.path.join(tmp, "preview.wav")
         with _preview_cache_lock:
-            pool = _pool_for_preview(config.tts_provider_name)
+            pool = _pool_for_preview(config.tts_provider_name, config)
             if pool is not None:
                 try:
                     provider = pool.acquire(cancel_token=_Deadline(_PREVIEW_POOL_WAIT_SEC))

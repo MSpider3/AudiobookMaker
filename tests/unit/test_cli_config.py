@@ -34,7 +34,8 @@ _PNG_1X1 = base64.b64decode(
 # Fields the CLI resolves for the machine it runs on, or deliberately resets.
 _RESOLVED_FIELDS = {
     "config_version", "book_title", "book_path", "voice_file", "voice_preset", "output_dir",
-    "cover_image", "preview_mode", "force_reprocess", "redo_chapters", "redo_flagged",
+    "cover_image", "preview_mode", "force_reprocess", "redo_chapters", "redo_flagged", "redo_chunks",
+    "abs_library_dir",
 }
 # A valid non-default value for the fields the pipeline restricts.
 _ALTERNATIVES = {
@@ -154,6 +155,15 @@ class TestBuildConfig:
             assert getattr(cfg, f.name) == settings[f.name], f"field '{f.name}' was dropped"
             checked += 1
         assert checked >= 40
+
+    def test_library_dir_comes_only_from_the_command_line(self, tmp_path, capsys):
+        path = _write_json(tmp_path, settings={"tts_provider_name": "mock", "abs_library_dir": "/etc/evil"})
+        _meta, loaded, _chapters, _ = cli._load_config(_parse(path))
+        assert "abs_library_dir" not in loaded
+        assert "not used" in capsys.readouterr().out
+        lib = tmp_path / "abs"
+        _meta, loaded, _chapters, _ = cli._load_config(_parse(path, "--abs-library-dir", lib))
+        assert loaded["abs_library_dir"] == str(lib)
 
     def test_new_schema_fields_survive(self, tmp_path):
         path = _write_json(tmp_path, settings={

@@ -101,3 +101,24 @@ def test_manifest_records_output_root_and_is_not_restored(tmp_path):
     pa.validate_member_name(pa.MANIFEST_NAME)
     pa.unpack(str(tmp_path / "x.zip"), str(tmp_path / "new"))
     assert not (tmp_path / "new" / pa.MANIFEST_NAME).exists()
+
+
+def test_single_book_archive_restores_into_the_book_folder_in_a_fresh_session(tmp_path):
+    book = tmp_path / "old" / "audiobook_output" / "My Book"
+    book.mkdir(parents=True)
+    (book / pa.PROGRESS_FILE_NAME).write_text('{"chapters": [{"num": 1, "status": "completed"}]}')
+    pa.pack(str(book), str(tmp_path / "x.zip"), book_dir=True)
+    out = pa.read_manifest(str(tmp_path / "x.zip"))
+    assert out == str(book.parent)
+    fresh = tmp_path / "fresh" / "audiobook_output"
+    pa.unpack(str(tmp_path / "x.zip"), str(fresh))
+    assert (fresh / "My Book" / pa.PROGRESS_FILE_NAME).is_file()
+    assert pa.summarize(str(fresh)) == ["My Book: 1 chapters done, 0 pending"]
+
+
+def test_pack_ignores_superscript_chapter_numbers(tmp_path):
+    book = tmp_path / "Book"
+    book.mkdir()
+    (book / pa.PROGRESS_FILE_NAME).write_text(
+        '{"chapters": [{"num": "\\u00b2", "status": "completed"}, {"num": 1, "status": "completed"}]}')
+    assert pa._finished_chunk_dirs(str(tmp_path)) == [str(book / ".temp_chunks" / "abm_ch001")]

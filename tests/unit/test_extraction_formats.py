@@ -440,6 +440,16 @@ class TestPdf:
         path = _make_pdf(tmp_path, pages)
         assert _titles(path) == ["Chapter 1", "Chapter 2", "Chapter 3"]
 
+    def test_cleanup_keeps_keyword_headings_and_scan_lists_what_extract_returns(self, tmp_path):
+        # "Chapter 1/2/3" mask to one header key; the running header "Part 7" really repeats.
+        pages = [{"header": "Part 7", "footer": str(n + 1),
+                  "lines": [f"Chapter {n + 1}", ""] + _body_lines(f"C{n + 1}", 10)} for n in range(3)]
+        path = _make_pdf(tmp_path, pages)
+        titles = _titles(path, pdf_cleanup=True)
+        assert [t for t in titles if t.startswith("Chapter")] == ["Chapter 1", "Chapter 2", "Chapter 3"]
+        assert not any("Part 7" in c.text for c in extract(path, log_fn=_quiet, pdf_cleanup=True)[0])
+        assert [c.title for c in scan(path, pdf_cleanup=True).chapters] == titles
+
     def test_pdf_without_structure_is_one_chapter_and_offers_page_ranges(self, tmp_path):
         path = _make_pdf(tmp_path, [{"lines": _body_lines("ONLY", 5)}, {"lines": _body_lines("MORE", 5)}])
         result = scan(path)

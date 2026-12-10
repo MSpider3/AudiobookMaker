@@ -43,6 +43,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `AudiobookConfig` moved to `audiobook_factory/config.py` with range checks (`validate()`); `pipeline.py` re-exports it.
 - **GPU engine workers use one CPU thread** (`OMP_NUM_THREADS` / `MKL_NUM_THREADS`, unless you set them): two engines side by side on Kaggle's 4 vCPUs ran ~5% faster, one engine alone the same.
 
+### ⚡ Added (PR #8)
+- **Book tags and Audiobookshelf export (`book_metadata.py`)**: narrator, series, series number, year and description (pre-filled from EPUB metadata, editable) are written as tags; with an Audiobookshelf library folder (`abs_library_dir`, `--abs-library-dir`) the finished book is also laid out as `Author/Series/Title/` with `cover.jpg` and `metadata.json`.
+- **Single-file subtitles**: with "Combine into a single file", `.srt` / `.lrc` / `.vtt` are also written once for the whole book, offset to each chapter's place.
+- **Done notifications (`notify.py`)**: ntfy, Telegram and email when a book finishes or fails, set by `ABM_NTFY_*`, `ABM_TELEGRAM_*` and `ABM_SMTP_*` environment variables only; secrets are never logged and a failed notification never fails the book.
+- **HTML and Markdown input** (`.html`, `.htm`, `.md`, `.markdown`), split into chapters by headings.
+- **Per-book pronunciation checks (`pronunciation_book.py`)**: broken or never-matching rules are warned about before a run; with the transcript check, repeated Whisper mismatches are listed as suggestions.
+- **Footnotes (`footnotes`, `--footnotes`)**: `skip` (default), `inline` or `end` for EPUB; **PDF cleanup (`pdf_cleanup`, `--no-pdf-cleanup`)** drops page numbers and running headers and joins hyphenated words.
+- **Retail report (`retail_check`, `--retail-check`)**: ACX/Findaway-style technical check written as `<Book> - retail check.txt`; never blocks a run. **Spoken credits (`book_credits`, `--book-credits`)**: opening and closing credit chapters.
+- **Session guard (`session_guard.py`)**: on Kaggle (about 11 h 15 min) and Colab (about 10 h 30 min) the run stops cleanly, packs `abm_progress.zip` (and copies it to Drive on Colab) and notifies. `ABM_SESSION_GUARD=0` turns it off, `ABM_SESSION_DEADLINE_MIN` changes the time.
+- **Book queue (`ui_queue.py`)**: several books with their own settings run one after another, local desktop only (hidden on Kaggle/Colab and in multi-user mode), not saved between sessions. Pools are keyed by a load key (engine, model, engine options) so a different model of the same engine is no longer silently reused.
+- **Chunk editor (`chunk_store.py`, `ui_chunk_editor.py`)**: chunks are kept as 24-bit FLAC; edit a chunk's text, remake it, rebuild a chapter from its chunks (no TTS model loaded) or "Finish book" to delete the kept chunks of finished chapters. `redo_chunks` is a one-shot setting.
+- **Sampler and auto-tune (`ui_sampler.py`, `auto_tune.py`)**: hear the start of a book or one paragraph in several engines; auto-tune tries about four settings on chapter 1.
+- **Voice consistency check (`verify_voice`, `verify_min_voice_similarity`, `--verify-voice`)**: off by default; SpeechBrain ECAPA with a WavLM fallback (`voice_similarity.py`); skips chunks under 2 s and preset-only engines.
+- Decisions are recorded in [docs/adr](docs/adr).
+
+### 🔧 Changed (PR #8)
+- The chunk cache now keeps FLAC instead of WAV; older WAV caches are still read.
+- The voice clip and cover are copied into the book folder (`voice/`) so a later remake or resume uses the same ones.
+- Archive restore (`scripts/progress_archive.py`) puts a single book into `<out>/<Book>`.
+- `speechbrain>=1.1.0` joins `requirements.txt`.
+
+### 🐛 Fixed (PR #8)
+- Sampler and auto-tune keep only their latest temp folder (older leftovers are swept), chunk edits are capped at 4x the chunk limit (also when read from a progress file), and the speaker models are pinned to a Hub commit.
+- Numbers in JSON chapter lists are accepted only as ASCII digits.
+- A kept chunk cache keeps the voice-free cache key; unscored takes never rank in auto-tune; the voice check uses the GPU with the most free memory and skips short chunks; a short MP3's bitrate gets a tolerance in the retail check; the session stop message is given in minutes.
+
 ## [v1.8.0] - 2026-10-27
 
 ### ⚡ Added

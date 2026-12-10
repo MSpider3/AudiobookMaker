@@ -77,6 +77,7 @@ _ROOT = os.path.dirname(os.path.abspath(__file__))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from audiobook_factory import chunk_store
 from audiobook_factory.text_extractor import (  # noqa: E402
     scan, extract,
     ScanResult, ExtractedChapter, ExtractionError,
@@ -88,8 +89,10 @@ from audiobook_factory.pipeline import (  # noqa: E402
     AudiobookConfig, CancelToken, run_pipeline, preview_tts, preview_chapters,
 )
 from audiobook_factory.config import QUALITY_PRESETS, coerce_option, validate  # noqa: E402
+from audiobook_factory.book_metadata import read_epub_metadata  # noqa: E402
 from audiobook_factory.estimate import estimate_audio_seconds, format_estimate  # noqa: E402
-from audiobook_factory import SOURCE_URL  # noqa: E402
+from audiobook_factory import SOURCE_URL, ui_queue  # noqa: E402
+import ui_chunk_editor  # noqa: E402
 from audiobook_factory.utils import (  # noqa: E402
     decode_done_message, format_hms as _format_hms, is_inside as _is_inside,
 )
@@ -128,13 +131,14 @@ _ETA_MIN_SPAN_SEC: float = 5.0
 _AUDIO_EXTENSIONS: tuple[str, ...] = (
     ".mp3", ".m4b", ".m4a", ".flac", ".wav", ".ogg", ".aac", ".webm", ".mp4", ".mov",
 )
-_BOOK_FILE_TYPES: tuple[str, ...] = (".epub", ".mobi", ".azw3", ".azw", ".pdf", ".docx", ".odt", ".txt")
+_BOOK_FILE_TYPES: tuple[str, ...] = (".epub", ".mobi", ".azw3", ".azw", ".pdf", ".docx", ".odt", ".txt", ".html", ".htm", ".md", ".markdown")
 _OUTPUT_FORMATS: tuple[str, ...] = ("mp3", "m4b", "flac", "wav")
 _SAMPLE_RATES: tuple[int, ...] = (22050, 24000, 44100, 48000)
 _BITRATES: tuple[int, ...] = (64, 96, 128, 192, 256, 320)
 _CHANNELS: tuple[int, ...] = (1, 2)
 _QUANTIZATIONS: tuple[str, ...] = ("none", "int8")
 _PARALLEL_MODES: tuple[str, ...] = ("chunks", "chapters", "auto")
+_FOOTNOTE_MODES: tuple[str, ...] = ("skip", "inline", "end")
 _VERIFY_CHOICES: tuple[tuple[str, str], ...] = (
     ("Off", "off"),
     ("Duration check (free)", "duration"),
@@ -167,6 +171,7 @@ _RANGES: dict[str, tuple[float, float, float]] = {
     "true_peak": (-6.0, -0.5, 0.1),
     "verify_max_retries": (0, 5, 1),
     "verify_max_wer": (0.05, 1.0, 0.05),
+    "verify_min_voice_similarity": (0.1, 0.95, 0.05),
     "batch_size": (0, 64, 1),
     "gpu_count": (0, 16, 1),
     "vram_headroom_gb": (0.0, 16.0, 0.5),
@@ -1123,10 +1128,14 @@ def set_provider_option(value: Any, state: Any, provider: Any, key: str) -> dict
 
 # Order of the settings every config-building handler receives. build_app()
 # maps each key to its component and fails at start-up if one is missing.
+_BOOK_TAG_KEYS: tuple[str, ...] = (
+    "narrator", "series", "series_index", "year", "description", "abs_library_dir",
+)
+_PER_BOOK_TAG_KEYS: tuple[str, ...] = ("series", "series_index", "year", "description")
 _UI_KEYS: tuple[str, ...] = (
     # Book
     "book_title", "author", "language", "cover_image", "output_format", "lufs",
-    "selected_chapters",
+    "selected_chapters", *_BOOK_TAG_KEYS,
     # Voice
     "tts_provider_name", "tts_model_name", "tts_timbre", "tts_instruct",
     "voice_file", "voice_transcript", "voice_preset", "tts_options",
@@ -1135,12 +1144,13 @@ _UI_KEYS: tuple[str, ...] = (
     # Narration and pipeline
     "max_len", "pack_sentences", "normalize_speech_text",
     "verify_chunks", "verify_max_retries", "verify_asr_model", "verify_max_wer",
+    "verify_voice", "verify_min_voice_similarity",
     "batch_size", "gpu_count", "vram_headroom_gb", "max_chapter_retries",
     "parallel_mode", "torch_compile", "quantization",
     "sample_rate", "bitrate_kbps", "channels", "true_peak",
-    "force_reprocess", "export_text",
+    "force_reprocess", "export_text", "footnotes", "pdf_cleanup",
     # Output
-    "single_file_mode", "export_lrc", "export_srt", "export_vtt",
+    "single_file_mode", "export_lrc", "export_srt", "export_vtt", "book_credits", "retail_check",
     "regen_missing", "resume_incomplete_chunks",
     "pronunciation_file", "pronunciation_table",
 )
@@ -1153,11 +1163,27 @@ _CONFIG_FIELDS_NOT_IN_UI: frozenset[str] = frozenset({
     "output_dir",            # derived from the book title
     "redo_chapters",         # set by "Redo selected chapters"
     "redo_flagged",          # set by "Redo flagged chunks"
+    "redo_chunks",           # set by the chunk editor
     "device",                # the GPU pool picks devices
     "preview_mode",          # "Preview Chapters" has its own handler
     "retry_failed_at_end",   # always on
     "nfe_step",              # an engine option (tts_options) now
+    "book_first_chapter",    # from the book scan (_with_book_span)
+    "book_last_chapter",
 })
+
+
+def _with_book_span(cfg: AudiobookConfig, scan_res: Any, page_ranges: Any) -> AudiobookConfig:
+    """*cfg* with the first and last chapter number of the scanned book.
+
+    Credits then go only round the whole book, not round a chapter selection.
+    Page-range runs number their own parts, so they count as the whole book.
+    """
+    from audiobook_factory.credits import chapter_span
+
+    scanned = [] if page_ranges else list(getattr(scan_res, "chapters", None) or [])
+    first, last = chapter_span(scanned)
+    return dataclasses.replace(cfg, book_first_chapter=first, book_last_chapter=last)
 
 
 def _ui_values(values: tuple[Any, ...] | list[Any]) -> dict[str, Any]:
@@ -1224,6 +1250,7 @@ def _build_config(
     cfg = AudiobookConfig(
         book_title=book_title,
         author=str(ui.get("author") or "").strip() or base.author,
+        **{key: str(ui.get(key) or "").strip() for key in _BOOK_TAG_KEYS},
         language=str(ui.get("language") or "").strip() or base.language,
         # The backend rejects a path that does not exist; "no cover" is None.
         cover_image=cover_image if os.path.isfile(cover_image) else None,
@@ -1254,9 +1281,13 @@ def _build_config(
         export_lrc=bool(get("export_lrc")),
         export_srt=bool(get("export_srt")),
         export_vtt=bool(get("export_vtt")),
+        book_credits=bool(get("book_credits")),
+        retail_check=bool(get("retail_check")),
         single_file_mode=bool(get("single_file_mode")),
         max_chapter_retries=max(0, _num(ui.get("max_chapter_retries"), base.max_chapter_retries, int)),
         force_reprocess=bool(get("force_reprocess")),
+        footnotes=_one_of(ui.get("footnotes"), _FOOTNOTE_MODES, base.footnotes),
+        pdf_cleanup=base.pdf_cleanup if ui.get("pdf_cleanup") is None else bool(ui["pdf_cleanup"]),
         resume_incomplete_chunks=bool(get("resume_incomplete_chunks")),
         regen_missing=bool(get("regen_missing")),
         sample_rate=_num(ui.get("sample_rate"), base.sample_rate, int),
@@ -1277,10 +1308,25 @@ def _build_config(
         verify_max_retries=max(0, _num(ui.get("verify_max_retries"), base.verify_max_retries, int)),
         verify_asr_model=str(ui.get("verify_asr_model") or "").strip() or base.verify_asr_model,
         verify_max_wer=_num(ui.get("verify_max_wer"), base.verify_max_wer),
+        verify_voice=bool(get("verify_voice")),
+        verify_min_voice_similarity=_num(ui.get("verify_min_voice_similarity"), base.verify_min_voice_similarity),
         pronunciation_map=_merge_pronunciation(ui.get("pronunciation_file"), ui.get("pronunciation_table")),
     )
     validate(cfg)   # the same checks as the CLI and the API; the controls keep values in range
-    return cfg
+    return _contain_library_dir(cfg)
+
+
+def _contain_library_dir(cfg: AudiobookConfig) -> AudiobookConfig:
+    """In multi-user mode the Audiobookshelf folder must lie inside the output folder (as in the API)."""
+    library = (cfg.abs_library_dir or "").strip()
+    if not library or not _multi_user_enabled():
+        return cfg
+    library = os.path.realpath(os.path.expanduser(library) if os.path.isabs(os.path.expanduser(library))
+                               else os.path.join(_OUTPUT_DIR, library))
+    if _is_inside(library, _OUTPUT_DIR):
+        return dataclasses.replace(cfg, abs_library_dir=library)
+    logger.warning("Audiobookshelf folder outside the output folder ignored in multi-user mode.")
+    return dataclasses.replace(cfg, abs_library_dir="")
 
 
 def _voice_problem(cfg: AudiobookConfig) -> str | None:
@@ -1445,7 +1491,7 @@ def _with_preview_provider(cfg: AudiobookConfig, action: Callable[[Any], Any]) -
         # One caller per model at a time, and never next to a loaded job pool.
         with pipeline_module._preview_cache_lock:
             try:
-                pool = pipeline_module._pool_for_preview(cfg.tts_provider_name)
+                pool = pipeline_module._pool_for_preview(cfg.tts_provider_name, cfg)
                 provider = pool.acquire(
                     cancel_token=pipeline_module._Deadline(pipeline_module._PREVIEW_POOL_WAIT_SEC)
                 ) if pool is not None else None
@@ -2107,6 +2153,55 @@ def _start_run(
     return run
 
 
+def _book_busy(book_dir: str) -> bool:
+    """True while this book is generating: a run of this UI, or a backend task for its title.
+
+    shortcut: a CLI run of the same book is not seen; it needs a lock file in the book folder.
+    """
+    if _active_run_for(book_dir) is not None:
+        return True
+    title = (_read_progress(os.path.join(book_dir, _PROGRESS_FILE_NAME)).get("settings") or {}).get("book_title")
+    return bool(title) and is_api_healthy() and _find_backend_task(str(title)) is not None
+
+
+def _remake_chunks(book_dir: str, redo_map: dict[int, list[int]], request: Any) -> str:
+    """Starts a run that remakes the chunks of ``redo_map`` with the settings the book was made with."""
+    prog_path = os.path.join(book_dir, _PROGRESS_FILE_NAME)
+    session_id = _get_session_id(request)
+    if not _owns_progress(prog_path, session_id):
+        return "⚠️ Access denied: this book belongs to another session."
+    if _book_busy(book_dir) or (not is_api_healthy() and _active_local_run() is not None):
+        return "⚠️ A book is being generated. Wait for it to finish or cancel it first."
+    data = _read_progress(prog_path)
+    # The run takes every chapter of the book: an unfinished one would be generated
+    # in full, which is not what "remake this chunk" asks for.
+    if any(isinstance(c, dict) and c.get("status") != "completed" for c in data.get("chapters") or []):
+        return "⚠️ This book is not finished. Resume it on the Generate tab first, then remake chunks."
+    settings = dict(data.get("settings") or {})
+    settings.update(
+        output_dir=book_dir, redo_chunks=redo_map, redo_flagged=False, redo_chapters=[],
+        force_reprocess=False, preview_mode=False,
+    )
+    cfg = AudiobookConfig.from_dict(settings)
+    # Re-mastering kept chunks needs neither the clip nor the model.
+    rebuild_only = bool(redo_map) and not any(redo_map.values())
+    if not rebuild_only:
+        if cfg.voice_file and not cfg.voice_preset and not os.path.isfile(cfg.voice_file):
+            return (
+                "⚠️ The narrator clip saved with this book is gone "
+                f"({cfg.voice_file}). Put the file back at that path, or use Rebuild chapter, which needs no clip."
+            )
+        problem = _voice_problem(cfg)
+        if problem:
+            return problem
+
+    def load_chapters(run: _Run) -> list[ExtractedChapter]:
+        return _load_cached_chapters_if_available(prog_path, None, run.add_log, session_id=session_id) or []
+
+    _start_run(cfg, session_id, load_chapters)
+    return "🔧 Remaking started. Follow it in the Generate tab (reload the page to re-attach); press Refresh here when it is done."
+
+
 def _find_backend_task(book_title: str) -> str | None:
     """Task id of a queued / running backend task for this book title."""
     try:
@@ -2293,7 +2388,7 @@ def _redo_choices(data: dict[str, Any]) -> list[tuple[str, int]]:
     """``(label, chapter number)`` of the chapters already completed."""
     choices = []
     for entry in _chapter_entries(data):
-        if _is_completed(entry) and str(entry.get("num", "")).isdigit():
+        if _is_completed(entry) and chunk_store.is_index(entry.get("num", "")):
             choices.append((f"{entry['num']}. {entry.get('title', '')}", int(entry["num"])))
     return choices
 
@@ -2333,7 +2428,7 @@ def _chapters_from_progress(prog_path: str, nums: list[int]) -> list[ExtractedCh
     chapters = []
     for entry in _chapter_entries(_read_progress(prog_path)):
         num = entry.get("num")
-        if not str(num).isdigit() or int(num) not in wanted or not str(entry.get("text") or "").strip():
+        if not chunk_store.is_index(num) or int(num) not in wanted or not str(entry.get("text") or "").strip():
             continue
         chapters.append(ExtractedChapter(
             num=int(num), title=str(entry.get("title", "")),
@@ -2384,7 +2479,7 @@ def _load_cached_chapters_if_available(
                 continue
             num = c.get("num")
             chapters.append(ExtractedChapter(
-                num=int(num) if str(num).isdigit() else position,
+                num=int(num) if chunk_store.is_index(num) else position,
                 title=title,
                 text=c["text"],
                 sentences=c.get("sentences") or [],
@@ -2445,7 +2540,7 @@ def _apply_uploaded_progress(upload_path: str, dest_path: str) -> str:
         elif str(entry.get("num")) not in known_nums:
             chapters.append(entry)
             known_nums.add(str(entry.get("num")))
-    chapters.sort(key=lambda e: int(e["num"]) if str(e.get("num", "")).isdigit() else 10**9)
+    chapters.sort(key=lambda e: int(e["num"]) if chunk_store.is_index(e.get("num", "")) else 10**9)
     current["chapters"] = chapters
     for key in ("book_title", "book_path", "voice_file", "cover_image_b64"):
         if not current.get(key) and uploaded.get(key):
@@ -2503,6 +2598,7 @@ _MODEL_SLOTS: tuple[str, ...] = (
 _BOOK_SLOTS: tuple[str, ...] = (
     "chapter_panel", "page_panel", "book_note", "scan_status", "selected_chapters",
     "book_title", "author", "scan_state", "total_pages", "cover_image",
+    "narrator", "series", "series_index", "year", "description",
     "all_choices", "json_selected", "chapters_cache",
 )
 _TITLE_SLOTS: tuple[str, ...] = (
@@ -2516,17 +2612,18 @@ _GEN_SLOTS: tuple[str, ...] = (
 _RESTORE_SLOTS: tuple[str, ...] = (
     # The first four positions are fixed: the security tests index them.
     "restore_status", "book_title", "book_file", "voice_file",
-    "author", "output_format", "lufs",
+    "author", *_BOOK_TAG_KEYS, "output_format", "lufs",
     "tts_provider_name", *_PROVIDER_SLOTS,
     "tts_options", "options_epoch",
     "speed", "pause", "para_pause",
     "max_len", "pack_sentences", "normalize_speech_text",
     "verify_chunks", "verify_max_retries", "verify_asr_model", "verify_max_wer",
+    "verify_voice", "verify_min_voice_similarity",
     "batch_size", "gpu_count", "vram_headroom_gb", "max_chapter_retries",
     "parallel_mode", "torch_compile", "quantization",
     "sample_rate", "bitrate_kbps", "channels", "true_peak",
-    "export_text",
-    "single_file_mode", "export_lrc", "export_srt", "export_vtt",
+    "export_text", "footnotes", "pdf_cleanup",
+    "single_file_mode", "export_lrc", "export_srt", "export_vtt", "book_credits", "retail_check",
     "regen_missing", "resume_incomplete_chunks",
     "pronunciation_table", "epub_ocr", "page_ranges",
     "chapter_panel", "selected_chapters", "all_choices", "json_selected",
@@ -2645,11 +2742,13 @@ def _cover_extension(data: bytes) -> str:
     return ".jpg"
 
 
-def on_book_upload(file_obj: Any, json_sel: Any) -> tuple[Any, ...]:
+def on_book_upload(file_obj: Any, json_sel: Any, pdf_cleanup: Any = True) -> tuple[Any, ...]:
     """Scans the uploaded book and fills the chapter checklist.
 
     ``json_sel`` is the chapter selection restored from a progress JSON, if
-    one was uploaded; it is applied once and then forgotten.
+    one was uploaded; it is applied once and then forgotten. ``pdf_cleanup``
+    is the "Clean PDF text" setting: a PDF is scanned the way it will be
+    extracted, so the chapter numbers match.
     """
     path = _file_path(file_obj)
     if not path:
@@ -2666,7 +2765,7 @@ def on_book_upload(file_obj: Any, json_sel: Any) -> tuple[Any, ...]:
         })
 
     try:
-        result: ScanResult = scan(path, include_matter=True)
+        result: ScanResult = scan(path, include_matter=True, pdf_cleanup=pdf_cleanup is not False)
     except Exception as exc:
         logger.exception("Book scan failed")
         return _slots(_BOOK_SLOTS, {
@@ -2731,6 +2830,10 @@ def on_book_upload(file_obj: Any, json_sel: Any) -> tuple[Any, ...]:
         "selected_chapters": gr.update(choices=choices, value=selected),
         "book_title": result.title or gr.update(),
         "author": result.author or gr.update(),
+        # Tags of the previous book must not carry over (narrator is the user's
+        # own choice). After a progress-JSON restore (json_sel) they are kept.
+        **({} if json_sel else dict.fromkeys(_PER_BOOK_TAG_KEYS, "")),
+        **read_epub_metadata(path),
         "scan_state": result,
         "total_pages": f"**Total pages:** {result.page_count}" if pages and result.page_count else "",
         "cover_image": cover_update,
@@ -2738,6 +2841,19 @@ def on_book_upload(file_obj: Any, json_sel: Any) -> tuple[Any, ...]:
         "json_selected": None,
         "chapters_cache": None,
     })
+
+
+def on_pdf_cleanup_change(file_obj: Any, json_sel: Any, pdf_cleanup: Any, scan_res: Any) -> tuple[Any, ...]:
+    """Re-scans a loaded PDF when "Clean PDF text" changes; other books are left alone.
+
+    Only the chapter list is replaced: title, author and tags the user edited stay.
+    """
+    if getattr(scan_res, "file_type", "") != "pdf":
+        return _slots(_BOOK_SLOTS, {})
+    full = dict(zip(_BOOK_SLOTS, on_book_upload(file_obj, json_sel, pdf_cleanup)))
+    keep = ("chapter_panel", "book_note", "scan_status", "selected_chapters", "scan_state",
+            "all_choices", "json_selected", "chapters_cache")
+    return _slots(_BOOK_SLOTS, {name: full[name] for name in keep if name in full})
 
 
 def select_default_chapters(all_choices: Any) -> Any:
@@ -2772,6 +2888,7 @@ def _extraction_message(exc: Exception) -> str:
 
 def _extraction_key(
     path: str, selection: Any, page_ranges: Any, ocr: Any, language: Any = None,
+    footnotes: str = "skip", pdf_cleanup: bool = True,
 ) -> tuple[Any, ...] | None:
     """Identifies an extraction: same key, same chapters."""
     try:
@@ -2783,6 +2900,7 @@ def _extraction_key(
         tuple(selection or ()), tuple(page_ranges or ()), bool(ocr),
         # The language only steers OCR.
         _language_tag(language) if ocr else None,
+        footnotes, bool(pdf_cleanup),
     )
 
 
@@ -2794,6 +2912,8 @@ def _extract_chapters(
     cache: Any,
     log_fn: Callable[[str], None] | None = None,
     language: Any = None,
+    footnotes: str = "skip",
+    pdf_cleanup: bool = True,
 ) -> tuple[list[ExtractedChapter], dict[str, Any] | None, bool]:
     """Extracts the selected chapters, reusing this session's last extraction.
 
@@ -2804,7 +2924,7 @@ def _extract_chapters(
     tuple
         ``(chapters, cache entry, reused)``.
     """
-    key = _extraction_key(path, selection, page_ranges, ocr, language)
+    key = _extraction_key(path, selection, page_ranges, ocr, language, footnotes, pdf_cleanup)
     if key is not None and isinstance(cache, dict) and cache.get("key") == key and cache.get("chapters"):
         if log_fn:
             log_fn("📦 Reusing the chapters already extracted in this session.")
@@ -2812,7 +2932,7 @@ def _extract_chapters(
     chapters, _cover = extract(
         path, selections=selection, enable_ocr=bool(ocr),
         page_ranges=page_ranges, log_fn=log_fn or (lambda _msg: None),
-        language=_language_tag(language),
+        language=_language_tag(language), footnotes=footnotes, pdf_cleanup=pdf_cleanup,
     )
     chapters = list(chapters or [])
     return chapters, ({"key": key, "chapters": chapters} if key is not None and chapters else None), False
@@ -3169,6 +3289,7 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
 
         updates.update({
             "author": gr.update(value=str(saved("author") or "")),
+            **{key: gr.update(value=str(saved(key) or "")) for key in _BOOK_TAG_KEYS},
             "output_format": gr.update(value=_one_of(saved("output_format"), _OUTPUT_FORMATS, base.output_format)),
             "lufs": number("lufs", int),
             "speed": number("speed"),
@@ -3181,6 +3302,8 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
             "verify_max_retries": number("verify_max_retries", int),
             "verify_asr_model": gr.update(value=str(saved("verify_asr_model") or base.verify_asr_model)),
             "verify_max_wer": number("verify_max_wer"),
+            "verify_voice": flag("verify_voice"),
+            "verify_min_voice_similarity": number("verify_min_voice_similarity"),
             "batch_size": number("batch_size", int),
             "gpu_count": number("gpu_count", int),
             "vram_headroom_gb": number("vram_headroom_gb"),
@@ -3194,10 +3317,14 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
             "true_peak": number("true_peak"),
             # "Force re-process" is a one-off instruction and is not restored.
             "export_text": flag("export_text"),
+            "footnotes": gr.update(value=_one_of(saved("footnotes"), _FOOTNOTE_MODES, base.footnotes)),
+            "pdf_cleanup": gr.update(value=base.pdf_cleanup if saved("pdf_cleanup") is None else bool(saved("pdf_cleanup"))),
             "single_file_mode": flag("single_file_mode"),
             "export_lrc": flag("export_lrc"),
             "export_srt": flag("export_srt"),
             "export_vtt": flag("export_vtt"),
+            "book_credits": flag("book_credits"),
+            "retail_check": flag("retail_check"),
             "regen_missing": flag("regen_missing"),
             "resume_incomplete_chunks": flag("resume_incomplete_chunks"),
             "pronunciation_table": gr.update(value=_pronunciation_rows(settings.get("pronunciation_map"))),
@@ -3242,9 +3369,9 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
 
 # ── Export Config JSON ────────────────────────────────────────────────────────
 
-_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged", "preview_mode")
+_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged", "redo_chunks", "preview_mode")
 _RESUME_FIELDS: tuple[str, ...] = (
-    "status", "completed_chunks", "retry_count", "last_error", "duration", "flagged_chunks",
+    "status", "completed_chunks", "retry_count", "last_error", "duration", "flagged_chunks", "chunk_edits",
 )
 
 
@@ -3279,7 +3406,7 @@ def _merge_chapter_entries(previous: list[dict[str, Any]], chapters: list[Extrac
         if id(entry) not in used and str(entry.get("num")) not in taken:
             merged.append(entry)
             taken.add(str(entry.get("num")))
-    merged.sort(key=lambda e: int(e["num"]) if str(e.get("num", "")).isdigit() else 10**9)
+    merged.sort(key=lambda e: int(e["num"]) if chunk_store.is_index(e.get("num", "")) else 10**9)
     return merged
 
 
@@ -3320,6 +3447,9 @@ def on_export_config(
             try:
                 chapters, cache, _reused = _extract_chapters(
                     path, selection, page_ranges, epub_ocr, chapters_cache, language=ui.get("language"),
+                    # The exported text is what the CLI reads, so it must follow these settings.
+                    footnotes=_one_of(ui.get("footnotes"), _FOOTNOTE_MODES, "skip"),
+                    pdf_cleanup=ui.get("pdf_cleanup") is not False,
                 )
             except Exception as exc:
                 return fail(_extraction_message(exc))
@@ -3333,7 +3463,7 @@ def on_export_config(
             return fail("⚠️ No chapters extracted from the book.")
 
         os.makedirs(book_out, exist_ok=True)
-        cfg = _build_config(ui, book_path=path, output_dir=book_out)
+        cfg = _with_book_span(_build_config(ui, book_path=path, output_dir=book_out), scan_res, page_ranges)
         settings = dataclasses.asdict(cfg)
         # One-off instructions are not part of a saved config: a file that
         # carried "force re-process" would wipe the book on every CLI run.
@@ -3523,18 +3653,33 @@ def _final_updates(run: _Run) -> dict[str, Any]:
     return updates
 
 
-def _generate(
-    request: Any,
+@dataclasses.dataclass
+class _Prepared:
+    """What a run needs before it starts, or why it cannot (see ``_prepare_run``)."""
+
+    problem: str = ""                                  # status line; nothing starts
+    show: tuple[_Run, str] | None = None               # a run to stream instead, with its note
+    cfg: AudiobookConfig | None = None
+    load_chapters: Callable[[_Run], list[ExtractedChapter]] | None = None
+    first: dict[str, Any] = dataclasses.field(default_factory=dict)  # one-off UI updates
+    redo_nums: list[int] | None = None
+    redo_flagged: bool = False
+
+
+def _prepare_run(
+    session_id: str,
     redo_nums: list[int] | None,
     file_obj: Any, scan_res: Any, page_ranges_str: Any, epub_ocr: Any,
-    progress_file_obj: Any, chapters_cache: Any, all_choices: Any, client_token: Any,
+    progress_file_obj: Any, chapters_cache: Any, all_choices: Any,
     cfg_vals: tuple[Any, ...],
     *,
     redo_flagged: bool = False,
-) -> Iterator[tuple[Any, ...]]:
-    """Validates the request, starts (or re-joins) the run and streams it."""
+) -> _Prepared:
+    """Validates the request and builds the config and the chapter loader.
+
+    Shared by the Generate button and the book queue. Starts nothing.
+    """
     ui = _ui_values(cfg_vals)
-    session_id = _get_session_id(request, client_token)
     book_path = _file_path(file_obj)
     book_out = _book_output_dir(ui.get("book_title"))
     prog_path = os.path.join(book_out, _PROGRESS_FILE_NAME)
@@ -3543,56 +3688,46 @@ def _generate(
     # Validation messages go to the status line only. They used to be sent
     # as "hide" updates into the progress bar, which then stayed hidden.
     if not _owns_progress(prog_path, session_id):
-        yield _gen_out(run_status="⚠️ Access denied: Progress file for this book title is owned by another session.")
-        return
+        return _Prepared(problem="⚠️ Access denied: Progress file for this book title is owned by another session.")
 
     running = _active_run_for(book_out)
     if running is not None:
         # Same book, already running (page reloaded, second click, second
         # tab): show that run instead of starting a duplicate.
-        note = f"🔗 **{running.book_title}** is already being generated — showing its progress."
-        yield from _stream_run(running, first={"run_status": note})
-        return
+        return _Prepared(show=(running, f"🔗 **{running.book_title}** is already being generated — showing its progress."))
 
     if is_redo:
-        redo_nums = sorted({int(n) for n in (redo_nums or []) if str(n).lstrip("-").isdigit()})
+        redo_nums = sorted({int(n) for n in (redo_nums or []) if re.fullmatch(r"-?[0-9]+", str(n).strip())})
         if not redo_nums:
-            yield _gen_out(run_status="⚠️ Choose at least one completed chapter to redo.")
-            return
+            return _Prepared(problem="⚠️ Choose at least one completed chapter to redo.")
     selected = list(ui.get("selected_chapters") or [])
     selection, page_ranges, problem = _selection_inputs(scan_res, page_ranges_str, all_choices, selected)
     if problem and not is_redo:
-        yield _gen_out(run_status=problem)
-        return
+        return _Prepared(problem=problem)
 
     try:
-        cfg = _build_config(
+        cfg = _with_book_span(_build_config(
             ui, book_path=book_path, output_dir=book_out,
             redo_chapters=redo_nums if is_redo else None, redo_flagged=redo_flagged,
-        )
+        ), scan_res, page_ranges)
     except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
-        yield _gen_out(run_status=f"⚠️ {exc}")
-        return
+        return _Prepared(problem=f"⚠️ {exc}")
     problem = _voice_problem(cfg)
     if problem:
-        yield _gen_out(run_status=problem)
-        return
+        return _Prepared(problem=problem)
 
     backend = is_api_healthy()
     if backend:
         task_id = _find_backend_task(cfg.book_title)
         if task_id:
             run = _attach_backend_task(cfg, session_id, task_id)
-            note = f"🔗 The backend is already generating **{cfg.book_title}** — showing its progress."
-            yield from _stream_run(run, first={"run_status": note})
-            return
+            return _Prepared(show=(run, f"🔗 The backend is already generating **{cfg.book_title}** — showing its progress."))
     else:
         busy = _active_local_run()
         if busy is not None:
-            yield _gen_out(run_status=(
+            return _Prepared(problem=(
                 f"⚠️ **{busy.book_title}** is being generated. Wait for it to finish or cancel it first."
             ))
-            return
 
     # ── Progress file brought by the user ────────────────────────────────────
     upload_path = _file_path(progress_file_obj)
@@ -3614,12 +3749,14 @@ def _generate(
         else:
             has_text = bool(_load_cached_chapters_if_available(prog_path, selected or None, session_id=session_id))
         if not has_text:
-            yield _gen_out(run_status="⚠️ Please upload a book file first.", **first)
-            return
+            return _Prepared(problem="⚠️ Please upload a book file first.", first=first)
     _register_progress_owner(prog_path, session_id)
 
     language = cfg.language
-    extraction_key = _extraction_key(book_path, selection, page_ranges, epub_ocr, language) if book_path else None
+    extraction_key = (
+        _extraction_key(book_path, selection, page_ranges, epub_ocr, language, cfg.footnotes, cfg.pdf_cleanup)
+        if book_path else None
+    )
 
     def load_chapters(run: _Run) -> list[ExtractedChapter]:
         log = run.add_log
@@ -3634,11 +3771,13 @@ def _generate(
                 tag = _language_tag(language)
                 if page_ranges:
                     chapters, _ = extract(book_path, enable_ocr=bool(epub_ocr), page_ranges=page_ranges,
-                                          log_fn=log, language=tag)
+                                          log_fn=log, language=tag, footnotes=cfg.footnotes,
+                                          pdf_cleanup=cfg.pdf_cleanup)
                     wanted = set(redo_nums or [])
                     return [c for n, c in zip(_chapter_numbers(chapters), chapters) if n in wanted]
                 chapters, _ = extract(book_path, selections=list(redo_nums or []), enable_ocr=bool(epub_ocr),
-                                      log_fn=log, language=tag)
+                                      log_fn=log, language=tag, footnotes=cfg.footnotes,
+                                      pdf_cleanup=cfg.pdf_cleanup)
                 return list(chapters or [])
             if not cfg.force_reprocess:
                 if book_path and isinstance(chapters_cache, dict) and chapters_cache.get("key") == extraction_key \
@@ -3653,13 +3792,42 @@ def _generate(
                 return []
             chapters, _cache, _reused = _extract_chapters(
                 book_path, selection, page_ranges, epub_ocr, None, log, language=language,
+                footnotes=cfg.footnotes, pdf_cleanup=cfg.pdf_cleanup,
             )
             run.extraction_key = extraction_key
             return chapters
         except Exception as exc:
             raise _UiError(_extraction_message(exc).lstrip("❌ ")) from exc
 
-    run = _start_run(cfg, session_id, load_chapters)
+    return _Prepared(cfg=cfg, load_chapters=load_chapters, first=first, redo_nums=redo_nums, redo_flagged=redo_flagged)
+
+
+def _generate(
+    request: Any,
+    redo_nums: list[int] | None,
+    file_obj: Any, scan_res: Any, page_ranges_str: Any, epub_ocr: Any,
+    progress_file_obj: Any, chapters_cache: Any, all_choices: Any, client_token: Any,
+    cfg_vals: tuple[Any, ...],
+    *,
+    redo_flagged: bool = False,
+) -> Iterator[tuple[Any, ...]]:
+    """Validates the request, starts (or re-joins) the run and streams it."""
+    session_id = _get_session_id(request, client_token)
+    prep = _prepare_run(
+        session_id, redo_nums, file_obj, scan_res, page_ranges_str, epub_ocr,
+        progress_file_obj, chapters_cache, all_choices, cfg_vals, redo_flagged=redo_flagged,
+    )
+    if prep.problem:
+        yield _gen_out(run_status=prep.problem, **prep.first)
+        return
+    if prep.show is not None:
+        yield from _stream_run(prep.show[0], first={"run_status": prep.show[1]})
+        return
+    cfg, first = prep.cfg, prep.first
+    is_redo = redo_nums is not None
+    redo_nums = prep.redo_nums
+
+    run = _start_run(cfg, session_id, prep.load_chapters)
     first["run_status"] = (
         f"🔁 Redoing chapter(s) {', '.join(str(n) for n in redo_nums or [])} of **{cfg.book_title}**…"
         if is_redo else f"🩹 Redoing the flagged chunks of **{cfg.book_title}**…"
@@ -3929,6 +4097,16 @@ def build_app() -> gr.Blocks:
                         )
                         C["book_title"] = gr.Textbox(label="Book title", interactive=True)
                         C["author"] = gr.Textbox(label="Author", interactive=True)
+                        C["narrator"] = gr.Textbox(label="Narrator", interactive=True)
+                        with gr.Row():
+                            C["series"] = gr.Textbox(label="Series", interactive=True)
+                            C["series_index"] = gr.Textbox(label="Series number", interactive=True)
+                            C["year"] = gr.Textbox(label="Year", interactive=True)
+                        C["description"] = gr.Textbox(label="Description", lines=2, interactive=True)
+                        C["abs_library_dir"] = gr.Textbox(
+                            label="Audiobookshelf library folder (optional)", interactive=True,
+                            info="When set, the finished book is also placed here as Author/Series/Title.",
+                        )
                         C["existing_progress"] = gr.Markdown("")
 
                 with gr.Group(visible=False) as chapter_panel:
@@ -4210,6 +4388,14 @@ def build_app() -> gr.Blocks:
                     C["verify_max_wer"] = _slider(
                         "verify_max_wer", "Allowed share of wrong words (transcript check)", base.verify_max_wer,
                     )
+                    C["verify_voice"] = gr.Checkbox(
+                        label="Voice consistency check (re-make chunks that stop sounding like the reference clip)",
+                        value=base.verify_voice,
+                    )
+                    C["verify_min_voice_similarity"] = _slider(
+                        "verify_min_voice_similarity", "Lowest accepted voice similarity (provisional)",
+                        base.verify_min_voice_similarity,
+                    )
 
                 gr.Markdown("### Performance")
                 with gr.Row():
@@ -4250,6 +4436,13 @@ def build_app() -> gr.Blocks:
                 gr.Markdown("### Book processing")
                 with gr.Row():
                     C["epub_ocr"] = gr.Checkbox(label="OCR text inside images / scanned pages (EasyOCR)", value=False)
+                    C["footnotes"] = gr.Dropdown(
+                        choices=list(_FOOTNOTE_MODES), value=base.footnotes, label="Footnotes (EPUB)",
+                        info="skip: leave out. inline: read after the sentence. end: read under 'Notes.' at chapter end.",
+                    )
+                    C["pdf_cleanup"] = gr.Checkbox(
+                        label="Clean PDF text (page numbers, running headers, hyphenation)", value=base.pdf_cleanup,
+                    )
                     C["force_reprocess"] = gr.Checkbox(
                         label="Force re-process (ignore saved progress)", value=base.force_reprocess,
                     )
@@ -4274,6 +4467,15 @@ def build_app() -> gr.Blocks:
                     C["export_lrc"] = gr.Checkbox(label="📜 Timed LRC text", value=base.export_lrc)
                     C["export_srt"] = gr.Checkbox(label="🎬 SRT subtitles", value=base.export_srt)
                     C["export_vtt"] = gr.Checkbox(label="WebVTT subtitles", value=base.export_vtt)
+                with gr.Row():
+                    C["book_credits"] = gr.Checkbox(
+                        label="🎙️ Spoken opening and closing credits", value=base.book_credits,
+                        info="Title, author and narrator are read as two extra short chapters.",
+                    )
+                    C["retail_check"] = gr.Checkbox(
+                        label="🛒 Retail (ACX-style) check report", value=base.retail_check,
+                        info="Writes a text report next to the book; never blocks.",
+                    )
                 with gr.Row():
                     C["regen_missing"] = gr.Checkbox(
                         label="🔄 Re-generate completed chapters whose audio file is missing",
@@ -4367,6 +4569,15 @@ def build_app() -> gr.Blocks:
             with gr.Tab("📜 Audiobookshelf"):
                 gr.Markdown(_AUDIOBOOKSHELF_GUIDE)
 
+            ui_queue.mount(sys.modules[__name__], C, client_token)   # local only; hidden elsewhere
+            import ui_sampler  # noqa: E402  (the Sampler and Auto-tune tab)
+            ui_sampler.build_tab(sys.modules[__name__], C, _UI_KEYS)
+            # Not in multi-user mode: the tab lists, edits and deletes the chunks of every
+            # book under the output folder, with no owner check.
+            if not _multi_user_enabled():
+                with gr.Tab("✂️ Chunks"):
+                    ui_chunk_editor.build(ui_chunk_editor.Hooks(_OUTPUT_DIR, _book_busy, _remake_chunks))
+
         # ══════════════════════════════════════════════════════════════════
         # EVENT WIRING
         # ══════════════════════════════════════════════════════════════════
@@ -4395,10 +4606,14 @@ def build_app() -> gr.Blocks:
 
         # ── Book ──────────────────────────────────────────────────────────────
         C["book_file"].upload(
-            on_book_upload, inputs=[C["book_file"], C["json_selected"]], outputs=out(_BOOK_SLOTS),
+            on_book_upload, inputs=[C["book_file"], C["json_selected"], C["pdf_cleanup"]], outputs=out(_BOOK_SLOTS),
             api_name="scan_book",
         ).then(
             on_title_commit, inputs=title_inputs, outputs=out(_TITLE_SLOTS),
+        )
+        C["pdf_cleanup"].change(
+            on_pdf_cleanup_change,
+            inputs=[C["book_file"], C["json_selected"], C["pdf_cleanup"], C["scan_state"]], outputs=out(_BOOK_SLOTS),
         )
         select_all_btn.click(select_default_chapters, inputs=[C["all_choices"]], outputs=[C["selected_chapters"]])
         deselect_all_btn.click(deselect_all_chapters, outputs=[C["selected_chapters"]])

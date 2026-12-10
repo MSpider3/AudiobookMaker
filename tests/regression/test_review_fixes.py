@@ -149,7 +149,7 @@ class TestCancellationAndResume:
             assert len(files) == 1
             assert any("8 cached, 4 pending" in line for line in logs)
             assert provider.batch_call_count - calls_before == 1
-            assert not os.path.exists(chunk_dir), "chunk cache is removed once the chapter succeeds"
+            assert os.path.exists(chunk_dir), "chunks are kept after the chapter succeeds (chunk editor)"
 
     def test_cached_chunks_are_discarded_when_the_text_changes(self):
         class FailsOnSecondBatch(MockTTSProvider):
@@ -241,11 +241,15 @@ class TestProviderConfigRefresh:
             first = _config(os.path.join(td, "a"), temperature=0.3)
             provider = _mock_providers(first)[0]
             _run(first, [_chapter(1)])
-            assert provider.config is first
+            # The run hands the provider a copy whose voice clip points into the book folder.
+            assert provider.config.output_dir == first.output_dir
+            assert provider.config.temperature == 0.3
+            assert provider.config.voice_file == os.path.join(first.output_dir, "voice", os.path.basename(_VOICE))
 
             second = _config(os.path.join(td, "b"), temperature=0.9)
             _run(second, [_chapter(1)])
-            assert provider.config is second
+            assert provider.config.output_dir == second.output_dir
+            assert provider.config.temperature == 0.9
 
 
 class TestTextNormalisation:

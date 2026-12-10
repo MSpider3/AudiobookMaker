@@ -36,6 +36,7 @@ _VALID_OUTPUT_FORMATS: tuple[str, ...] = (
     "mp3", "wav", "flac", "m4b", "m4a", "aac", "ogg", "webm", "mp4", "mov"
 )
 _VALID_VERIFY_MODES: tuple[str, ...] = ("off", "duration", "asr")
+_VALID_FOOTNOTE_MODES: tuple[str, ...] = ("skip", "inline", "end")
 # chunks: one chapter at a time, every GPU shares its chunks.
 # chapters: one chapter per GPU.
 # auto: each chapter gets as many GPUs as it has batches to fill (default).
@@ -69,6 +70,7 @@ _NUMERIC_RANGES: dict[str, tuple[float | None, float | None]] = {
     "max_chapter_retries": (0, None),
     "verify_max_retries": (0, None),
     "verify_max_wer": (0.0, None),
+    "verify_min_voice_similarity": (-1.0, 1.0),
 }
 _VALID_CHANNELS: tuple[int, ...] = (1, 2)
 
@@ -129,6 +131,12 @@ class AudiobookConfig:
     language:            str   = "English"
     cover_image:         str | None = None
     book_path:           str   = ""
+    narrator:            str   = ""
+    series:              str   = ""
+    series_index:        str   = ""       # a string so "1.5" works
+    year:                str   = ""
+    description:         str   = ""
+    abs_library_dir:     str   = ""       # Audiobookshelf library folder; empty = no export
 
     # ── Output ────────────────────────────────────────────────────────────────
     output_dir:          str   = "./output"
@@ -153,6 +161,14 @@ class AudiobookConfig:
     true_peak:           float = -1.5
     bitrate_kbps:        int   = 64       # Audio encoding bitrate (kbps)
     channels:            int   = 1        # Audio channels (1 = mono, 2 = stereo)
+
+    # ── Optional extras (both off by default) ─────────────────────────────────
+    book_credits:        bool  = False    # speak opening and closing credits as extra chapters
+    retail_check:        bool  = False    # write an ACX-style "<Book> - retail check.txt" report (never blocks)
+    # Numbers of the book's first and last chapter (0 = unknown: a run counts as the
+    # whole book). Credits only go round the whole book, never round a selection.
+    book_first_chapter:  int   = 0
+    book_last_chapter:   int   = 0
 
     # ── Parallelism & Hardware Optimization ───────────────────────────────────
     parallel_mode:       str   = "auto"   # "chunks" | "chapters" | "auto"
@@ -195,6 +211,7 @@ class AudiobookConfig:
     selected_chapters:        list  = field(default_factory=list) # Selected chapter titles/labels
     redo_chapters:            list  = field(default_factory=list) # Chapter numbers to regenerate even if completed
     redo_flagged:             bool  = False    # Re-synthesize only the chunks flagged by verification, from the kept chunk cache
+    redo_chunks:              dict  = field(default_factory=dict)  # One-shot, from the chunk editor: {chapter: [chunk indices]} to remake; [] rebuilds the chapter from its chunks
     batch_size:               int   = 0        # TTS chunks per forward pass; 0 = size from free VRAM
 
     # ── Narration quality ─────────────────────────────────────────────────────
@@ -204,6 +221,12 @@ class AudiobookConfig:
     verify_max_retries:       int   = 2        # Re-synthesis attempts for a chunk that fails verification
     verify_asr_model:         str   = "openai/whisper-large-v3-turbo"  # Whisper model for verify_chunks="asr"
     verify_max_wer:           float = 0.3      # Transcript error rate above which a chunk is rejected
+    verify_voice:             bool  = False    # Reject chunks that do not sound like the narrator clip (speaker embedding)
+    verify_min_voice_similarity: float = 0.5   # Cosine floor for verify_voice; provisional, to be calibrated on Kaggle
+
+    # ── Book text cleanup ─────────────────────────────────────────────────────
+    footnotes:                str  = "skip"    # "skip" | "inline" (read after its sentence) | "end" (read under "Notes." at chapter end)
+    pdf_cleanup:              bool = True      # PDF: drop page numbers/running headers, join hyphenated words and broken paragraphs
 
     # ── Pronunciation fixes ───────────────────────────────────────────────────
     # { regex_pattern: replacement }  applied before TTS
@@ -242,6 +265,10 @@ class AudiobookConfig:
             filtered.pop("tts_model_name", None)
         if not isinstance(filtered.get("tts_options", {}), dict):
             filtered["tts_options"] = {}
+        # Free-text book tags from a hand-edited JSON or an API request: always text.
+        for key in _BOOK_TAG_FIELDS:
+            if key in filtered and not isinstance(filtered[key], str):
+                filtered[key] = "" if filtered[key] is None else str(filtered[key])
 
         # Version check
         incoming_version = data.get("config_version", 0)
@@ -321,6 +348,10 @@ def validate(config: AudiobookConfig) -> None:
             f"Invalid verify_chunks '{config.verify_chunks}'. "
             f"Supported options: {list(_VALID_VERIFY_MODES)}"
         )
+    if getattr(config, "footnotes", "skip") not in _VALID_FOOTNOTE_MODES:
+        raise ValueError(
+            f"Invalid footnotes '{config.footnotes}'. Supported options: {list(_VALID_FOOTNOTE_MODES)}"
+        )
     if config.parallel_mode not in _VALID_PARALLEL_MODES:
         raise ValueError(
             f"Invalid parallel_mode '{config.parallel_mode}'. "
@@ -392,10 +423,16 @@ def coerce_option(option: Any, value: Any, strict: bool = False) -> Any:
     return str(value)
 
 
+_BOOK_TAG_FIELDS: tuple[str, ...] = (
+    "narrator", "series", "series_index", "year", "description", "abs_library_dir",
+)
+
+
 class CancelToken:
     """Shared flag — the UI Cancel button sets this to stop mid-pipeline."""
     def __init__(self):
         self._cancelled = threading.Event()
+        self.reason = ""   # "session": stopped by the session guard, not by a person
 
     def cancel(self):
         self._cancelled.set()

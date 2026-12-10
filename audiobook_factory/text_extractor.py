@@ -68,7 +68,7 @@ class ScannedChapter:
 @dataclass
 class ScanResult:
     """Result of a fast pre-scan before any heavy processing."""
-    file_type:  str              # "epub" | "mobi" | "pdf" | "docx" | "txt" | "odt"
+    file_type:  str              # "epub" | "mobi" | "pdf" | "docx" | "txt" | "odt" | "html" | "markdown"
     has_toc:    bool             # True when chapters were found/detected
     chapters:   list[ScannedChapter] = field(default_factory=list)
     title:      str = ""
@@ -107,6 +107,10 @@ _EXTENSION_TYPES: dict[str, str] = {
     ".docx": "docx",
     ".odt":  "odt",
     ".txt":  "txt",
+    ".html": "html",
+    ".htm":  "html",
+    ".md":   "markdown",
+    ".markdown": "markdown",
 }
 
 
@@ -796,7 +800,7 @@ def _chapters_from_sections(
 # scan() — fast, no OCR, just chapter discovery for the UI
 # ══════════════════════════════════════════════════════════════════════════════
 
-def scan(path: str, *, include_matter: bool = False) -> ScanResult:
+def scan(path: str, *, include_matter: bool = False, pdf_cleanup: bool = False) -> ScanResult:
     """Fast pre-scan: lists the chapters ``extract()`` would return.
 
     Never runs OCR or Docling — this must be snappy for the UI.
@@ -804,11 +808,14 @@ def scan(path: str, *, include_matter: bool = False) -> ScanResult:
     Parameters
     ----------
     path : str
-        Book file (.epub, .mobi/.azw3, .pdf, .docx, .odt, .txt).
+        Book file (.epub, .mobi/.azw3, .pdf, .docx, .odt, .txt, .html, .md).
     include_matter : bool
         Also list front/back matter (copyright, dedication, "also by", …) in
         reading order, each with ``probably_matter=True``. The UI should show
         those entries unticked.
+    pdf_cleanup : bool
+        PDF: detect chapters on cleaned text; pass the value given to
+        ``extract`` so both find the same chapters.
 
     Returns
     -------
@@ -822,15 +829,17 @@ def scan(path: str, *, include_matter: bool = False) -> ScanResult:
     if ftype == "epub":
         return _scan_epub(path, ftype, include_matter=include_matter)
     elif ftype == "mobi":
-        return _scan_mobi(path, include_matter=include_matter)
+        return _scan_mobi(path, include_matter=include_matter, pdf_cleanup=pdf_cleanup)
     elif ftype == "pdf":
-        return _scan_pdf(path, include_matter=include_matter)
+        return _scan_pdf(path, include_matter=include_matter, pdf_cleanup=pdf_cleanup)
     elif ftype == "docx":
         return _scan_docx(path, include_matter=include_matter)
     elif ftype == "odt":
         return _scan_odt(path, include_matter=include_matter)
     elif ftype == "txt":
         return _scan_txt(path, include_matter=include_matter)
+    elif ftype in ("html", "markdown"):
+        return _scan_html_book(path, ftype, include_matter=include_matter)
     return ScanResult(file_type=ftype, has_toc=False, page_count=0)
 
 
@@ -865,7 +874,7 @@ def _scan_txt(path: str, *, include_matter: bool = False) -> ScanResult:
     )
 
 
-def _scan_pdf(path: str, *, include_matter: bool = False) -> ScanResult:
+def _scan_pdf(path: str, *, include_matter: bool = False, pdf_cleanup: bool = False) -> ScanResult:
     result = ScanResult(file_type="pdf", has_toc=False, supports_page_ranges=True)
     doc = None
     try:
@@ -878,6 +887,9 @@ def _scan_pdf(path: str, *, include_matter: bool = False) -> ScanResult:
         if _pdf_is_textless(blocks, min(doc.page_count, _PDF_MAX_PAGES)):
             result.warning = _SCANNED_PDF_MESSAGE
             return result
+        if pdf_cleanup:  # the same blocks extract() plans its chapters on
+            from audiobook_factory.pdf_cleanup import clean_blocks
+            blocks = clean_blocks(blocks)
         sections, detected = _pdf_sections(doc, blocks)
         result.has_toc = detected
         result.chapters = _scanned_from_sections(sections, include_matter)
@@ -930,13 +942,15 @@ def extract(
     page_ranges: list[tuple[int, int]] | None = None,
     log_fn=None,
     language: str | None = None,
+    footnotes: str = "skip",
+    pdf_cleanup: bool = False,
 ) -> tuple[list[ExtractedChapter], bytes | None]:
     """Full extraction. Returns (chapters, cover_data).
 
     Parameters
     ----------
     path : str
-        Book file (.epub, .mobi/.azw3, .pdf, .docx, .odt, .txt).
+        Book file (.epub, .mobi/.azw3, .pdf, .docx, .odt, .txt, .html, .md).
     selections : list[int] | list[str] | None
         Chapter titles (as listed by ``scan()``) or chapter numbers. ``None``
         extracts every chapter except flagged front/back matter; flagged
@@ -953,6 +967,13 @@ def extract(
     language : str | None
         Book language ("en", "fr", "zh-TW", …) for OCR. EPUB/MOBI fall back
         to the language in the book's metadata.
+    footnotes : str
+        EPUB/MOBI: ``"skip"`` leaves notes out, ``"inline"`` reads each right
+        after the sentence that cites it, ``"end"`` reads a chapter's notes
+        under a "Notes." line at its end.
+    pdf_cleanup : bool
+        PDF: drop page numbers and running headers, join hyphenated words and
+        rejoin paragraphs broken across lines or pages.
 
     Returns
     -------
@@ -974,15 +995,19 @@ def extract(
     ftype = _detect_type(path)
 
     if ftype == "epub":
-        return _extract_epub(path, selections, enable_ocr=enable_ocr, log=log, language=language)
+        return _extract_epub(path, selections, enable_ocr=enable_ocr, log=log, language=language,
+                             footnotes=footnotes)
     elif ftype == "mobi":
         return _extract_mobi(path, selections, enable_ocr=enable_ocr, log=log,
-                             language=language, page_ranges=page_ranges)
+                             language=language, page_ranges=page_ranges, footnotes=footnotes,
+                             pdf_cleanup=pdf_cleanup)
     elif ftype == "txt":
         return _extract_txt(path, log=log, selections=selections), None
+    elif ftype in ("html", "markdown"):
+        return _extract_html_book(path, ftype, selections, log=log, language=language), None
     else:
         return _extract_paged(path, ftype, page_ranges, log=log, selections=selections,
-                              enable_ocr=enable_ocr, language=language), None
+                              enable_ocr=enable_ocr, language=language, pdf_cleanup=pdf_cleanup), None
 
 
 # ── EPUB extraction ───────────────────────────────────────────────────────────
@@ -1008,6 +1033,7 @@ def _extract_epub(
     enable_ocr: bool,
     log,
     language: str | None = None,
+    footnotes: str = "skip",
 ) -> tuple[list[ExtractedChapter], bytes | None]:
     _assert_zip_safe(path)
     from ebooklib import epub
@@ -1026,7 +1052,7 @@ def _extract_epub(
     # They are applied BEFORE conversion, so unselected chapters cost nothing.
     chapters, _skipped, _toc_entries = DocumentIngestor().ingest_epub(
         path, MLClassifier(), TextNormalizer(), enable_ocr=enable_ocr,
-        selections=selections, book=book, language=language,
+        selections=selections, book=book, language=language, footnotes=footnotes,
     )
 
     cover_data: bytes | None = None
@@ -1223,13 +1249,13 @@ def _mobi7_plan(html_path: str):
     return ingestor, sections, title, author, language, cover
 
 
-def _scan_mobi(path: str, *, include_matter: bool = False) -> ScanResult:
+def _scan_mobi(path: str, *, include_matter: bool = False, pdf_cleanup: bool = False) -> ScanResult:
     try:
         with _unpacked_mobi(path) as (kind, unpacked):
             if kind == "epub":
                 result = _scan_epub(unpacked, "mobi", include_matter=include_matter)
             elif kind == "pdf":
-                result = _scan_pdf(unpacked, include_matter=include_matter)
+                result = _scan_pdf(unpacked, include_matter=include_matter, pdf_cleanup=pdf_cleanup)
                 result.file_type = "mobi"
                 result.supports_page_ranges = True
             else:
@@ -1253,15 +1279,18 @@ def _extract_mobi(
     log,
     language: str | None = None,
     page_ranges: list[tuple[int, int]] | None = None,
+    footnotes: str = "skip",
+    pdf_cleanup: bool = False,
 ) -> tuple[list[ExtractedChapter], bytes | None]:
     from audiobook_factory.extractor_engine import TextNormalizer, select_sections  # type: ignore
 
     with _unpacked_mobi(path) as (kind, unpacked):
         if kind == "epub":
-            return _extract_epub(unpacked, selections, enable_ocr=enable_ocr, log=log, language=language)
+            return _extract_epub(unpacked, selections, enable_ocr=enable_ocr, log=log, language=language,
+                                 footnotes=footnotes)
         if kind == "pdf":
             return _extract_paged(unpacked, "pdf", page_ranges, log=log, selections=selections,
-                                  enable_ocr=enable_ocr, language=language), None
+                                  enable_ocr=enable_ocr, language=language, pdf_cleanup=pdf_cleanup), None
         ingestor, sections, _title, _author, book_language, cover = _mobi7_plan(unpacked)
         # Images of a classic MOBI live on disk, not in an EPUB container, so
         # image OCR is not available on this path.
@@ -1316,7 +1345,7 @@ def read_text_file(path: str) -> str:
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*(?:\n[ \t]*)+")
 _TXT_NOTE_MARK = re.compile(r"(?<=[^\s\[(])\[\d{1,3}\]")       # "tables[1]"
 _TXT_NOTE_BODY = re.compile(r"^\[\d{1,3}\][ \t]+\S")            # "[1] The Salt Road …"
-_MD_ATX_HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*?)[ \t#]*$")
+_MD_ATX_HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*)$")
 
 
 def _txt_blocks(raw: str) -> list[_Block]:
@@ -1340,10 +1369,15 @@ def _txt_blocks(raw: str) -> list[_Block]:
         text = _TXT_NOTE_MARK.sub("", text)
         heading = _MD_ATX_HEADING.match(text.strip()) if "\n" not in text.strip() else None
         if heading:
-            blocks.append(_Block(text, level=len(heading.group(1)), title=heading.group(2)))
+            blocks.append(_Block(text, level=len(heading.group(1)), title=_atx_title(heading)))
         else:
             blocks.append(_Block(text))
     return blocks
+
+
+def _atx_title(match: re.Match) -> str:
+    """The heading text of an _MD_ATX_HEADING match, without closing '#'s."""
+    return match.group(2).rstrip(" \t#")
 
 
 def _extract_txt(
@@ -1354,6 +1388,199 @@ def _extract_txt(
     log("  Reading TXT file...")
     sections, _detected = _plan_sections(_txt_blocks(read_text_file(path)))
     return _chapters_from_sections(sections, selections, TextNormalizer(), log)
+
+
+# ── HTML / Markdown extraction ────────────────────────────────────────────────
+
+# The largest novels are a few MiB of HTML; a BeautifulSoup tree takes about
+# 10-20x the markup in memory, so 64 MiB could need over 1 GiB.
+_HTML_MAX_BYTES: int = 16 * 1024 * 1024
+_HTML_META_CHARSET = re.compile(rb"<meta[^>]+charset\s*=\s*[\"']?\s*([\w.:-]+)", re.I)
+_MD_FRONT_KEY = re.compile(r"^(title|author)\s*:\s*(.*?)\s*$", re.I)
+_MD_SETEXT = re.compile(r"^\s{0,3}(=+|-+)\s*$")
+_MD_FENCE = re.compile(r"^\s*(```|~~~)")
+# Each inner part stops at the next bracket / unbalanced parenthesis, so a
+# match attempt is bounded and a flood of '[' or '(' stays linear. URLs may
+# hold one level of parentheses (Wikipedia links).
+_MD_URL = r"\((?:[^()]|\([^()]*\))*\)"
+_MD_IMAGE = re.compile(r"!\[[^\[\]]*\](?:" + _MD_URL + r"|\[[^\[\]]*\])")
+_MD_LINK = re.compile(r"\[([^\[\]]*)\](?:" + _MD_URL + r"|\[[^\[\]]*\])")
+_MD_REF_DEF = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*\S+.*$")
+_MD_EMPHASIS = re.compile(r"\*+|`+|(?<!\w)_+|(?<!_)_+(?!\w)")   # (?<!_): one try per run
+_MD_LIST_OR_QUOTE = re.compile(r"^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?")
+
+
+def _decode_html_bytes(data: bytes) -> str:
+    """Decodes by a BOM, the declared <meta charset>, UTF-8, chardet, then cp1252."""
+    for bom, codec in ((b"\xef\xbb\xbf", "utf-8-sig"), (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
+        if data.startswith(bom):   # a BOM outranks <meta charset> (HTML encoding sniffing)
+            return data.decode(codec, errors="replace")
+    declared = _HTML_META_CHARSET.search(data[:4096])
+    if declared:
+        try:
+            return data.decode(declared.group(1).decode("ascii", "ignore"), errors="replace")
+        except (LookupError, ValueError):   # unknown or non-text codec ("undefined", "base64"); UnicodeError is a ValueError
+            pass
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    try:
+        import chardet  # type: ignore
+        guess = chardet.detect(data[:200_000])
+        if guess.get("encoding") and (guess.get("confidence") or 0.0) >= 0.5:
+            return data.decode(guess["encoding"], errors="replace")
+    except Exception as exc:
+        logger.debug("HTML encoding detection failed: %s", exc)
+    return data.decode("cp1252", errors="replace")
+
+
+def _strip_html_comments(text: str) -> str:
+    """Removes <!-- ... --> comments in one pass; an unclosed one is kept as text."""
+    parts: list[str] = []
+    pos = 0
+    while True:
+        start = text.find("<!--", pos)
+        end = text.find("-->", start + 4) if start >= 0 else -1
+        if end < 0:
+            parts.append(text[pos:])
+            return "".join(parts)
+        parts.append(text[pos:start])
+        pos = end + 3
+
+
+def _markdown_to_html(raw: str) -> str:
+    """Minimal Markdown -> HTML: headings and paragraphs of speakable text only.
+
+    Handles YAML front matter (title/author only), ATX and setext headings,
+    and drops fenced code, comments, images and rule lines. Not a full
+    Markdown parser: nested structure (tables, nested lists) is flattened.
+    """
+    import html as html_lib
+
+    text = _strip_html_comments(raw.replace("\r\n", "\n").replace("\r", "\n").lstrip("﻿"))
+    meta: dict[str, str] = {}
+    front = re.match(r"---[ \t]*\n(.*?)\n(?:---|\.\.\.)[ \t]*(?:\n|$)", text, re.S)
+    if front:
+        for line in front.group(1).split("\n"):
+            key = _MD_FRONT_KEY.match(line)
+            if key:
+                meta[key.group(1).lower()] = key.group(2).strip("\"'")
+        text = text[front.end():]
+
+    def inline(line: str) -> str:
+        line = _MD_LINK.sub(r"\1", _MD_IMAGE.sub("", line))
+        return html_lib.escape(_MD_EMPHASIS.sub("", line).strip())
+
+    out: list[str] = []
+    para: list[str] = []
+
+    def flush() -> None:
+        if para:
+            joined = " ".join(p for p in (inline(x) for x in para) if p)
+            if joined:
+                out.append(f"<p>{joined}</p>")
+            para.clear()
+
+    in_fence = False
+    for line in text.split("\n"):
+        if _MD_FENCE.match(line):
+            flush()
+            in_fence = not in_fence
+            continue
+        if in_fence or _MD_REF_DEF.match(line):
+            continue
+        atx = _MD_ATX_HEADING.match(line.strip())
+        setext = _MD_SETEXT.match(line)
+        if not line.strip():
+            flush()
+        elif atx:
+            flush()
+            out.append(f"<h{len(atx.group(1))}>{inline(_atx_title(atx))}</h{len(atx.group(1))}>")
+        elif setext and para:
+            level = 1 if setext.group(1)[0] == "=" else 2
+            heading = inline(" ".join(para))
+            para.clear()
+            out.append(f"<h{level}>{heading}</h{level}>")
+        elif setext and re.fullmatch(r"\s*(?:-{3,}|\*{3,}|_{3,})\s*", line):
+            continue                                  # thematic break
+        else:
+            para.append(_MD_LIST_OR_QUOTE.sub("", line, count=1))
+    flush()
+
+    head = f"<title>{html_lib.escape(meta['title'])}</title>" if "title" in meta else ""
+    if "author" in meta:
+        head += f'<meta name="author" content="{html_lib.escape(meta["author"], quote=True)}">'
+    return f"<html><head>{head}</head><body>{''.join(out)}</body></html>"
+
+
+def _html_book_plan(path: str, ftype: str):
+    """Plans chapters of an HTML or Markdown book. Returns (ingestor, sections, title, author)."""
+    from audiobook_factory.extractor_engine import (  # type: ignore
+        DocumentIngestor, HtmlDoc, TocEntry, make_soup,
+    )
+
+    size = os.path.getsize(path)
+    if size > _HTML_MAX_BYTES:
+        raise ExtractionError(f"{ftype.upper()} file too large ({size} bytes, limit {_HTML_MAX_BYTES}).")
+    with open(path, "rb") as f:
+        data = f.read()
+    markup = _markdown_to_html(_decode_html_bytes(data)) if ftype == "markdown" else _decode_html_bytes(data)
+
+    soup = make_soup(markup)
+    for junk in soup.find_all(["script", "style", "template", "noscript"]):
+        junk.decompose()
+    author_tag = soup.find("meta", attrs={"name": re.compile(r"^author$", re.I)})
+    author = (author_tag.get("content") or "").strip() if author_tag else ""
+    body = soup.body or soup
+
+    # The highest heading level (h1, h2, h3) that yields more than one chapter.
+    heads = [h for h in (body.find_all(f"h{n}") for n in (1, 2, 3))]
+    first_h1 = heads[0][0].get_text(" ", strip=True) if heads[0] else ""
+    title_tag = soup.find("title")
+    title = (title_tag.get_text(" ", strip=True) if title_tag else "") or first_h1
+    chosen = next((h for h in heads if len(h) > 1), [])
+
+    entries: list[TocEntry] = []
+    for i, heading in enumerate(chosen):
+        heading["id"] = f"ab-heading-{i}"
+        label = heading.get_text(" ", strip=True)
+        if label:
+            entries.append(TocEntry(label, "book.html", "chapter", anchor=heading["id"]))
+    if not entries:     # no level with 2+ headings: the whole file is one chapter, named by its lone heading
+        lone = next((h[0].get_text(" ", strip=True) for h in heads if h), "")
+        entries.append(TocEntry(lone or title or _FULL_BOOK_TITLE, "book.html", "chapter"))
+
+    ingestor = DocumentIngestor()
+    sections, _skipped = ingestor.plan_html_sections(
+        [HtmlDoc(name="book.html", html=body.decode_contents())], entries,
+    )
+    return ingestor, sections, title, author
+
+
+def _scan_html_book(path: str, ftype: str, *, include_matter: bool = False) -> ScanResult:
+    try:
+        _ingestor, sections, title, author = _html_book_plan(path, ftype)
+    except Exception as e:
+        logger.warning("%s scan failed for %s: %s", ftype.upper(), path, e)
+        return ScanResult(file_type=ftype, has_toc=False, warning=str(e))
+    return ScanResult(
+        file_type=ftype, has_toc=any(not s.probably_matter for s in sections),
+        chapters=_scanned_from_sections(sections, include_matter), title=title, author=author,
+    )
+
+
+def _extract_html_book(
+    path: str, ftype: str, selections: list[int] | list[str] | None, *, log, language: str | None = None,
+) -> list[ExtractedChapter]:
+    from audiobook_factory.extractor_engine import TextNormalizer, select_sections  # type: ignore
+
+    log(f"  Reading {ftype.upper()} file...")
+    ingestor, sections, _title, _author = _html_book_plan(path, ftype)
+    items, _skipped = ingestor.convert_sections(
+        select_sections(sections, selections), TextNormalizer(), ocr_book=None, language=language,
+    )
+    return _chapters_from_items(items, log)
 
 
 # ── PDF / DOCX / ODT extraction ───────────────────────────────────────────────
@@ -1367,6 +1594,7 @@ def _extract_paged(
     selections: list[int] | list[str] | None = None,
     enable_ocr: bool = False,
     language: str | None = None,
+    pdf_cleanup: bool = False,
 ) -> list[ExtractedChapter]:
     from audiobook_factory.extractor_engine import TextNormalizer  # type: ignore
 
@@ -1375,7 +1603,8 @@ def _extract_paged(
     if ftype == "pdf":
         # No DocumentIngestor here: this path never touches Docling.
         return _extract_pdf_ranges(path, page_ranges, None, normalizer, log,
-                                   selections=selections, enable_ocr=enable_ocr, language=language)
+                                   selections=selections, enable_ocr=enable_ocr, language=language,
+                                   pdf_cleanup=pdf_cleanup)
     elif ftype == "docx":
         return _extract_docx(path, page_ranges, normalizer, log, selections=selections)
     elif ftype == "odt":
@@ -1819,11 +2048,13 @@ def _extract_pdf_ranges(
     selections: list[int] | list[str] | None = None,
     enable_ocr: bool = False,
     language: str | None = None,
+    pdf_cleanup: bool = False,
 ):
     """Extracts a PDF by page range, or by detected chapter when no range is given.
 
     ``ingestor`` is unused and only kept so existing callers keep working.
     """
+    from audiobook_factory.pdf_cleanup import clean_blocks
     from audiobook_factory.text_processing import smart_sentence_splitter
 
     # ── Resource-safety caps (pre-auth anonymous surface) ──────────────────
@@ -1849,8 +2080,8 @@ def _extract_pdf_ranges(
                 ocr_blocks = _pdf_ocr_blocks(doc, pages, language, log) if enable_ocr else []
                 if not ocr_blocks:
                     raise ExtractionError(_SCANNED_PDF_MESSAGE)
-                return ocr_blocks
-            return blocks
+                blocks = ocr_blocks
+            return clean_blocks(blocks) if pdf_cleanup else blocks
 
         if not page_ranges:
             # Whole document, split into chapters where an outline or headings exist.
