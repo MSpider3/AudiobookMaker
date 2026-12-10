@@ -67,7 +67,26 @@ def kitten(monkeypatch):
         return "/snap/" + kwargs["repo_id"]
 
     hub.snapshot_download = snapshot_download
+    hub.hf_hub_download = _fake_config_download
     monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    get_model = types.ModuleType("kittenml.get_model")
+    get_model._kitten2_files = lambda config: ["config.json", config["lm_packed"], "lm/*.json"]
+    monkeypatch.setitem(sys.modules, "kittenml.get_model", get_model)
+
+
+_CONFIG_DIR: list[str] = []
+
+
+def _fake_config_download(repo_id, filename, revision=None):
+    import json
+    import tempfile
+
+    folder = tempfile.mkdtemp()
+    _CONFIG_DIR.append(folder)
+    path = os.path.join(folder, filename)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"lm_packed": "lm/model-ternary.safetensors"}, fh)
+    return path
 
 
 def _kitten(device="cpu", **settings):
@@ -104,6 +123,8 @@ class TestKittenLarge:
         assert model.model_id == "/snap/KittenML/kitten-tts-2" and model.kwargs == {"device": "cuda:1"}
         assert _SNAPSHOT_CALLS[0]["repo_id"] == "KittenML/kitten-tts-2"
         assert _SNAPSHOT_CALLS[0]["revision"] == "c93cb7c271baa51d9ae8204d5277988906f235a2"
+        # only the packed weights kittenml would fetch, not the 3.5 GB bf16 copy or the llama.cpp bundle
+        assert _SNAPSHOT_CALLS[0]["allow_patterns"] == ["config.json", "lm/model-ternary.safetensors", "lm/*.json"]
 
     def test_clip_is_cloned_with_its_transcript(self, kitten):
         provider = _kitten(voice_transcript="Reference words.", seed=7)
