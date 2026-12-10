@@ -90,7 +90,7 @@ from audiobook_factory.pipeline import (  # noqa: E402
 from audiobook_factory.config import QUALITY_PRESETS, coerce_option, validate  # noqa: E402
 from audiobook_factory.book_metadata import read_epub_metadata  # noqa: E402
 from audiobook_factory.estimate import estimate_audio_seconds, format_estimate  # noqa: E402
-from audiobook_factory import SOURCE_URL  # noqa: E402
+from audiobook_factory import SOURCE_URL, ui_queue  # noqa: E402
 from audiobook_factory.utils import (  # noqa: E402
     decode_done_message, format_hms as _format_hms, is_inside as _is_inside,
 )
@@ -3570,18 +3570,33 @@ def _final_updates(run: _Run) -> dict[str, Any]:
     return updates
 
 
-def _generate(
-    request: Any,
+@dataclasses.dataclass
+class _Prepared:
+    """What a run needs before it starts, or why it cannot (see ``_prepare_run``)."""
+
+    problem: str = ""                                  # status line; nothing starts
+    show: tuple[_Run, str] | None = None               # a run to stream instead, with its note
+    cfg: AudiobookConfig | None = None
+    load_chapters: Callable[[_Run], list[ExtractedChapter]] | None = None
+    first: dict[str, Any] = dataclasses.field(default_factory=dict)  # one-off UI updates
+    redo_nums: list[int] | None = None
+    redo_flagged: bool = False
+
+
+def _prepare_run(
+    session_id: str,
     redo_nums: list[int] | None,
     file_obj: Any, scan_res: Any, page_ranges_str: Any, epub_ocr: Any,
-    progress_file_obj: Any, chapters_cache: Any, all_choices: Any, client_token: Any,
+    progress_file_obj: Any, chapters_cache: Any, all_choices: Any,
     cfg_vals: tuple[Any, ...],
     *,
     redo_flagged: bool = False,
-) -> Iterator[tuple[Any, ...]]:
-    """Validates the request, starts (or re-joins) the run and streams it."""
+) -> _Prepared:
+    """Validates the request and builds the config and the chapter loader.
+
+    Shared by the Generate button and the book queue. Starts nothing.
+    """
     ui = _ui_values(cfg_vals)
-    session_id = _get_session_id(request, client_token)
     book_path = _file_path(file_obj)
     book_out = _book_output_dir(ui.get("book_title"))
     prog_path = os.path.join(book_out, _PROGRESS_FILE_NAME)
@@ -3590,27 +3605,22 @@ def _generate(
     # Validation messages go to the status line only. They used to be sent
     # as "hide" updates into the progress bar, which then stayed hidden.
     if not _owns_progress(prog_path, session_id):
-        yield _gen_out(run_status="⚠️ Access denied: Progress file for this book title is owned by another session.")
-        return
+        return _Prepared(problem="⚠️ Access denied: Progress file for this book title is owned by another session.")
 
     running = _active_run_for(book_out)
     if running is not None:
         # Same book, already running (page reloaded, second click, second
         # tab): show that run instead of starting a duplicate.
-        note = f"🔗 **{running.book_title}** is already being generated — showing its progress."
-        yield from _stream_run(running, first={"run_status": note})
-        return
+        return _Prepared(show=(running, f"🔗 **{running.book_title}** is already being generated — showing its progress."))
 
     if is_redo:
         redo_nums = sorted({int(n) for n in (redo_nums or []) if str(n).lstrip("-").isdigit()})
         if not redo_nums:
-            yield _gen_out(run_status="⚠️ Choose at least one completed chapter to redo.")
-            return
+            return _Prepared(problem="⚠️ Choose at least one completed chapter to redo.")
     selected = list(ui.get("selected_chapters") or [])
     selection, page_ranges, problem = _selection_inputs(scan_res, page_ranges_str, all_choices, selected)
     if problem and not is_redo:
-        yield _gen_out(run_status=problem)
-        return
+        return _Prepared(problem=problem)
 
     try:
         cfg = _with_book_span(_build_config(
@@ -3618,28 +3628,23 @@ def _generate(
             redo_chapters=redo_nums if is_redo else None, redo_flagged=redo_flagged,
         ), scan_res, page_ranges)
     except ValueError as exc:   # a value outside the controls' range (e.g. via the Gradio API)
-        yield _gen_out(run_status=f"⚠️ {exc}")
-        return
+        return _Prepared(problem=f"⚠️ {exc}")
     problem = _voice_problem(cfg)
     if problem:
-        yield _gen_out(run_status=problem)
-        return
+        return _Prepared(problem=problem)
 
     backend = is_api_healthy()
     if backend:
         task_id = _find_backend_task(cfg.book_title)
         if task_id:
             run = _attach_backend_task(cfg, session_id, task_id)
-            note = f"🔗 The backend is already generating **{cfg.book_title}** — showing its progress."
-            yield from _stream_run(run, first={"run_status": note})
-            return
+            return _Prepared(show=(run, f"🔗 The backend is already generating **{cfg.book_title}** — showing its progress."))
     else:
         busy = _active_local_run()
         if busy is not None:
-            yield _gen_out(run_status=(
+            return _Prepared(problem=(
                 f"⚠️ **{busy.book_title}** is being generated. Wait for it to finish or cancel it first."
             ))
-            return
 
     # ── Progress file brought by the user ────────────────────────────────────
     upload_path = _file_path(progress_file_obj)
@@ -3661,8 +3666,7 @@ def _generate(
         else:
             has_text = bool(_load_cached_chapters_if_available(prog_path, selected or None, session_id=session_id))
         if not has_text:
-            yield _gen_out(run_status="⚠️ Please upload a book file first.", **first)
-            return
+            return _Prepared(problem="⚠️ Please upload a book file first.", first=first)
     _register_progress_owner(prog_path, session_id)
 
     language = cfg.language
@@ -3712,7 +3716,35 @@ def _generate(
         except Exception as exc:
             raise _UiError(_extraction_message(exc).lstrip("❌ ")) from exc
 
-    run = _start_run(cfg, session_id, load_chapters)
+    return _Prepared(cfg=cfg, load_chapters=load_chapters, first=first, redo_nums=redo_nums, redo_flagged=redo_flagged)
+
+
+def _generate(
+    request: Any,
+    redo_nums: list[int] | None,
+    file_obj: Any, scan_res: Any, page_ranges_str: Any, epub_ocr: Any,
+    progress_file_obj: Any, chapters_cache: Any, all_choices: Any, client_token: Any,
+    cfg_vals: tuple[Any, ...],
+    *,
+    redo_flagged: bool = False,
+) -> Iterator[tuple[Any, ...]]:
+    """Validates the request, starts (or re-joins) the run and streams it."""
+    session_id = _get_session_id(request, client_token)
+    prep = _prepare_run(
+        session_id, redo_nums, file_obj, scan_res, page_ranges_str, epub_ocr,
+        progress_file_obj, chapters_cache, all_choices, cfg_vals, redo_flagged=redo_flagged,
+    )
+    if prep.problem:
+        yield _gen_out(run_status=prep.problem, **prep.first)
+        return
+    if prep.show is not None:
+        yield from _stream_run(prep.show[0], first={"run_status": prep.show[1]})
+        return
+    cfg, first = prep.cfg, prep.first
+    is_redo = redo_nums is not None
+    redo_nums = prep.redo_nums
+
+    run = _start_run(cfg, session_id, prep.load_chapters)
     first["run_status"] = (
         f"🔁 Redoing chapter(s) {', '.join(str(n) for n in redo_nums or [])} of **{cfg.book_title}**…"
         if is_redo else f"🩹 Redoing the flagged chunks of **{cfg.book_title}**…"
@@ -4445,6 +4477,8 @@ def build_app() -> gr.Blocks:
             # ═══════════════════════════════════════════════════════════════ #
             with gr.Tab("📜 Audiobookshelf"):
                 gr.Markdown(_AUDIOBOOKSHELF_GUIDE)
+
+            ui_queue.mount(sys.modules[__name__], C, client_token)   # local only; hidden elsewhere
 
         # ══════════════════════════════════════════════════════════════════
         # EVENT WIRING

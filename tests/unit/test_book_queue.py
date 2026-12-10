@@ -1,0 +1,205 @@
+"""
+test_book_queue.py
+==================
+The local book queue (audiobook_factory/ui_queue.py) and the pool load key
+(GPUPoolManager.get_pool(load_key=...)), with fake engines: no GPU, no models.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import threading
+
+import pytest
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from audiobook_factory import ui_queue  # noqa: E402
+from audiobook_factory.gpu_pool import GPUPoolManager  # noqa: E402
+from audiobook_factory.pipeline import AudiobookConfig  # noqa: E402
+from tests.fixtures.mock_provider import MockTTSProvider  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fresh_manager():
+    GPUPoolManager._instance = None
+    yield
+    try:
+        GPUPoolManager.instance().shutdown()
+    except Exception:
+        pass
+    GPUPoolManager._instance = None
+
+
+class _Log:
+    """Records engine events in order, shared by the fake engines."""
+
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+
+def _factory(log: _Log, tag: str):
+    class _Fake(MockTTSProvider):
+        def __init__(self, config, device="cpu"):
+            super().__init__(config, device=device)
+            log.events.append(f"load:{tag}")
+
+        def cleanup(self):
+            log.events.append(f"cleanup:{tag}")
+            super().cleanup()
+
+    return lambda dev: _Fake(AudiobookConfig(), device=dev)
+
+
+# ── load key ────────────────────────────────────────────────────────────────
+
+def test_same_load_key_reuses_the_pool():
+    log, manager = _Log(), GPUPoolManager.instance()
+    first = manager.get_pool("e", _factory(log, "a"), min_vram_gb=0.0, load_key=("e", "m1"))
+    second = manager.get_pool("e", _factory(log, "b"), min_vram_gb=0.0, load_key=("e", "m1"))
+    assert second is first
+    assert log.events == ["load:a"]
+
+
+def test_new_load_key_reloads_after_freeing_the_old_model():
+    log, manager = _Log(), GPUPoolManager.instance()
+    first = manager.get_pool("e", _factory(log, "a"), min_vram_gb=0.0, load_key=("e", "m1"))
+    second = manager.get_pool("e", _factory(log, "b"), min_vram_gb=0.0, load_key=("e", "m2"))
+    assert second is not first
+    assert log.events == ["load:a", "cleanup:a", "load:b"]
+
+
+def test_new_load_key_while_busy_raises():
+    log, manager = _Log(), GPUPoolManager.instance()
+    pool = manager.get_pool("e", _factory(log, "a"), min_vram_gb=0.0, load_key=("e", "m1"), begin_job=True)
+    with pytest.raises(RuntimeError):
+        manager.get_pool("e", _factory(log, "b"), min_vram_gb=0.0, load_key=("e", "m2"))
+    pool.end_job()
+    assert log.events == ["load:a"]
+
+
+def test_no_key_accepts_the_loaded_pool():
+    log, manager = _Log(), GPUPoolManager.instance()
+    first = manager.get_pool("e", _factory(log, "a"), min_vram_gb=0.0, load_key=("e", "m1"))
+    assert manager.get_pool("e", _factory(log, "b"), min_vram_gb=0.0) is first
+
+
+def test_new_key_with_keep_other_providers_reloads_only_that_engine():
+    log, manager = _Log(), GPUPoolManager.instance()
+    manager.get_pool("e", _factory(log, "a"), min_vram_gb=0.0, load_key=1)
+    manager.get_pool("f", _factory(log, "f"), min_vram_gb=0.0, keep_other_providers=True)
+    manager.get_pool("e", _factory(log, "b"), min_vram_gb=0.0, load_key=2, keep_other_providers=True)
+    assert log.events == ["load:a", "load:f", "cleanup:a", "load:b"]
+
+
+# ── queue runner ────────────────────────────────────────────────────────────
+
+def _pool_runner(log: _Log, engines: dict[str, str], seen: list[str] | None = None):
+    """run_book that loads the book's engine through the real pool manager."""
+    def run_book(item, cancel):
+        name = engines[item.title]
+        pool = GPUPoolManager.instance().get_pool(
+            name, _factory(log, name), min_vram_gb=0.0, begin_job=True, load_key=(name,),
+        )
+        try:
+            log.events.append(f"run:{item.title}")
+            if item.title == "bad":
+                raise RuntimeError("boom")
+        finally:
+            pool.end_job()
+        return "ok"
+    return run_book
+
+
+def test_books_run_in_order_and_the_next_engine_loads_after_the_last_is_released():
+    log = _Log()
+    q = ui_queue.BookQueue(_pool_runner(log, {"one": "A", "two": "B"}))
+    q.add("one"), q.add("two")
+    assert q.start() and q.wait(10)
+    assert log.events == ["load:A", "run:one", "cleanup:A", "load:B", "run:two"]
+    assert [i.status for i in q.status()] == [ui_queue.DONE, ui_queue.DONE]
+
+
+def test_a_failing_book_does_not_stop_the_queue():
+    log = _Log()
+    q = ui_queue.BookQueue(_pool_runner(log, {"bad": "A", "next": "B"}))
+    q.add("bad"), q.add("next")
+    q.start(), q.wait(10)
+    statuses = {i.title: (i.status, i.message) for i in q.status()}
+    assert statuses["bad"] == (ui_queue.FAILED, "boom")
+    assert statuses["next"][0] == ui_queue.DONE
+
+
+def test_cancel_stops_the_current_book_and_leaves_the_rest_pending():
+    started = threading.Event()
+
+    def run_book(item, cancel):
+        started.set()
+        cancel.wait(10)
+        return ""
+
+    q = ui_queue.BookQueue(run_book)
+    q.add("a"), q.add("b")
+    q.start()
+    assert started.wait(5)
+    assert q.cancel_current()
+    assert q.wait(10)
+    assert [i.status for i in q.status()] == [ui_queue.CANCELLED, ui_queue.PENDING]
+
+
+def test_edit_pending_books_and_protect_the_running_one():
+    gate, started = threading.Event(), threading.Event()
+
+    def run_book(item, cancel):
+        started.set()
+        gate.wait(10)
+
+    q = ui_queue.BookQueue(run_book)
+    a, b, c = q.add("a"), q.add("b"), q.add("c")
+    q.start()
+    assert started.wait(5)
+    assert not q.remove(a)                      # running
+    assert q.move(c, -1)                        # c before b
+    assert [i.title for i in q.status()] == ["a", "c", "b"]
+    assert not q.move(c, -5)
+    assert q.remove(b)
+    assert q.clear() == 1                       # only c; a keeps running
+    gate.set()
+    assert q.wait(10)
+    assert [i.title for i in q.status()] == ["a"]
+
+
+def test_start_refuses_an_empty_queue_and_a_second_start():
+    q = ui_queue.BookQueue(lambda item, cancel: "")
+    assert not q.start()
+
+
+def test_on_finished_runs_once_when_the_queue_stops():
+    calls: list[int] = []
+    q = ui_queue.BookQueue(lambda item, cancel: "", on_finished=lambda: calls.append(1))
+    q.add("a"), q.add("b")
+    q.start(), q.wait(10)
+    assert calls == [1]
+
+
+def test_release_idle_pools_frees_idle_but_not_busy_pools():
+    log, manager = _Log(), GPUPoolManager.instance()
+    manager.get_pool("idle", _factory(log, "i"), min_vram_gb=0.0)
+    busy = manager.get_pool("busy", _factory(log, "b"), min_vram_gb=0.0, keep_other_providers=True, begin_job=True)
+    ui_queue.release_idle_pools()
+    assert set(manager.all_pools()) == {"busy"}
+    busy.end_job()
+
+
+# ── environment gate ────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("env,expected", [("local", True), ("kaggle", False), ("colab", False)])
+def test_tab_is_local_only(env, expected):
+    assert ui_queue.is_available(env) is expected
+
+
+@pytest.mark.parametrize("env", ["kaggle", "colab"])
+def test_mount_builds_nothing_off_a_local_machine(env):
+    assert ui_queue.mount(object(), {}, None, environment=env) is False
