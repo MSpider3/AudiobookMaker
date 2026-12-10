@@ -242,6 +242,12 @@ class TestEngineDrivenUi:
         updates = dict(zip(app._MODEL_SLOTS, app.on_model_change("qwen", _QWEN_DESIGN)))
         assert updates["clip_group"]["visible"] is False and updates["design_group"]["visible"] is True
 
+    def test_custom_voice_speaker_list_says_no_cloning(self):
+        custom = dict(zip(app._MODEL_SLOTS, app.on_model_change("qwen", _QWEN_CUSTOM)))["tts_timbre"]
+        assert custom["info"] == "built-in voices, no cloning"
+        for model in (_QWEN_BASE, _QWEN_DESIGN):
+            assert not dict(zip(app._MODEL_SLOTS, app.on_model_change("qwen", model)))["tts_timbre"]["info"]
+
     def test_design_audition_follows_the_provider_class(self):
         for name in registry.provider_names():
             cls = app._provider_class(name)
