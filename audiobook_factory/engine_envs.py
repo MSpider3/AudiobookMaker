@@ -98,6 +98,8 @@ SETUPS: dict[str, EngineSetup] = {
     "f5tts": EngineSetup(extra_pip=(("f5-tts",),)),
     # Python 3.10-3.12 and torch 2.8 (CUDA 12.8) only: Kaggle's Python is 3.13.
     "maya": EngineSetup(requirements="requirements/tts-maya.txt", python="3.12"),
+    # chatterbox-tts 0.1.7 pins torch 2.6.0 and transformers 5.2.0: an environment of its own.
+    "chatterbox": EngineSetup(requirements="requirements/tts-chatterbox.txt", python="3.12"),
 }
 
 
