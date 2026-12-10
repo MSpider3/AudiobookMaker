@@ -74,6 +74,7 @@ from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hm
 from audiobook_factory.text_extractor import ExtractedChapter
 from audiobook_factory.text_processing import smart_sentence_splitter
 from audiobook_factory.filename_sanitizer import make_safe_filename
+from audiobook_factory.book_metadata import export_to_audiobookshelf, extra_tags, movflags_args
 from audiobook_factory.progress_io import (
     read_progress_file,
     write_progress_file,
@@ -948,6 +949,7 @@ def _run_pipeline(
                 subtitle_futures, cancel, prog_path_out, tasks, log,
             )
 
+        export_to_audiobookshelf(config, output_files, log)
         log(f"\n[Pipeline] ✅ Complete — {len(output_files)} file(s) generated.")
         return output_files
 
@@ -1341,6 +1343,8 @@ def _combine_chapters(
         fh.write(f"album={_ffmetadata_escape(config.book_title)}\n")
         fh.write(f"artist={_ffmetadata_escape(config.author)}\n")
         fh.write("genre=Audiobook\n")
+        for key, value in extra_tags(config):
+            fh.write(f"{key}={_ffmetadata_escape(value)}\n")
         start_ms = 0
         for p, title in zip(files, titles):
             end_ms = start_ms + max(1, int(round(_probe_duration(p) * 1000)))
@@ -1364,7 +1368,7 @@ def _combine_chapters(
             cmd += ["-map", "2:v", "-c:v", "copy", "-disposition:v", "attached_pic"]
             if fmt == "mp3":
                 cmd += ["-id3v2_version", "3"]
-        cmd += ["-c:a", "copy", full_path]
+        cmd += ["-c:a", "copy", *movflags_args(config, fmt), full_path]
         return cmd
 
     try:
@@ -1933,6 +1937,8 @@ def _encode_chapter(
             "-metadata", f"album={config.book_title}",
             "-metadata", f"track={idx}",
             "-metadata", "genre=Audiobook",
+            *[a for k, v in extra_tags(config) for a in ("-metadata", f"{k}={v}")],
+            *movflags_args(config, fmt),
             out_path,
         ]
         return cmd

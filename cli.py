@@ -1214,6 +1214,8 @@ def _load_book_settings(args: Any) -> tuple[dict, dict, list[dict], str]:
     settings: dict = {"book_path": book, "config_version": _CONFIG_SCHEMA_VERSION}
     if author:
         settings["author"] = author
+    from audiobook_factory.book_metadata import read_epub_metadata
+    settings.update(read_epub_metadata(book))
     _finish_settings(meta, settings, args, "", False)
     # --book is the book of this run, whatever --book-path says.
     meta["book_path"] = settings["book_path"] = book
