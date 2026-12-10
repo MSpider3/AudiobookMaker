@@ -35,6 +35,10 @@ _PROVIDERS: dict[str, tuple[str, str]] = {
     "dots":      ("audiobook_factory.tts_providers.dots_provider", "DotsTTSProvider"),
     "pocket":    ("audiobook_factory.tts_providers.pocket_provider", "PocketTTSProvider"),
     "kitten":    ("audiobook_factory.tts_providers.kitten_provider", "KittenTTSProvider"),
+    "kokoro":    ("audiobook_factory.tts_providers.kokoro_provider", "KokoroProvider"),
+    "magpie":    ("audiobook_factory.tts_providers.magpie_provider", "MagpieProvider"),
+    "phonon":    ("audiobook_factory.tts_providers.phonon_provider", "PhononProvider"),
+    "phonon40":  ("audiobook_factory.tts_providers.phonon_provider", "Phonon40Provider"),
     "mock":      ("tests.fixtures.mock_provider", "MockTTSProvider"),
 }
 
@@ -55,6 +59,10 @@ _ALIASES: dict[str, str] = {
     "dots-tts": "dots", "dots.tts": "dots", "dotstts": "dots", "dots_tts": "dots",
     "pocket-tts": "pocket", "pockettts": "pocket", "kyutai-pocket": "pocket",
     "kitten-tts": "kitten", "kittentts": "kitten", "kitten-tts-2": "kitten", "kitten2": "kitten", "kittenml": "kitten",
+    "kokoro-82m": "kokoro", "kokoro82m": "kokoro", "kokoro-tts": "kokoro",
+    "phonon-31m": "phonon", "phonon31m": "phonon", "phonon-31m-en": "phonon", "gradium-phonon": "phonon",
+    "phonon-40m": "phonon40", "phonon40m": "phonon40", "phonon-40m-multilingual": "phonon40",
+    "magpie-tts": "magpie", "magpietts": "magpie", "nemo-magpie": "magpie", "magpie-tts-multilingual": "magpie",
     "dummy": "mock", "test": "mock",
 }
 
