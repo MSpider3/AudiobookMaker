@@ -108,6 +108,10 @@ SETUPS: dict[str, EngineSetup] = {
     "pocket": EngineSetup(requirements="requirements/tts-pocket.txt"),
     # kittenml needs misaki>=0.9.4, which runs on Python <3.13 only (Kaggle's is 3.13).
     "kitten": EngineSetup(requirements="requirements/tts-kitten.txt", python="3.12"),
+    # Silero: torch.package models, needs only omegaconf; a venv of the main Python is enough.
+    "silero": EngineSetup(requirements="requirements/tts-silero.txt"),
+    # Voxtral: a CrispASR binary and a GGUF, downloaded (sha256-checked) by the provider on first use.
+    "voxtral": EngineSetup(own_env=False),
 }
 
 
