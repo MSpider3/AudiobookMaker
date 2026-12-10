@@ -39,6 +39,7 @@ import urllib.request
 from typing import TYPE_CHECKING
 
 from audiobook_factory.tts_providers.base_tts_provider import (
+    CHILD_PREEXEC_FN,
     BaseTTSProvider,
     ProviderInfo,
 )
@@ -280,7 +281,8 @@ class VoxtralProvider(BaseTTSProvider):
             wav = os.path.join(scratch, "out.wav")
             try:
                 result = subprocess.run(self._command(text, voice, wav), env=env, capture_output=True, text=True,
-                                        timeout=_SYNTHESIS_TIMEOUT_S, check=False)
+                                        timeout=_SYNTHESIS_TIMEOUT_S, check=False,
+                                        preexec_fn=CHILD_PREEXEC_FN)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise RuntimeError(f"CrispASR failed to run: {exc}") from exc
             if result.returncode != 0 or not os.path.exists(wav):

@@ -24,6 +24,7 @@ if _ROOT not in sys.path:
 from audiobook_factory.pipeline import AudiobookConfig
 from audiobook_factory.tts_providers import get_tts_provider
 from audiobook_factory.tts_providers.registry import canonical_name
+from audiobook_factory.tts_providers.voxcpm_provider import _REVISION
 
 
 def _voice() -> bytes:
@@ -53,6 +54,9 @@ class _FakeVoxCPM:
         return np.full(48000, 0.1, dtype=np.float32)
 
 
+_SNAPSHOT_KWARGS: list[dict] = []
+
+
 @pytest.fixture
 def voxcpm(monkeypatch, tmp_path):
     import huggingface_hub
@@ -62,7 +66,8 @@ def voxcpm(monkeypatch, tmp_path):
     (snapshot / "config.json").write_text(json.dumps({"architecture": "voxcpm2", "dtype": "bfloat16"}))
     (snapshot / "model.safetensors").write_bytes(b"weights")
     asked = []
-    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda repo_id, **_: asked.append(repo_id) or str(snapshot))
+    _SNAPSHOT_KWARGS.clear()
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda repo_id, **kw: asked.append(repo_id) or _SNAPSHOT_KWARGS.append(kw) or str(snapshot))
     module = types.ModuleType("voxcpm")
     module.VoxCPM = _FakeVoxCPM
     monkeypatch.setitem(sys.modules, "voxcpm", module)
@@ -81,6 +86,10 @@ class TestVoxCPM:
         info = get_tts_provider("voxcpm", AudiobookConfig(), device="cpu").info()
         assert info.license == "Apache-2.0" and info.commercial_use and info.native_sample_rate == 48000 and info.min_vram_gb == 12.0
         assert info.supports_voice_clone and not info.supports_voice_preset and info.transcript == "optional"
+
+    def test_weights_are_downloaded_at_the_pinned_revision(self, voxcpm):
+        _provider().ensure_ready()
+        assert voxcpm == ["openbmb/VoxCPM2"] and _SNAPSHOT_KWARGS[0]["revision"] == _REVISION
 
     def test_returns_48k_audio(self, voxcpm):
         audio, duration = _provider().synthesize("Some text.", _voice(), return_bytes=True)

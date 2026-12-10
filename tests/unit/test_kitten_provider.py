@@ -50,12 +50,24 @@ class _FakeKitten:
         return np.full(24000, 0.1, dtype=np.float32)
 
 
+_SNAPSHOT_CALLS: list[dict] = []
+
+
 @pytest.fixture
 def kitten(monkeypatch):
     module = types.ModuleType("kittenml")
     module.KittenTTS = _FakeKitten
     _FakeKitten.instances = []
     monkeypatch.setitem(sys.modules, "kittenml", module)
+    hub = types.ModuleType("huggingface_hub")
+    _SNAPSHOT_CALLS.clear()
+
+    def snapshot_download(**kwargs):
+        _SNAPSHOT_CALLS.append(kwargs)
+        return "/snap/" + kwargs["repo_id"]
+
+    hub.snapshot_download = snapshot_download
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
 
 
 def _kitten(device="cpu", **settings):
@@ -89,7 +101,9 @@ class TestKittenLarge:
     def test_default_model_loads_on_the_given_device(self, kitten):
         _kitten(device="cuda:1").ensure_ready()
         model = _FakeKitten.instances[0]
-        assert model.model_id == "KittenML/kitten-tts-2" and model.kwargs == {"device": "cuda:1"}
+        assert model.model_id == "/snap/KittenML/kitten-tts-2" and model.kwargs == {"device": "cuda:1"}
+        assert _SNAPSHOT_CALLS[0]["repo_id"] == "KittenML/kitten-tts-2"
+        assert _SNAPSHOT_CALLS[0]["revision"] == "c93cb7c271baa51d9ae8204d5277988906f235a2"
 
     def test_clip_is_cloned_with_its_transcript(self, kitten):
         provider = _kitten(voice_transcript="Reference words.", seed=7)

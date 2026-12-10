@@ -24,6 +24,7 @@ if _ROOT not in sys.path:
 from audiobook_factory import engine_envs
 from audiobook_factory.pipeline import AudiobookConfig
 from audiobook_factory.tts_providers import get_tts_provider
+from audiobook_factory.tts_providers.kokoro_provider import _REVISION
 from audiobook_factory.tts_providers.registry import canonical_name
 
 
@@ -32,8 +33,9 @@ class _FakeModel:
 
     instances: list["_FakeModel"] = []
 
-    def __init__(self, repo_id=None):
-        self.repo_id, self.moved_to, self.evaluated = repo_id, None, False
+    def __init__(self, repo_id=None, config=None, model=None):
+        self.repo_id, self.config, self.model = repo_id, config, model
+        self.moved_to, self.evaluated = None, False
         type(self).instances.append(self)
 
     def to(self, device):
@@ -61,12 +63,24 @@ class _FakePipeline:
         yield types.SimpleNamespace(audio=None)   # a quiet result is skipped
 
 
+_SNAPSHOT_CALLS: list[dict] = []
+
+
 @pytest.fixture
 def kokoro(monkeypatch):
     module = types.ModuleType("kokoro")
     module.KModel, module.KPipeline = _FakeModel, _FakePipeline
     _FakeModel.instances, _FakePipeline.instances = [], []
     monkeypatch.setitem(sys.modules, "kokoro", module)
+    hub = types.ModuleType("huggingface_hub")
+    _SNAPSHOT_CALLS.clear()
+
+    def snapshot_download(**kwargs):
+        _SNAPSHOT_CALLS.append(kwargs)
+        return "/snap"
+
+    hub.snapshot_download = snapshot_download
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
 
 
 def _kokoro(device="cpu", **settings):
@@ -110,13 +124,19 @@ class TestKokoroSynthesis:
         audio, duration = _kokoro(tts_timbre="af_heart", speed=1.25).synthesize("Hello.", b"", return_bytes=True)
         pipeline = _FakePipeline.instances[0]
         assert pipeline.lang_code == "a" and pipeline.repo_id == "hexgrad/Kokoro-82M"
-        assert pipeline.calls == [{"text": "Hello.", "voice": "af_heart", "speed": 1.25}]
+        assert pipeline.calls == [{"text": "Hello.", "voice": "/snap/voices/af_heart.pt", "speed": 1.25}]
         assert duration == pytest.approx(1.0) and sf.info(io.BytesIO(audio)).samplerate == 24000
+
+    def test_weights_come_from_the_pinned_revision(self, kokoro):
+        _kokoro(tts_timbre="af_heart").synthesize("Hello.", b"", return_bytes=True)
+        assert _SNAPSHOT_CALLS[0]["revision"] == _REVISION and _SNAPSHOT_CALLS[0]["repo_id"] == "hexgrad/Kokoro-82M"
+        model = _FakeModel.instances[0]
+        assert model.config == "/snap/config.json" and model.model == "/snap/kokoro-v1_0.pth"
 
     def test_british_voice_uses_the_british_pipeline(self, kokoro):
         _kokoro(tts_timbre="BF_Emma").synthesize("Hello.", b"", return_bytes=True)
         assert _FakePipeline.instances[0].lang_code == "b"
-        assert _FakePipeline.instances[0].calls[0]["voice"] == "bf_emma"
+        assert _FakePipeline.instances[0].calls[0]["voice"] == "/snap/voices/bf_emma.pt"
 
     def test_book_language_picks_the_voice_language(self, kokoro):
         _kokoro(language="Italian", tts_timbre="if_sara").synthesize("Ciao.", b"", return_bytes=True)
@@ -125,12 +145,12 @@ class TestKokoroSynthesis:
     def test_voice_of_another_language_falls_back_with_a_warning(self, kokoro, caplog):
         with caplog.at_level("WARNING"):
             _kokoro(language="French", tts_timbre="af_heart").synthesize("Bonjour.", b"", return_bytes=True)
-        assert _FakePipeline.instances[0].lang_code == "f" and _FakePipeline.instances[0].calls[0]["voice"] == "ff_siwis"
+        assert _FakePipeline.instances[0].lang_code == "f" and _FakePipeline.instances[0].calls[0]["voice"] == "/snap/voices/ff_siwis.pt"
         assert "not a voice of this book's language" in caplog.text
 
     def test_unset_speaker_uses_the_first_voice_of_the_language(self, kokoro):
         _kokoro(language="Hindi", tts_timbre="").synthesize("Namaste.", b"", return_bytes=True)
-        assert _FakePipeline.instances[0].calls[0]["voice"] == "hf_alpha"
+        assert _FakePipeline.instances[0].calls[0]["voice"] == "/snap/voices/hf_alpha.pt"
 
     def test_unsupported_language_is_refused(self, kokoro):
         with pytest.raises(RuntimeError, match="does not speak German"):

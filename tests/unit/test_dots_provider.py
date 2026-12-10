@@ -24,6 +24,7 @@ if _ROOT not in sys.path:
 from audiobook_factory import engine_envs
 from audiobook_factory.pipeline import AudiobookConfig
 from audiobook_factory.tts_providers import get_tts_provider, provider_info
+from audiobook_factory.tts_providers.dots_provider import _REVISIONS
 
 
 class _FakeRuntime:
@@ -140,6 +141,12 @@ def test_optimised_runtime_is_requested_on_cuda_only(dots):
     _provider().synthesize("Hello.", _voice(), return_bytes=True)
     assert _FakeRuntime.loads[0].get("optimize") is True
     assert "optimize" not in _FakeRuntime.loads[1]
+
+
+def test_default_model_is_loaded_at_its_pinned_revision(dots):
+    _provider().synthesize("Hello.", _voice(), return_bytes=True)
+    assert _FakeRuntime.loads[0]["model"] == "dots-studio/dots.tts-soar"
+    assert _FakeRuntime.loads[0]["revision"] == _REVISIONS["dots-studio/dots.tts-soar"]
 
 
 def test_optimize_option_off_loads_the_plain_runtime(dots):

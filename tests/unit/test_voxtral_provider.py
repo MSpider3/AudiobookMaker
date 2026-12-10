@@ -26,6 +26,7 @@ if _ROOT not in sys.path:
 
 from audiobook_factory.pipeline import AudiobookConfig
 from audiobook_factory.tts_providers import get_tts_provider
+from audiobook_factory.tts_providers.base_tts_provider import CHILD_PREEXEC_FN
 from audiobook_factory.tts_providers import voxtral_provider as vp
 from audiobook_factory.tts_providers.registry import canonical_name
 
@@ -98,6 +99,10 @@ class TestVoxtral:
         assert command[command.index("--tts") + 1] == "Hello there."
         assert command[command.index("--voice") + 1] == "casual_male"
         assert "-ng" in command and "--seed" not in command
+
+    def test_child_dies_with_the_app(self, crisp):
+        _voxtral().synthesize("Text.", b"", return_bytes=True)
+        assert crisp["calls"][0][1]["preexec_fn"] is CHILD_PREEXEC_FN
 
     def test_gpu_device_selects_the_card_and_keeps_the_gpu(self, crisp):
         _voxtral(device="cuda:1", seed=7).synthesize("Text.", b"", return_bytes=True)

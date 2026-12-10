@@ -31,6 +31,7 @@ import tempfile
 from typing import TYPE_CHECKING
 
 from audiobook_factory.tts_providers.base_tts_provider import (
+    CHILD_PREEXEC_FN,
     BaseTTSProvider,
     ProviderInfo,
 )
@@ -171,7 +172,8 @@ class MagpieProvider(BaseTTSProvider):
                 fh.write(text)   # a file, not an argument: a chunk may start with "-"
             command = self._command(binary, text_path, wav_path)
             try:
-                result = subprocess.run(command, capture_output=True, text=True, timeout=_TIMEOUT_SECONDS)
+                result = subprocess.run(command, capture_output=True, text=True, timeout=_TIMEOUT_SECONDS,
+                                        preexec_fn=CHILD_PREEXEC_FN)
             except subprocess.TimeoutExpired as exc:
                 raise RuntimeError(f"MagpieTTS took longer than {_TIMEOUT_SECONDS:.0f} s for one chunk.") from exc
             if result.returncode != 0 or not os.path.isfile(wav_path):

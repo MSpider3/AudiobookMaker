@@ -41,6 +41,13 @@ _LARGE_MODEL: str = "KittenML/kitten-tts-2"
 _SMALL_MODELS: tuple[str, ...] = (
     "KittenML/kitten-tts-2-mini", "KittenML/kitten-tts-2-nano", "KittenML/kitten-tts-2-pico",
 )
+# Pinned Hugging Face commits as of 2026-12-11: KittenTTS accepts a local directory, so each is fetched here.
+_REVISIONS: dict[str, str] = {
+    _LARGE_MODEL: "c93cb7c271baa51d9ae8204d5277988906f235a2",
+    "KittenML/kitten-tts-2-mini": "8e89ae2a718ee4bb893c67d67657e520e6112faf",
+    "KittenML/kitten-tts-2-nano": "0843ae614780b04e4260c91b601e374c4b81250d",
+    "KittenML/kitten-tts-2-pico": "a5632deac7d92f6178db814d933eba746a97f2dc",
+}
 _SAMPLE_RATE: int = 24000
 _MIN_REFERENCE_SECONDS: float = 5.0    # upstream asks for 5-30 s of one speaker
 _MAX_REFERENCE_SECONDS: float = 30.0
@@ -133,7 +140,12 @@ class KittenTTSProvider(BaseTTSProvider):
                 kwargs["backend"] = "torch"   # the small models are ONNX on CPU unless asked for torch
             elif model_id != _LARGE_MODEL:
                 kwargs["device"] = "cpu"
-            self._model, self._model_id = KittenTTS(model_id, **kwargs), model_id
+            from huggingface_hub import snapshot_download
+
+            # "cpp/*" is the llama.cpp bundle (about 3 GB for the 1.7B model); the Python backend never reads it.
+            checkpoint = snapshot_download(
+                repo_id=model_id, revision=_REVISIONS.get(model_id), ignore_patterns=["cpp/*"])
+            self._model, self._model_id = KittenTTS(checkpoint, **kwargs), model_id
             logger.info("[Kitten] Ready on %s.", self._device)
 
     def cleanup(self) -> None:

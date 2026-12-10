@@ -53,6 +53,35 @@ _LANGUAGES: dict[str, str] = {
     "dutch": "nl", "finnish": "fi", "hindi": "hi", "italian": "it", "japanese": "ja", "korean": "ko",
     "norwegian": "no", "polish": "pl", "swedish": "sv",
 }
+# Pinned Hugging Face commits as of 2026-12-11; ptts.TTS accepts "hf://owner/name@revision" for every file.
+_REVISIONS: dict[str, str] = {
+    "gradium/phonon-31m-en": "0a1604157a6c659480e779361a61f809451d0d49",
+    "gradium/phonon-40m-en": "7f272ab628805f627d4551034d9b7be3555723e9",
+    "gradium/phonon-40m-fr": "7db22da98fd41e5e7a7e78ef49998689438999f8",
+    "gradium/phonon-40m-de": "c73d3ca41871acf1ed12c11850781a1f29eed43e",
+    "gradium/phonon-40m-es": "10ebf088aa5f45982b1c418ecba239e6198efa40",
+    "gradium/phonon-40m-pt": "ad0847cbc01113a323a027963e1ee5fe9bc1b2d6",
+    "gradium/phonon-40m-ar": "ca178996b704fe683460e475b7bdc4e409381382",
+    "gradium/phonon-40m-nl": "327dae12de9b8e6669f9a78ef0df08f13dc55b1d",
+    "gradium/phonon-40m-fi": "a824fb0974ccd069372022d154ce69c21835717c",
+    "gradium/phonon-40m-hi": "bca09534eb973fcacf087f67cab8e8400eba7451",
+    "gradium/phonon-40m-it": "8dee8696bdeb7e7df54792e656e9ae7c00ad1ea9",
+    "gradium/phonon-40m-ja": "3836dd92b398740fa098b4f1339adb057fa64a4a",
+    "gradium/phonon-40m-ko": "465cbb073b089036a411a2b4884be569ef59cc3d",
+    "gradium/phonon-40m-no": "af20d77ddb926d808a064c09ad560b8dd493f4e5",
+    "gradium/phonon-40m-pl": "e8c97ceb00e15e1273849ed1e2114c0950409baf",
+    "gradium/phonon-40m-sv": "0aa0272c5c36c98f82abe4c7019a76b5cd9296bd",
+    "gradium/phonon-40m-multilingual": "6cd789ef4d045ecaaf164e8c49483f90f7346c48",
+}
+_VOICES_CATALOG: str = "hf://gradium/phonon-voices@bedb08b99d9e5470eb17fc0005b0049c7e54f748"  # as of 2026-12-11
+
+
+def _hf_uri(repo: str) -> str:
+    """``hf://repo@<pinned commit>``, or ``hf://repo`` for a repo with no pin."""
+    revision = _REVISIONS.get(repo)
+    return f"hf://{repo}@{revision}" if revision else f"hf://{repo}"
+
+
 _MULTILINGUAL: frozenset[str] = frozenset({"en", "fr", "de", "es", "pt"})   # what phonon-40m-multilingual speaks
 _TOKEN_VARIABLES: tuple[str, ...] = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
 
@@ -206,7 +235,8 @@ class _PhononBase(BaseTTSProvider):
             device = str(self.option("device", "cpu"))
             logger.info("[Phonon] Loading %s (%s) on %s...", repo, code, device)
             try:
-                model = ptts.TTS(f"hf://{repo}", lang=code, device=None if device == "auto" else device)
+                model = ptts.TTS(_hf_uri(repo), lang=code, device=None if device == "auto" else device,
+                                voice_catalog=_VOICES_CATALOG)
             except Exception as exc:
                 text = str(exc)
                 if self._GATED and any(m in text.lower() for m in ("401", "403", "gated", "unauthorized", "forbidden")):

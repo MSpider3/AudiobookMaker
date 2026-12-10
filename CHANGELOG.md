@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Phonon 40m (`phonon40`)**: built-in voices, no cloning; 15 languages, 160 voices. Non-commercial use only (CC BY-NC 4.0); gated on Hugging Face (accept the terms, set `HF_TOKEN`). Not run in the trial.
 - **Silero TTS (`silero`)**: built-in voices, no cloning; 15 languages, CPU or GPU. Non-commercial use only (CC BY-NC-SA 4.0), except the MIT `v5_cis_base` models. 9.3% word errors on 35 s of text, 1.3× real time on a GPU.
 - **Voxtral TTS (`voxtral`)**: built-in voices, no cloning; 20 voices, 9 languages, run through CrispASR. Non-commercial use only (CC BY-NC 4.0); experimental. 6.2% word errors on 35 s of text; the trial ran on the CPU (0.10× real time).
-- **Drama 3 (`drama3`)**: a client for a Fish Audio Drama-3 server you run yourself (`ABM_DRAMA3_URL`, `/v1/audio/speech`, 48 GB+ GPU). Experimental: not run by the developer, may not work. Report issues and contribute.
+- **Drama 3 (`drama3`)**: a client for a Fish Audio Drama-3 server you run yourself (`ABM_DRAMA3_URL`, `/v1/audio/speech`, 48 GB+ GPU). Experimental: not run by the developer, may not work. Report issues and contribute. Non-commercial use only (`commercial_use=False`).
 - **Qwen3-TTS CustomVoice speakers are labelled "built-in voices, no cloning"**, and a Qwen VoiceDesign clip is kept in the book's folder and reused on resume (no second design).
 - Kitten uses a language voice for non-English books; Chatterbox warns when a chunk hits upstream's 40 s limit.
 

@@ -164,7 +164,7 @@ AudiobookMaker/
 | Phonon 40m (`phonon40`) | CC BY-NC 4.0 | **no** | 0 GB (CPU) | no | not used | Non-commercial use only. Built-in voices, no cloning; 15 languages, 160 voices; gated on Hugging Face: accept the terms, set `HF_TOKEN` |
 | Silero TTS (`silero`) | CC BY-NC-SA 4.0; MIT for `v5_cis_base` and `v5_cis_base_nostress` | **no**, except those two Russian/CIS models | 0 GB (CPU or GPU) | no | not used | Non-commercial use only (see licence). Built-in voices, no cloning; 15 languages; downloads are checked against a sha256 |
 | Voxtral TTS (`voxtral`) | CC BY-NC 4.0 | **no** | 6 GB | no | not used | Non-commercial use only. Built-in voices, no cloning; 20 voices, 9 languages; 4-bit GGUF run by the community CrispASR program; Linux x86_64 only; experimental |
-| Drama 3 (`drama3`) | Fish Audio Community License v1.0 | yes, only below USD 500k annual revenue; "Built with Fish Audio" notice | 48 GB (on your own server) | no | **required** | Experimental: not run by the developer, may not work. Report issues and contribute. Talks HTTP to a server you run yourself |
+| Drama 3 (`drama3`) | Fish Audio Community License v1.0 | no (non-commercial use only, project decision); "Built with Fish Audio" notice | 48 GB (on your own server) | no | **required** | Experimental: not run by the developer, may not work. Report issues and contribute. Talks HTTP to a server you run yourself |
 
 \* Estimated from weight sizes. Run `python cli.py --list-providers` for each engine's options and install command. Drama 3 needs a server with that much memory; it uses none on the machine running the app.
 
@@ -195,7 +195,7 @@ python -m audiobook_factory.engine_envs list
 
 One GPU or two, with or without a seed, chunks of 300 or 399 characters, the duration or the Whisper chunk check: all within that range. A 6-second clip costs a little voice similarity, not accuracy. Word error rates include spelling differences such as "Tomas" heard as "Thomas". (An earlier count of 5–11% for Maya was the scorer's fault: Whisper's 30-second-window pipeline sometimes wrote about 10 s of speech twice where two windows overlap. Scores now come from Whisper's own long-form pass.)
 
-**Fish Audio Drama-3 (`drama3`)** ([fishaudio/drama-3](https://huggingface.co/fishaudio/drama-3)). **Experimental: not run by the developer, may not work. Report issues and contribute.** A 35B mixture-of-experts model (3B active) with multi-speaker dialogue, about 80 languages and voice cloning (it needs the clip's exact transcript). It cannot run on Kaggle or Colab, so the provider does not load the model: it talks HTTP to a server you run yourself (SGLang-Omni, `/v1/audio/speech`). Point the app at it with the `ABM_DRAMA3_URL` environment variable (there is no setting for it, so a web or API user cannot send the narrator clip elsewhere). Only the decoded audio of the clip is sent.
+**Fish Audio Drama-3 (`drama3`)** ([fishaudio/drama-3](https://huggingface.co/fishaudio/drama-3)). **Experimental: not run by the developer, may not work. Report issues and contribute.** Non-commercial use only. A 35B mixture-of-experts model (3B active) with multi-speaker dialogue, about 80 languages and voice cloning (it needs the clip's exact transcript). It cannot run on Kaggle or Colab, so the provider does not load the model: it talks HTTP to a server you run yourself (SGLang-Omni, `/v1/audio/speech`). Point the app at it with the `ABM_DRAMA3_URL` environment variable (there is no setting for it, so a web or API user cannot send the narrator clip elsewhere). Only the decoded audio of the clip is sent.
 - the server needs at least 48 GB of GPU memory with the FP8 weights, and FP8 needs an Ada/Hopper GPU (compute capability 8.9+); on older GPUs it falls back to fp16 weights of about 70 GB, a path upstream has not tested;
 - a `L40S`/`A100 80GB`/`H100` class GPU fits; nothing is installed on the machine running the app;
 - licence: Fish Audio Community License v1.0 (commercial use only below USD 500k revenue, a "Built with Fish Audio" notice, no cloning without consent).
@@ -273,7 +273,7 @@ Any engine marked "saved presets" can store a cloned or designed voice and reuse
 | You want | Use |
 |---|---|
 | An English audiobook, fast | **Qwen3-TTS** (3.3× real time on two T4s; set Parallelism to `auto` for books with short chapters) |
-| To sell the audiobook | Qwen3-TTS, MOSS-TTS, Ming-3.0-TTS, Chatterbox (MIT), dots.tts, VoxCPM2, Kokoro, Phonon 31m (Apache-2.0), MagpieTTS (NVIDIA Open Model License), Pocket TTS (CC-BY-4.0, attribution; two voices non-commercial), Kitten 1.7B (below USD 1M revenue), Drama 3 (below USD 500k); NOT Silero (except its two CIS models), Phonon 40m or Voxtral; IndexTTS-2.5 with conditions; Higgs v3 allows monetised audiobooks under its Creator grant with attribution |
+| To sell the audiobook | Qwen3-TTS, MOSS-TTS, Ming-3.0-TTS, Chatterbox (MIT), dots.tts, VoxCPM2, Kokoro, Phonon 31m (Apache-2.0), MagpieTTS (NVIDIA Open Model License), Pocket TTS (CC-BY-4.0, attribution; two voices non-commercial), Kitten 1.7B (below USD 1M revenue); NOT Silero (except its two CIS models), Phonon 40m, Voxtral or Drama 3; IndexTTS-2.5 with conditions; Higgs v3 allows monetised audiobooks under its Creator grant with attribution |
 | Hindi (and other Indian languages) | **Higgs Audio v3**, the only engine with correct Hindi pronunciation by ear |
 | Chinese | Breeze TTS 2 with a Chinese narrator clip (word-perfect in tests), or Qwen3-TTS |
 | Many languages | Higgs Audio v3 (102), Fish Audio S2 Pro (83), OmniVoice (600+, weaker); VoxCPM2 (30) and Chatterbox (23) with a clip |
@@ -308,7 +308,7 @@ Any engine marked "saved presets" can store a cloned or designed voice and reuse
 | Phonon 40m (`phonon40`) | ❌ / ❌ / ✅ 160 | 15 | not measured | 15 languages on the CPU | Non-commercial; gated (`HF_TOKEN`); built-in voices, no cloning |
 | Silero TTS (`silero`) | ❌ / ❌ / ✅ | 15 | 1.3× on a GPU (35 s text) | 0.44 GB; fast | Non-commercial (except the MIT CIS models); built-in voices, no cloning; the v5 CIS models want stress marks |
 | Voxtral TTS (`voxtral`) | ❌ / ❌ / ✅ 20 | 9 | 0.10× on the CPU (before the CUDA 12 fix) | Lowest word errors of the short runs (6.2%) | Non-commercial; experimental; Linux x86_64 only; GPU speed not re-measured in the app |
-| Drama 3 (`drama3`) | ✅ (transcript required) / ❌ / ❌ | about 80 | not measured | Runs on your own big server; a client only | Experimental: not run by the developer; 48 GB+ GPU; licence caps commercial use at USD 500k |
+| Drama 3 (`drama3`) | ✅ (transcript required) / ❌ / ❌ | about 80 | not measured | Runs on your own big server; a client only | Experimental: not run by the developer; 48 GB+ GPU; non-commercial use only |
 
 **Measured on one 3-minute chapter** (chapter 1 of the English test book, 13 chunks, 2 × T4, one 22-second English narrator clip, October 2026; each engine except Qwen and Breeze in its own environment). A short chapter fills only one batch per GPU, so batched engines run slower here than on long chapters, where the speeds in the table above were measured.
 

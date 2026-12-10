@@ -84,6 +84,7 @@ class TestInfo:
         assert info.description.startswith(
             "Experimental: not run by the developer, may not work. Report issues and contribute.")
         assert EXPERIMENTAL_LABEL in info.description
+        assert "Non-commercial use only" in info.description and info.commercial_use is False
         assert "Fish Audio Community License" in info.license and "500k" in info.license
         assert "Built with Fish Audio" in info.license + info.install_notes
         assert info.supports_voice_clone and info.transcript == "required" and info.min_vram_gb >= 48

@@ -40,6 +40,7 @@ class _FakeTTS:
         if type(self).fail_with:
             raise type(self).fail_with
         self.model, self.device, self.lang, self.requests = model, device, lang, []
+        self.kwargs = kwargs
         type(self).instances.append(self)
 
     def synth(self, text, *, voice=None, seed=None, **kwargs):
@@ -108,7 +109,7 @@ class TestPhonon31m:
     def test_loads_the_english_model_on_the_cpu_and_declares_24_khz(self, ptts):
         audio, duration = _phonon(tts_timbre="Easton").synthesize("Hello.", b"", return_bytes=True)
         model = _FakeTTS.instances[0]
-        assert (model.model, model.lang, model.device) == ("hf://gradium/phonon-31m-en", "en", "cpu")
+        assert (model.model, model.lang, model.device) == (phonon_provider._hf_uri("gradium/phonon-31m-en"), "en", "cpu")
         assert model.requests == [{"text": "Hello.", "voice": "Easton", "seed": None}]
         assert duration == pytest.approx(1.0) and sf.info(io.BytesIO(audio)).samplerate == 24000
         assert ptts.threads and 1 <= ptts.threads[0] <= 4
@@ -149,26 +150,36 @@ class TestPhonon40m:
     def test_book_language_picks_its_model_and_voice_language(self, ptts):
         _phonon("phonon40", language="French", tts_timbre="").synthesize("Bonjour.", b"", return_bytes=True)
         model = _FakeTTS.instances[0]
-        assert (model.model, model.lang) == ("hf://gradium/phonon-40m-fr", "fr")
+        assert (model.model, model.lang) == (phonon_provider._hf_uri("gradium/phonon-40m-fr"), "fr")
         assert model.requests[0]["voice"] == phonon_provider._VOICES["fr"][0]
 
     @pytest.mark.parametrize("language,code", [("Japanese", "ja"), ("Norwegian", "no"), ("Hindi", "hi")])
     def test_each_language_has_a_model_and_voices(self, ptts, language, code):
         _phonon("phonon40", language=language).synthesize("Text.", b"", return_bytes=True)
-        assert _FakeTTS.instances[0].model == f"hf://gradium/phonon-40m-{code}"
+        assert _FakeTTS.instances[0].model == phonon_provider._hf_uri(f"gradium/phonon-40m-{code}")
         assert phonon_provider._VOICES[code]
+
+    def test_models_and_voice_catalogue_are_pinned_to_a_commit(self, ptts):
+        _phonon("phonon").ensure_ready()
+        model = _FakeTTS.instances[0]
+        assert model.model == "hf://gradium/phonon-31m-en@" + phonon_provider._REVISIONS["gradium/phonon-31m-en"]
+        assert model.kwargs["voice_catalog"] == phonon_provider._VOICES_CATALOG and "@" in model.kwargs["voice_catalog"]
+
+    def test_every_listed_40m_model_has_a_pinned_revision(self):
+        for repo in phonon_provider.Phonon40Provider.INFO.models:
+            assert len(phonon_provider._REVISIONS[repo]) == 40
 
     def test_multilingual_model_is_used_when_chosen_for_one_of_its_five_languages(self, ptts):
         _phonon("phonon40", language="German", tts_model_name="gradium/phonon-40m-multilingual").ensure_ready()
-        assert _FakeTTS.instances[0].model == "hf://gradium/phonon-40m-multilingual"
+        assert _FakeTTS.instances[0].model == phonon_provider._hf_uri("gradium/phonon-40m-multilingual")
 
     def test_multilingual_model_is_not_used_for_a_language_it_lacks(self, ptts):
         _phonon("phonon40", language="Dutch", tts_model_name="gradium/phonon-40m-multilingual").ensure_ready()
-        assert _FakeTTS.instances[0].model == "hf://gradium/phonon-40m-nl"
+        assert _FakeTTS.instances[0].model == phonon_provider._hf_uri("gradium/phonon-40m-nl")
 
     def test_a_single_language_model_of_another_language_is_replaced(self, ptts):
         _phonon("phonon40", language="Italian", tts_model_name="gradium/phonon-40m-fr").ensure_ready()
-        assert _FakeTTS.instances[0].model == "hf://gradium/phonon-40m-it"
+        assert _FakeTTS.instances[0].model == phonon_provider._hf_uri("gradium/phonon-40m-it")
 
     def test_missing_token_says_how_to_get_access(self, ptts, monkeypatch):
         monkeypatch.setattr(phonon_provider, "_hf_token", lambda: "")
@@ -181,7 +192,7 @@ class TestPhonon40m:
     def test_31m_needs_no_token(self, ptts, monkeypatch):
         monkeypatch.setattr(phonon_provider, "_hf_token", lambda: "")
         _phonon("phonon").ensure_ready()
-        assert _FakeTTS.instances[0].model == "hf://gradium/phonon-31m-en"
+        assert _FakeTTS.instances[0].model == phonon_provider._hf_uri("gradium/phonon-31m-en")
 
     def test_a_refused_download_is_reported_as_the_gating_problem(self, ptts):
         _FakeTTS.fail_with = RuntimeError("403 Forbidden: access to this repo is gated")

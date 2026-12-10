@@ -68,10 +68,11 @@ class Drama3Provider(BaseTTSProvider):
         name="drama3",
         display_name="Drama 3 (remote, experimental)",
         description=f"{EXPERIMENTAL_LABEL} Clones a voice from a clip and its exact transcript on a server you run "
-                    f"(SGLang-Omni, 48 GB or more of VRAM). Set {SERVER_URL_ENV} to its address.",
+                    f"(SGLang-Omni, 48 GB or more of VRAM). Set {SERVER_URL_ENV} to its address. "
+                    f"Non-commercial use only (project decision; the licence itself allows small commercial use).",
         license="Fish Audio Community License v1.0 (commercial use only below USD 500k annual revenue; no "
                 "hosted service; show 'Built with Fish Audio')",
-        commercial_use=True,   # below the USD 500k revenue cap; the licence text above states the limits
+        commercial_use=False,  # project decision: treated as non-commercial
         homepage="https://huggingface.co/fishaudio/drama-3",
         default_model=_MODEL,
         models=(_MODEL,),
