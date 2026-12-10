@@ -149,7 +149,7 @@ class TestChunkCacheKept:
             assert [item["chunk"] for item in entry["flagged_chunks"]] == [1]
             assert _BAD in entry["flagged_chunks"][0]["text"]
             assert sorted(os.listdir(_cache_dir(td))) == [
-                "chunk_cache.key", "chunk_ch_1_0.flac", "chunk_ch_1_1.flac", "chunk_ch_1_2.flac",
+                "chunk_cache.key", "chunk_cache_novoice.key", "chunk_ch_1_0.flac", "chunk_ch_1_1.flac", "chunk_ch_1_2.flac",
             ]
 
     def test_chapter_without_flags_keeps_its_chunks(self):
