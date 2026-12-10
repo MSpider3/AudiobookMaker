@@ -133,8 +133,8 @@ def test_telegram_failure_logs_without_bot_token(monkeypatch, fake_server, caplo
 class _FakeSMTP:
     instances: list["_FakeSMTP"] = []
 
-    def __init__(self, host, port, timeout=None):
-        self.host, self.port, self.timeout = host, port, timeout
+    def __init__(self, host, port, timeout=None, context=None):
+        self.host, self.port, self.timeout, self.context = host, port, timeout, context
         self.calls: list[str] = []
         self.sent = None
         _FakeSMTP.instances.append(self)
@@ -147,6 +147,7 @@ class _FakeSMTP:
 
     def starttls(self, *a, **k):
         self.calls.append("starttls")
+        self.context = k.get("context")
 
     def login(self, user, password):
         self.calls.append(f"login:{user}")
@@ -185,6 +186,15 @@ def test_smtp_port_465_uses_ssl_without_starttls(monkeypatch):
     smtp = _FakeSMTP.instances[0]
     assert type(smtp).__name__ == "_Ssl" and smtp.port == 465
     assert "starttls" not in smtp.calls
+
+
+@pytest.mark.parametrize("port", [None, "465"])
+def test_smtp_tls_checks_the_server_certificate(monkeypatch, port):
+    import ssl
+    _smtp_env(monkeypatch, port=port)
+    notify_mod.notify("done", "t", "m")
+    context = _FakeSMTP.instances[0].context
+    assert context is not None and context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
 
 
 def test_failing_channel_does_not_stop_others_or_raise(monkeypatch, fake_server, caplog):
@@ -242,6 +252,21 @@ def test_run_pipeline_preview_mode_does_not_notify(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "notify", lambda *a: calls.append(a))
     monkeypatch.setattr(pipeline, "_run_pipeline", lambda *a, **k: [])
     pipeline.run_pipeline(_config(tmp_path, preview_mode=True), [], None, None)
+    assert calls == []
+
+
+def test_run_pipeline_cancelled_run_does_not_notify(monkeypatch, tmp_path):
+    from audiobook_factory.config import CancelToken
+    calls = []
+    cancel = CancelToken()
+    monkeypatch.setattr(pipeline, "notify", lambda *a: calls.append(a))
+
+    def cancelled_run(*a, **k):
+        cancel.cancel()
+        return ["a.wav"]
+
+    monkeypatch.setattr(pipeline, "_run_pipeline", cancelled_run)
+    assert pipeline.run_pipeline(_config(tmp_path), [], None, None, cancel) == ["a.wav"]
     assert calls == []
 
 

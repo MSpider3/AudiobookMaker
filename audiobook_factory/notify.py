@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import smtplib
+import ssl
 import threading
 import time
 import urllib.request
@@ -101,10 +102,15 @@ def _send_email(title: str, message: str) -> None:
     msg["From"] = _env("ABM_SMTP_FROM") or user or to
     msg["To"] = to
     msg.set_content(_cap(message, _MAX_CHARS))
-    factory = smtplib.SMTP_SSL if port == _SMTP_SSL_PORT else smtplib.SMTP
-    with factory(host, port, timeout=_TIMEOUT_S) as smtp:
+    # smtplib's own default context does not check the server certificate.
+    context = ssl.create_default_context()
+    if port == _SMTP_SSL_PORT:
+        connection = smtplib.SMTP_SSL(host, port, timeout=_TIMEOUT_S, context=context)
+    else:
+        connection = smtplib.SMTP(host, port, timeout=_TIMEOUT_S)
+    with connection as smtp:
         if port != _SMTP_SSL_PORT:
-            smtp.starttls()
+            smtp.starttls(context=context)
         if user:
             smtp.login(user, password)
         smtp.send_message(msg)
