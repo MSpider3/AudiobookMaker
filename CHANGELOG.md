@@ -4,7 +4,7 @@ All notable changes to **AudiobookMaker** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [v1.9.0] - 2026-12-13
 
 ### ⚡ Added
 - **Maya 2 Native (`maya`)**: voice cloning in English and 12 Indian languages, Apache-2.0. It needs Python 3.10–3.12 and torch 2.8, so `engine_envs install maya` builds it an environment of its own with uv on Python 3.12 (`EngineSetup.python`). On Kaggle 2 × T4: 1.4–1.8% word errors (Qwen3-TTS: 2.1%), ≈2.5× real time, 9 GB per GPU.
