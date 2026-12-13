@@ -528,12 +528,14 @@ def test_cpu_only_pool_ignores_visible_gpus(monkeypatch):
 
     monkeypatch.setattr(GPUDetector, "detect_devices", staticmethod(lambda: ["cuda:0", "cuda:1"]))
     monkeypatch.setattr(GPUDetector, "filter_by_min_vram", staticmethod(lambda devices, min_gb: devices))
-    monkeypatch.setattr(GPUDetector, "log_summary", staticmethod(lambda: None))
+    summaries: list[int] = []
+    monkeypatch.setattr(GPUDetector, "log_summary", staticmethod(lambda: summaries.append(1)))
     log, manager = _Log(), GPUPoolManager.instance()
     assert manager.get_pool("e", _factory(log, "gpu"), min_vram_gb=0.0).devices == ["cuda:0", "cuda:1"]
     manager.shutdown()
     pool = GPUPoolManager.instance().get_pool("e", _factory(log, "cpu"), min_vram_gb=0.0, cpu_only=True)
     assert pool.devices == ["cpu"]
+    assert len(summaries) == 1   # the CPU-only pool skips the VRAM summary (it would open a CUDA context)
 
 
 def test_load_key_tells_a_cpu_run_from_a_gpu_run():

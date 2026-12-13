@@ -727,7 +727,8 @@ class GPUPoolManager:
         filtered_devices = GPUDetector.filter_by_min_vram(
             detected_devices, min_vram_gb
         )
-        GPUDetector.log_summary()
+        if not cpu_only:   # the summary reads free VRAM, which opens a CUDA context on every GPU
+            GPUDetector.log_summary()
 
         pool = ProviderPool(
             provider_factory=provider_factory,
