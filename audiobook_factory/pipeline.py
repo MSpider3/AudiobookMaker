@@ -599,6 +599,7 @@ def _run_pipeline(
         preflight = run_preflight_checks(
             voice_ref=config.voice_file if config.voice_file and not rebuild_only else None,
             check_voice_ref=bool(config.voice_file) and not rebuild_only,
+            cpu_only=_wants_cpu(config),
         )
         recommended_dtype = preflight.recommended_dtype
     except PreflightError as exc:

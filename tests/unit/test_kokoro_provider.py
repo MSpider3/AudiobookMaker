@@ -148,9 +148,11 @@ class TestKokoroSynthesis:
         assert _FakePipeline.instances[0].lang_code == "f" and _FakePipeline.instances[0].calls[0]["voice"] == "/snap/voices/ff_siwis.pt"
         assert "not a voice of this book's language" in caplog.text
 
-    def test_unset_speaker_uses_the_first_voice_of_the_language(self, kokoro):
-        _kokoro(language="Hindi", tts_timbre="").synthesize("Namaste.", b"", return_bytes=True)
+    def test_unset_speaker_uses_the_first_voice_of_the_language(self, kokoro, caplog):
+        with caplog.at_level("WARNING"):
+            _kokoro(language="Hindi", tts_timbre="").synthesize("Namaste.", b"", return_bytes=True)
         assert _FakePipeline.instances[0].calls[0]["voice"] == "/snap/voices/hf_alpha.pt"
+        assert "not a voice" not in caplog.text   # no voice chosen is not a mistake
 
     def test_unsupported_language_is_refused(self, kokoro):
         with pytest.raises(RuntimeError, match="does not speak German"):

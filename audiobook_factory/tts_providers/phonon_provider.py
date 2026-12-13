@@ -262,9 +262,9 @@ class _PhononBase(BaseTTSProvider):
         code = self._book_code()
         requested = str(getattr(self.config, "tts_timbre", "") or "")
         voice, matched = _pick_voice(requested, code)
-        if not matched:   # another engine's speaker, or a voice of another language, left in the settings
+        if requested.strip() and not matched:   # a voice of another engine or language; none chosen: the default, silently
             self._warn_once(f"voice:{requested}", "[Phonon] '%s' is not a voice of this book's language; using '%s'.",
-                            requested or "(none)", voice)
+                            requested, voice)
         seed = getattr(self.config, "seed", -1)
         with self._lock:
             self._ensure_initialised()
