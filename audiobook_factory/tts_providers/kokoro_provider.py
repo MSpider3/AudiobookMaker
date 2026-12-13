@@ -185,9 +185,9 @@ class KokoroProvider(BaseTTSProvider):
         codes = self._book_codes()
         requested = str(getattr(self.config, "tts_timbre", "") or "")
         voice, matched = _voice_for(requested, codes)
-        if not matched:   # e.g. another engine's speaker, or a voice of another language, left in the settings
+        if requested.strip() and not matched:   # a voice of another engine or language; none chosen: the default, silently
             self._warn_once(f"voice:{requested}", "[Kokoro] '%s' is not a voice of this book's language; using '%s'.",
-                            requested or "(none)", voice)
+                            requested, voice)
         speed = float(getattr(self.config, "speed", 1.0) or 1.0)
         with self._lock:
             self._ensure_initialised()

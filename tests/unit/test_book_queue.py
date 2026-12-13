@@ -528,12 +528,14 @@ def test_cpu_only_pool_ignores_visible_gpus(monkeypatch):
 
     monkeypatch.setattr(GPUDetector, "detect_devices", staticmethod(lambda: ["cuda:0", "cuda:1"]))
     monkeypatch.setattr(GPUDetector, "filter_by_min_vram", staticmethod(lambda devices, min_gb: devices))
-    monkeypatch.setattr(GPUDetector, "log_summary", staticmethod(lambda: None))
+    summaries: list[int] = []
+    monkeypatch.setattr(GPUDetector, "log_summary", staticmethod(lambda: summaries.append(1)))
     log, manager = _Log(), GPUPoolManager.instance()
     assert manager.get_pool("e", _factory(log, "gpu"), min_vram_gb=0.0).devices == ["cuda:0", "cuda:1"]
     manager.shutdown()
     pool = GPUPoolManager.instance().get_pool("e", _factory(log, "cpu"), min_vram_gb=0.0, cpu_only=True)
     assert pool.devices == ["cpu"]
+    assert len(summaries) == 1   # the CPU-only pool skips the VRAM summary (it would open a CUDA context)
 
 
 def test_load_key_tells_a_cpu_run_from_a_gpu_run():
@@ -543,3 +545,19 @@ def test_load_key_tells_a_cpu_run_from_a_gpu_run():
     assert _pool_load_key(gpu, "") != _pool_load_key(cpu, "")
     assert _load_key_matches(_pool_load_key(cpu, "float32"), cpu)
     assert not _load_key_matches(_pool_load_key(gpu, "float32"), cpu)
+
+
+def test_cpu_only_preflight_opens_no_cuda_context(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from audiobook_factory import preflight
+
+    touched: list[str] = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda i=None: touched.append("mem_get_info") or (1, 2))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: touched.append("bf16") or True)
+    try:
+        result = preflight.run_preflight_checks(check_voice_ref=False, cpu_only=True)
+    except preflight.PreflightError as exc:   # e.g. no FFmpeg on the test machine; the GPU part is what counts
+        result = exc.result
+    assert touched == [] and result.device_info == [] and result.recommended_dtype == "float32"

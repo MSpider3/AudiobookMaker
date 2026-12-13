@@ -123,6 +123,11 @@ class TestPhonon31m:
             _phonon(tts_timbre="alba").synthesize("Hello.", b"", return_bytes=True)
         assert _FakeTTS.instances[0].requests[0]["voice"] == "Zoey" and "not a voice" in caplog.text
 
+    def test_no_voice_chosen_uses_the_first_one_without_a_warning(self, ptts, caplog):
+        with caplog.at_level("WARNING"):
+            _phonon(tts_timbre="").synthesize("Hello.", b"", return_bytes=True)
+        assert _FakeTTS.instances[0].requests[0]["voice"] == "Zoey" and "not a voice" not in caplog.text
+
     def test_other_languages_are_refused(self, ptts):
         with pytest.raises(RuntimeError, match="does not speak French"):
             _phonon(language="French").synthesize("Bonjour.", b"", return_bytes=True)

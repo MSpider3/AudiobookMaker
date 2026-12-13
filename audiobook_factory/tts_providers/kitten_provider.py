@@ -48,6 +48,9 @@ _REVISIONS: dict[str, str] = {
     "KittenML/kitten-tts-2-nano": "0843ae614780b04e4260c91b601e374c4b81250d",
     "KittenML/kitten-tts-2-pico": "a5632deac7d92f6178db814d933eba746a97f2dc",
 }
+# kittenml fetches the 1.7B's vocoder (chatterbox-turbo s3gen weights) itself, without a revision.
+_VOCODER_REPO: str = "ResembleAI/chatterbox-turbo"
+_VOCODER_REVISION: str = "749d1c1a46eb10492095d68fbcf55691ccf137cd"   # as of 2026-12-13 (unchanged since 2025-12-15)
 _SAMPLE_RATE: int = 24000
 _MIN_REFERENCE_SECONDS: float = 5.0    # upstream asks for 5-30 s of one speaker
 _MAX_REFERENCE_SECONDS: float = 30.0
@@ -92,6 +95,28 @@ def _download(model_id: str) -> str:
         return snapshot_download(repo_id=model_id, revision=revision, allow_patterns=patterns)
     # "cpp/*" is the llama.cpp bundle; the Python backend never reads it.
     return snapshot_download(repo_id=model_id, revision=revision, ignore_patterns=["cpp/*"])
+
+
+def _pin_vocoder() -> None:
+    """Makes kittenml's own download of the vocoder weights use the pinned revision."""
+    import importlib
+
+    try:
+        vocoder = importlib.import_module("kittenml.kittentts2.vocoder")   # kittenml==0.9.9 (requirements)
+    except ImportError as exc:
+        logger.warning("[Kitten] Could not pin the vocoder download (%s).", exc)
+        return
+    fetch = vocoder.hf_hub_download
+    if getattr(fetch, "abm_pinned", False):
+        return
+
+    def pinned(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("repo_id", args[0] if args else None) == _VOCODER_REPO:
+            kwargs.setdefault("revision", _VOCODER_REVISION)
+        return fetch(*args, **kwargs)
+
+    pinned.abm_pinned = True  # type: ignore[attr-defined]
+    vocoder.hf_hub_download = pinned
 
 
 class KittenTTSProvider(BaseTTSProvider):
@@ -166,6 +191,8 @@ class KittenTTSProvider(BaseTTSProvider):
                 kwargs["backend"] = "torch"   # the small models are ONNX on CPU unless asked for torch
             elif model_id != _LARGE_MODEL:
                 kwargs["device"] = "cpu"
+            else:
+                _pin_vocoder()
             self._model, self._model_id = KittenTTS(_download(model_id), **kwargs), model_id
             logger.info("[Kitten] Ready on %s.", self._device)
 

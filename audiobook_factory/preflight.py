@@ -360,6 +360,7 @@ def _check_dict_keys_picklability() -> tuple[bool, str]:
 def run_preflight_checks(
     voice_ref: object = None,
     check_voice_ref: bool = True,
+    cpu_only: bool = False,
 ) -> PreflightResult:
     """Runs all pre-flight environment checks and returns results.
 
@@ -369,6 +370,8 @@ def run_preflight_checks(
     Args:
         voice_ref: Optional voice reference to validate type/existence.
         check_voice_ref: If True, validates voice_ref type and existence.
+        cpu_only: The run uses the CPU only (``device="cpu"``): skip the per-GPU
+            checks, which open a CUDA context (~100 MB) on every visible GPU.
 
     Returns:
         PreflightResult with passed=True if no errors found.
@@ -411,7 +414,10 @@ def run_preflight_checks(
 
     # bfloat16 check — returns 3 values
     try:
-        bf16_passed, bf16_msg, recommended_dtype = _check_bfloat16_support()
+        if cpu_only:
+            bf16_passed, bf16_msg, recommended_dtype = True, "CPU only (device=cpu): using float32", "float32"
+        else:
+            bf16_passed, bf16_msg, recommended_dtype = _check_bfloat16_support()
         logger.info("[preflight] dtype: %s", bf16_msg)
         if not bf16_passed:
             errors.append(bf16_msg)
@@ -467,7 +473,7 @@ def run_preflight_checks(
     # Collect per-device info
     try:
         import torch
-        if torch.cuda.is_available():
+        if torch.cuda.is_available() and not cpu_only:
             for i in range(torch.cuda.device_count()):
                 free, total = torch.cuda.mem_get_info(i)
                 total_gb = round(total / 1e9, 2)

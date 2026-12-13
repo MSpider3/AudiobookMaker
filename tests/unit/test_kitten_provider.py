@@ -72,6 +72,17 @@ def kitten(monkeypatch):
     get_model = types.ModuleType("kittenml.get_model")
     get_model._kitten2_files = lambda config: ["config.json", config["lm_packed"], "lm/*.json"]
     monkeypatch.setitem(sys.modules, "kittenml.get_model", get_model)
+    _VOCODER_CALLS.clear()
+    package = types.ModuleType("kittenml.kittentts2")
+    vocoder = types.ModuleType("kittenml.kittentts2.vocoder")
+    vocoder.hf_hub_download = lambda *args, **kwargs: _VOCODER_CALLS.append(kwargs) or "/weights"
+    package.vocoder = vocoder
+    monkeypatch.setitem(sys.modules, "kittenml.kittentts2", package)
+    monkeypatch.setitem(sys.modules, "kittenml.kittentts2.vocoder", vocoder)
+    return vocoder
+
+
+_VOCODER_CALLS: list[dict] = []
 
 
 _CONFIG_DIR: list[str] = []
@@ -125,6 +136,15 @@ class TestKittenLarge:
         assert _SNAPSHOT_CALLS[0]["revision"] == "c93cb7c271baa51d9ae8204d5277988906f235a2"
         # only the packed weights kittenml would fetch, not the 3.5 GB bf16 copy or the llama.cpp bundle
         assert _SNAPSHOT_CALLS[0]["allow_patterns"] == ["config.json", "lm/model-ternary.safetensors", "lm/*.json"]
+
+    def test_vocoder_weights_kittenml_fetches_come_from_the_pinned_revision(self, kitten):
+        _kitten().ensure_ready()
+        _kitten().ensure_ready()   # a second instance does not wrap the download twice
+        kitten.hf_hub_download(repo_id="ResembleAI/chatterbox-turbo", filename="s3gen_meanflow.safetensors",
+                               cache_dir=None)
+        kitten.hf_hub_download(repo_id="other/repo", filename="x")
+        assert _VOCODER_CALLS[0]["revision"] == "749d1c1a46eb10492095d68fbcf55691ccf137cd"
+        assert "revision" not in _VOCODER_CALLS[1] and len(_VOCODER_CALLS) == 2
 
     def test_clip_is_cloned_with_its_transcript(self, kitten):
         provider = _kitten(voice_transcript="Reference words.", seed=7)
