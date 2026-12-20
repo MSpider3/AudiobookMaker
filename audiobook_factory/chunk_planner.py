@@ -197,6 +197,7 @@ def plan_chunks(
     pause: float,
     para_pause: float,
     pack_sentences: bool = True,
+    narration_pacing: bool = False,
 ) -> list[SpeechChunk]:
     """Plans the TTS chunks for one chapter.
 
@@ -218,6 +219,9 @@ def plan_chunks(
         Pack consecutive sentences of a paragraph into one chunk. When False
         every sentence is its own chunk.
 
+    narration_pacing : bool
+        Use English scene, heading and dialogue gaps on structured text.
+
     Returns
     -------
     list[SpeechChunk]
@@ -226,14 +230,20 @@ def plan_chunks(
     """
     max_len = max(1, int(max_len))
     # Each paragraph with the limit that suits its script.
-    paragraphs: list[tuple[list[str], int]] = []
+    paragraphs: list[tuple[list[str], int, float]] = []
 
     if text and text.strip():
-        for paragraph in text.split("\n\n"):
+        if narration_pacing:
+            from audiobook_factory.narration_plan import plan
+
+            blocks = ((row["text"], row["pause_after_ms"] / 1000) for row in plan(text))
+        else:
+            blocks = ((paragraph, para_pause) for paragraph in text.split("\n\n"))
+        for paragraph, gap in blocks:
             limit = char_limit(paragraph, max_len)
             pieces = smart_sentence_splitter(paragraph, limit)
             if pieces:
-                paragraphs.append((pieces, limit))
+                paragraphs.append((pieces, limit, gap))
     else:
         # No paragraph structure survives in a flat sentence list, so it is
         # read as one paragraph rather than pausing long after every line.
@@ -243,17 +253,17 @@ def plan_chunks(
             if sentence and sentence.strip():
                 flat.extend(smart_sentence_splitter(sentence, limit))
         if flat:
-            paragraphs.append((flat, limit))
+            paragraphs.append((flat, limit, para_pause))
 
     chunks: list[SpeechChunk] = []
-    for pieces, limit in paragraphs:
+    for pieces, limit, gap in paragraphs:
         pieces = _rejoin_dialogue_tags(pieces, limit)
         groups = _pack(pieces, limit) if pack_sentences else [(p,) for p in pieces]
         for position, group in enumerate(groups):
             last = position == len(groups) - 1
             chunks.append(SpeechChunk(
                 text=join_sentences(group),
-                pause_after=float(para_pause if last else pause),
+                pause_after=float(gap if last else pause),
                 sentences=group,
                 paragraph_end=last,
             ))

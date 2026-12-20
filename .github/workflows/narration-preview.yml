@@ -3,7 +3,10 @@ on:
   pull_request:
     paths:
       - 'audiobook_factory/narration_*.py'
-      - 'tests/test_narration_plan.py'
+      - 'tests/test_narration_*.py'
+      - 'audiobook_factory/chunk_planner.py'
+      - 'audiobook_factory/pipeline.py'
+      - 'audiobook_factory/config.py'
       - '.github/workflows/narration-preview.yml'
 permissions:
   contents: read
@@ -18,4 +21,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
-      - run: python -m unittest discover -s tests -p test_narration_plan.py -v
+      - run: python -m pip install nltk
+      - run: python -m unittest discover -s tests -p 'test_narration_*.py' -v

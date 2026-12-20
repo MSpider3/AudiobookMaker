@@ -361,6 +361,7 @@ def _gpus_wanted(chapter: ExtractedChapter, config: AudiobookConfig, batch_size:
             chapter.text, getattr(chapter, "sentences", None), config.max_len,
             config.pause, getattr(config, "para_pause", config.pause),
             pack_sentences=getattr(config, "pack_sentences", True),
+            narration_pacing=getattr(config, "narration_pacing", False),
         ))
     except Exception as exc:
         logger.debug("Could not count chunks of %r for scheduling: %s", chapter.title, exc)
@@ -1945,6 +1946,7 @@ def _plan_chapter_chunks(config: AudiobookConfig, chapter: ExtractedChapter) -> 
         pause=float(config.pause),
         para_pause=float(getattr(config, "para_pause", config.pause)),
         pack_sentences=bool(getattr(config, "pack_sentences", True)),
+        narration_pacing=getattr(config, "narration_pacing", False),
     )
     return text, sentences, chunks
 
@@ -2505,6 +2507,7 @@ def _preview_chunks(text: str, config: AudiobookConfig) -> list:
         return plan_chunks(
             text, None, config.max_len, config.pause, getattr(config, "para_pause", config.pause),
             pack_sentences=getattr(config, "pack_sentences", True),
+            narration_pacing=getattr(config, "narration_pacing", False),
         )
     except Exception as exc:
         logger.debug("[preview_tts] Could not plan chunks (%s); speaking the text in one piece.", exc)

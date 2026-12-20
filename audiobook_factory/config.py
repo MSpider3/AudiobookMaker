@@ -23,7 +23,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-_CONFIG_SCHEMA_VERSION: int = 7
+_CONFIG_SCHEMA_VERSION: int = 8
 # Increment this integer whenever AudiobookConfig fields are added,
 # removed, or renamed. Used to detect stale generation_progress.json
 # files from older versions.
@@ -216,6 +216,7 @@ class AudiobookConfig:
 
     # ── Narration quality ─────────────────────────────────────────────────────
     pack_sentences:           bool  = True     # Speak a paragraph's sentences together (up to max_len) for natural prosody
+    narration_pacing:         bool  = False    # Apply context-aware narration pauses
     normalize_speech_text:    bool  = True     # Rewrite numerals, currency, dates, abbreviations into speakable form
     verify_chunks:            str   = "duration"  # "off" | "duration" | "asr" — check each chunk and re-synthesize failures
     verify_max_retries:       int   = 2        # Re-synthesis attempts for a chunk that fails verification
@@ -245,7 +246,9 @@ class AudiobookConfig:
         ``voice_preset``, ``tts_options``, ``redo_chapters``, ``batch_size``,
         ``pack_sentences``, ``normalize_speech_text`` and the ``verify_*``
         fields, and retired the ``vibevoice`` provider, which is mapped back
-        to the default engine here.
+        to the default engine here. Version 8 added ``narration_pacing``.
+        If omitted it defaults to false, even for older files. An explicit
+        value is kept regardless of the saved schema version.
 
         Args:
             data: Dict from generation_progress.json settings section.
@@ -273,6 +276,7 @@ class AudiobookConfig:
         # Version check
         incoming_version = data.get("config_version", 0)
         if incoming_version < _CONFIG_SCHEMA_VERSION:
+            filtered["config_version"] = _CONFIG_SCHEMA_VERSION
             logger.warning(
                 "generation_progress.json was created with config schema "
                 "version %d, current version is %d. Some settings may use "
