@@ -1,10 +1,11 @@
-"""Preview English narration cues from UTF-8 plain text without loading TTS."""
+"""Preview English narration cues from plain text, HTML or EPUB without loading TTS."""
 from __future__ import annotations
 
 import argparse
 import json
 import re
 from collections import Counter
+from collections.abc import Iterable
 from hashlib import sha256
 from pathlib import Path
 from typing import TypedDict
@@ -13,7 +14,11 @@ from .narration_rules import classify
 from .narration_timing import target_gap_ms
 
 
-class Segment(TypedDict):
+class _MarkupFields(TypedDict, total=False):
+    emphasis: list[tuple[int, int]]
+
+
+class Segment(_MarkupFields):
     """One source paragraph with a suggested delivery and total following gap."""
 
     id: str
@@ -25,10 +30,39 @@ class Segment(TypedDict):
 
 def plan(text: str) -> list[Segment]:
     """Keep paragraph content intact and attach scene gaps to preceding speech."""
+    return _plan_blocks((part.strip(), None) for part in re.split(r"\r?\n(?:[ \t]*\r?\n)+", text))
+
+
+def plan_html(markup: str) -> list[Segment]:
+    """Preserve scene breaks and emphasis offsets in HTML preview rows."""
+    from .narration_html import html_blocks
+
+    return _plan_blocks(html_blocks(markup))
+
+
+def plan_file(source: Path) -> list[Segment]:
+    """Read UTF-8 text or HTML, or linear EPUB documents in spine order."""
+    suffix = source.suffix.lower()
+    if suffix == ".epub":
+        from ebooklib import epub
+        from .extractor_engine import DocumentIngestor
+        from .narration_html import html_blocks
+
+        docs = DocumentIngestor.epub_docs(epub.read_epub(str(source)))
+        return _plan_blocks(
+            block for doc in docs if doc.linear and not doc.is_nav
+            for block in html_blocks(doc.html)
+        )
+    text = source.read_text(encoding="utf-8-sig")
+    return plan_html(text) if suffix in {".html", ".htm", ".xhtml"} else plan(text)
+
+
+def _plan_blocks(
+    blocks: Iterable[tuple[str, list[tuple[int, int]] | None]],
+) -> list[Segment]:
     counts: Counter[str] = Counter()
     rows: list[Segment] = []
-    for block in re.split(r"\r?\n(?:[ \t]*\r?\n)+", text):
-        paragraph = block.strip()
+    for paragraph, emphasis in blocks:
         if not paragraph:
             continue
         role, style = classify(paragraph)
@@ -40,6 +74,8 @@ def plan(text: str) -> list[Segment]:
         counts[digest] += 1
         rows.append(Segment(id=f"{digest}-{counts[digest]}", text=paragraph,
                             role=role, style=style, pause_after_ms=0))
+        if emphasis is not None:
+            rows[-1]["emphasis"] = emphasis
     return rows
 
 
@@ -48,7 +84,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     args = parser.parse_args()
-    for row in plan(args.source.read_text(encoding="utf-8-sig")):
+    for row in plan_file(args.source):
         print(json.dumps(row, ensure_ascii=False))
 
 
