@@ -13,13 +13,24 @@ _QUOTE = re.compile(
     r'"[^"\n]+"|“[^”\n]+”|‘[^\n]+?’(?!\w)|(?<!\w)\'[^\n]+?\'(?!\w)'
 )
 _ATTRIBUTION = re.compile(
-    r"\b(said|asked|answered|replied|whispered|snapped|cried|shouted|murmured)\b",
+    r"\b(said|asked|answered|replied|whispered|murmured|muttered|"
+    r"snapped|hissed|growled|shouted|yelled|cried)\b",
     re.IGNORECASE,
 )
 _NEGATION = re.compile(
     r"\b(?:not|never|no|hardly|barely)\b|n['’]t\b", re.IGNORECASE
 )
-_STYLE = {"whispered": "soft", "snapped": "tense"}
+_STYLE = {
+    "whispered": "soft",
+    "murmured": "soft",
+    "muttered": "soft",
+    "snapped": "tense",
+    "hissed": "tense",
+    "growled": "tense",
+    "shouted": "projected",
+    "yelled": "projected",
+    "cried": "projected",
+}
 
 
 def classify(text: str) -> tuple[str, str]:
@@ -47,12 +58,16 @@ def classify(text: str) -> tuple[str, str]:
     if not prefix_is_tag:
         return "narration", "neutral"
 
+    styles = set()
     for tag in tags:
         tag = tag.strip(" ,:;—–")
         first_clause = re.split(r"[.!?;]", tag, maxsplit=1)[0]
         if len(first_clause.split()) > 8 or _NEGATION.search(first_clause):
             continue
-        cue = _ATTRIBUTION.search(first_clause)
-        if cue:
-            return "dialogue", _STYLE.get(cue[0].lower(), "neutral")
+        for cue in _ATTRIBUTION.finditer(first_clause):
+            style = _STYLE.get(cue[0].lower())
+            if style:
+                styles.add(style)
+    if len(styles) == 1:
+        return "dialogue", styles.pop()
     return "dialogue", "neutral"
