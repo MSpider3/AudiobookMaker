@@ -21,6 +21,8 @@ UTF-8 HTML and XHTML work with the standard library. EPUB uses the existing extr
 
 Set `AudiobookConfig(narration_pacing=True)` or include `"narration_pacing": true` in the settings JSON for a fresh generation. The pipeline applies suggested gaps between surviving paragraphs, in seconds. Existing sentence and final pauses remain configured. Generated speech may contain extra silence. Flat sentence lists retain legacy timing.
 
-## Development checkpoint
+## Extraction and synthesis checkpoint
 
-The JSONL preview is informational. The pipeline computes the same rules directly. Passing markup cues from the preview into normal ebook synthesis, style controls, retiming existing audio and voice conditioning remain pending. Compare against unchanged generation on Kaggle before enabling new defaults.
+Fresh EPUB and HTML extraction now stores scene transitions and emphasis separately from cleaned chapter text. With narration pacing enabled, a horizontal rule or star divider between matching paragraphs sets a two-second gap. Emphasis ranges are relative to the final speech chunk. They are metadata for future provider controls and do not change the voice yet.
+
+Matching is conservative. Duplicate or rewritten paragraphs can lose cues, including after pronunciation substitutions. The pipeline does not reinsert removed content. Existing exports need fresh extraction to recover markup. Next steps include provider delivery, pronunciation-aware alignment and continuity checks. GPU and listening comparisons remain pending.

@@ -91,6 +91,7 @@ class ExtractedChapter:
     text:       str          # normalized, TTS-ready text
     sentences:  list[str]
     probably_matter: bool = False   # an explicitly selected front/back-matter entry
+    narration_cues: dict[str, tuple[str, list[tuple[int, int]]]] = field(default_factory=dict, repr=False, compare=False)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1020,6 +1021,7 @@ def _chapters_from_items(items, log) -> list[ExtractedChapter]:
             num=ch.num,
             title=ch.title,
             text=ch.normalized,
+            narration_cues=getattr(ch, "narration_cues", {}),
             sentences=ch.sentences,
             probably_matter=getattr(ch, "probably_matter", False),
         ))

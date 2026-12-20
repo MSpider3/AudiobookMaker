@@ -22,7 +22,8 @@ narration sounds:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections import Counter
+from dataclasses import dataclass, field, replace
 
 from audiobook_factory.text_processing import smart_sentence_splitter
 
@@ -148,6 +149,7 @@ class SpeechChunk:
     pause_after: float
     sentences: tuple[str, ...] = field(default_factory=tuple)
     paragraph_end: bool = False
+    emphasis: tuple[tuple[int, int], ...] = ()
 
 
 def _rejoin_dialogue_tags(sentences: list[str], max_len: int) -> list[str]:
@@ -198,6 +200,7 @@ def plan_chunks(
     para_pause: float,
     pack_sentences: bool = True,
     narration_pacing: bool = False,
+    narration_cues: dict[str, tuple[str, list[tuple[int, int]]]] | None = None,
 ) -> list[SpeechChunk]:
     """Plans the TTS chunks for one chapter.
 
@@ -230,20 +233,28 @@ def plan_chunks(
     """
     max_len = max(1, int(max_len))
     # Each paragraph with the limit that suits its script.
-    paragraphs: list[tuple[list[str], int, float]] = []
+    counts: Counter[str] = Counter()
+    paragraphs: list[tuple[list[str], int, float, str]] = []
 
     if text and text.strip():
         if narration_pacing:
             from audiobook_factory.narration_plan import plan
 
-            blocks = ((row["text"], row["pause_after_ms"] / 1000) for row in plan(text))
+            rows = plan(text)
+            if narration_cues:
+                counts = Counter(row["text"] for row in rows)
+                for row, following in zip(rows, rows[1:]):
+                    key = row["text"]
+                    if counts[key] == 1 and key in narration_cues and narration_cues[key][0] == following["text"]:
+                        row["pause_after_ms"] = 2000
+            blocks = ((row["text"], row["pause_after_ms"] / 1000) for row in rows)
         else:
             blocks = ((paragraph, para_pause) for paragraph in text.split("\n\n"))
         for paragraph, gap in blocks:
             limit = char_limit(paragraph, max_len)
             pieces = smart_sentence_splitter(paragraph, limit)
             if pieces:
-                paragraphs.append((pieces, limit, gap))
+                paragraphs.append((pieces, limit, gap, paragraph))
     else:
         # No paragraph structure survives in a flat sentence list, so it is
         # read as one paragraph rather than pausing long after every line.
@@ -253,16 +264,31 @@ def plan_chunks(
             if sentence and sentence.strip():
                 flat.extend(smart_sentence_splitter(sentence, limit))
         if flat:
-            paragraphs.append((flat, limit, para_pause))
+            paragraphs.append((flat, limit, para_pause, ""))
 
     chunks: list[SpeechChunk] = []
-    for pieces, limit, gap in paragraphs:
+    for pieces, limit, gap, paragraph in paragraphs:
+        offset = 0
+        spans = ()
+        if narration_pacing and narration_cues and paragraph in narration_cues and counts[paragraph] == 1:
+            spans = narration_cues[paragraph][1]
         pieces = _rejoin_dialogue_tags(pieces, limit)
         groups = _pack(pieces, limit) if pack_sentences else [(p,) for p in pieces]
         for position, group in enumerate(groups):
             last = position == len(groups) - 1
+            spoken = join_sentences(group)
+            emphasis = ()
+            if spans:
+                start = paragraph.find(spoken, offset)
+                if start < 0:
+                    spans = ()
+                else:
+                    offset = start + len(spoken)
+                    emphasis = tuple((max(a, start) - start, min(b, offset) - start)
+                                     for a, b in spans if a < offset and b > start)
             chunks.append(SpeechChunk(
-                text=join_sentences(group),
+                text=spoken,
+                emphasis=emphasis,
                 pause_after=float(gap if last else pause),
                 sentences=group,
                 paragraph_end=last,
@@ -270,5 +296,5 @@ def plan_chunks(
 
     if chunks:
         final = chunks[-1]
-        chunks[-1] = SpeechChunk(final.text, float(pause), final.sentences, final.paragraph_end)
+        chunks[-1] = replace(final, pause_after=float(pause))
     return chunks

@@ -8,6 +8,7 @@ on:
       - 'audiobook_factory/pipeline.py'
       - 'audiobook_factory/config.py'
       - 'audiobook_factory/extractor_engine.py'
+      - 'audiobook_factory/text_extractor.py'
       - '.github/workflows/narration-preview.yml'
 permissions:
   contents: read

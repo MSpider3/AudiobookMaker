@@ -240,6 +240,7 @@ class ChapterItem:
     xgb_score:    float = 0.0
     probably_matter: bool = False   # front/back matter that was explicitly selected
     href:         str = ""       # where the chapter starts ("file.xhtml#anchor")
+    narration_cues: dict[str, tuple[str, list[tuple[int, int]]]] = field(default_factory=dict, repr=False, compare=False)
 
 @dataclass
 class SkippedItem:
@@ -1762,7 +1763,17 @@ class DocumentIngestor:
         normalized = normalizer.normalize(body_text, section.title, merged_ocr)
         if not normalized.strip():
             return None
+        cues = {}
+        if any(re.search(r"<(?:hr|em|strong|b|i)\b|\*\s*\*\s*\*", frag, re.I)
+               for _, frag in section.parts):
+            from audiobook_factory.narration_source import extract_cues
+
+            try:
+                cues = extract_cues((frag for _, frag in section.parts), normalized)
+            except (ValueError, AssertionError) as exc:
+                logger.debug("Ignoring malformed narration markup: %s", exc)
         return ChapterItem(
+            narration_cues=cues,
             num=section.num,
             title=section.title,
             raw_md="\n\n".join(p for p in raw_parts if p),

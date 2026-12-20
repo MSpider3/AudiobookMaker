@@ -1947,6 +1947,7 @@ def _plan_chapter_chunks(config: AudiobookConfig, chapter: ExtractedChapter) -> 
         para_pause=float(getattr(config, "para_pause", config.pause)),
         pack_sentences=bool(getattr(config, "pack_sentences", True)),
         narration_pacing=getattr(config, "narration_pacing", False),
+        narration_cues=getattr(chapter, "narration_cues", None),
     )
     return text, sentences, chunks
 
