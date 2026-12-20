@@ -46,6 +46,7 @@ def classify(text: str) -> tuple[str, str]:
         return "narration", "neutral"
 
     before = paragraph[: quotes[0].start()].strip()
+    before = re.split(r"[.!?;]\s+", before)[-1]
     after = paragraph[quotes[-1].end() :].strip()
     between = [
         paragraph[left.end() : right.start()].strip()

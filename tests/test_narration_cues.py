@@ -4,6 +4,9 @@ from audiobook_factory.narration_rules import classify
 
 
 class NarrationCueTests(unittest.TestCase):
+    def test_only_immediate_prefix_applies(self):
+        self.assertEqual(classify("She whispered earlier. He said, “Go.”"), ("dialogue", "neutral"))
+
     def test_expressive_english_dialogue_tags(self):
         cases = {
             "murmured": "soft", "muttered": "soft",
