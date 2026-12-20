@@ -25,4 +25,10 @@ Set `AudiobookConfig(narration_pacing=True)` or include `"narration_pacing": tru
 
 Fresh EPUB and HTML extraction now stores scene transitions and emphasis separately from cleaned chapter text. With narration pacing enabled, a horizontal rule or star divider between matching paragraphs sets a two-second gap. Emphasis ranges are relative to the final speech chunk. They are metadata for future provider controls and do not change the voice yet.
 
-Matching is conservative. Duplicate or rewritten paragraphs can lose cues, including after pronunciation substitutions. The pipeline does not reinsert removed content. Existing exports need fresh extraction to recover markup. Next steps include provider delivery, pronunciation-aware alignment and continuity checks. GPU and listening comparisons remain pending.
+Matching is conservative. Duplicate or rewritten paragraphs can lose cues, including after pronunciation substitutions. The pipeline does not reinsert removed content. Existing exports need fresh extraction to recover markup. ## Experimental IndexTTS dialogue delivery
+
+With IndexTTS selected, choose **Emotion source → directed** or set `tts_options={"emotion_mode": "directed"}`. This is separate from narration pacing. The default remains `auto`. The provider checks each final English synthesis chunk for explicit dialogue tags and applies a native emotion vector without changing the text or speaker reference. No extra emotion classifier is loaded. Other languages, ordinary narration and ambiguous cues retain speaker conditioning.
+
+Soft delivery uses calm, tense delivery blends anger and fear, and projected delivery blends anger and surprise. These are experimental approximations. A calm vector does not guarantee a whisper. The whole chunk receives the vector, including attribution. Cues separated from their quote during splitting may be missed. The emotion strength option controls the blend.
+
+CPU tests check request construction. GPU and listening comparisons are pending. Next steps include pronunciation-aware cue alignment, cross-chunk continuity and support for additional providers.

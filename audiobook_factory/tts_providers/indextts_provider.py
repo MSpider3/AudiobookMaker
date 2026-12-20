@@ -342,11 +342,12 @@ class IndexTTSProvider(BaseTTSProvider):
             # ── Emotion ──────────────────────────────────────────────────────
             ProviderOption(
                 key="emotion_mode", label="Emotion source", kind="choice", default="auto",
-                choices=("auto", "speaker", "audio", "vector", "text", "script"),
+                choices=("auto", "speaker", "audio", "vector", "text", "script", "directed"),
                 help=(
                     "speaker = emotion of the narrator clip; audio = emotion reference clip; vector = "
                     "emotion vector; text = the style prompt describes the emotion; script = emotion "
-                    "detected from each chunk's own text. auto picks text, vector or audio when the "
+                    "detected from each chunk's own text. directed = subtle vectors from explicit English "
+                    "dialogue tags, otherwise speaker. auto picks text, vector or audio when the "
                     "matching setting is filled in, else speaker. text and script are experimental "
                     "upstream and load the extra QwenEmotion model (about 1.2 GB)."
                 ),
@@ -609,7 +610,7 @@ class IndexTTSProvider(BaseTTSProvider):
     # ── Emotion ──────────────────────────────────────────────────────────────
 
     def _emotion_mode(self) -> str:
-        """Resolves ``emotion_mode`` to speaker / audio / vector / text / script.
+        """Resolves ``emotion_mode`` to speaker / audio / vector / text / script / directed.
 
         ``auto`` follows upstream's own precedence when several inputs are
         given: text description, then vector, then reference audio.
@@ -960,6 +961,12 @@ class IndexTTSProvider(BaseTTSProvider):
 
         # ── Emotion ──────────────────────────────────────────────────────────
         mode = self._emotion_mode()
+        if mode == "directed":
+            from audiobook_factory.narration_delivery import index_emotion
+
+            directed = index_emotion(text) if code == "EN" else None
+            if directed is None:
+                mode = "speaker"
         if mode != "speaker":
             kwargs["emo_alpha"] = self._number("emo_alpha")
             kwargs["use_random"] = bool(self.option("use_random"))
@@ -970,8 +977,8 @@ class IndexTTSProvider(BaseTTSProvider):
                     f"IndexTTS emotion_mode is 'audio' but the emotion reference clip is missing: {emo_path!r}."
                 )
             kwargs["emo_audio_prompt"] = self._stable_audio_path(os.path.expanduser(emo_path))
-        elif mode == "vector":
-            vector = _parse_emo_vector(self.option("emo_vector"))
+        elif mode in ("vector", "directed"):
+            vector = directed if mode == "directed" else _parse_emo_vector(self.option("emo_vector"))
             if vector is None:
                 raise RuntimeError("IndexTTS emotion_mode is 'vector' but no emo_vector is set.")
             normalise = getattr(model, "normalize_emo_vec", None)
