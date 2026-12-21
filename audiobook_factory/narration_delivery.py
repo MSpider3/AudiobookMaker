@@ -2,7 +2,23 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from collections.abc import Iterator
+
 from .narration_rules import classify
+
+_STYLE: ContextVar[str | None] = ContextVar("index_delivery", default=None)
+
+
+@contextmanager
+def delivery_scope(style: str) -> Iterator[None]:
+    """Keep one split line's direction through synthesis and verification retries."""
+    token = _STYLE.set(style)
+    try:
+        yield
+    finally:
+        _STYLE.reset(token)
 
 
 # IndexTTS order: happy, angry, sad, afraid, disgusted, melancholic, surprised, calm.
@@ -15,6 +31,9 @@ _EMOTIONS = {
 
 def index_emotion(text: str) -> list[float] | None:
     """Return a fresh emotion vector for dialogue with a delivery cue."""
+    inherited = _STYLE.get()
+    if inherited in _EMOTIONS:
+        return list(_EMOTIONS[inherited])
     role, style = classify(text)
     if role != "dialogue":
         return None

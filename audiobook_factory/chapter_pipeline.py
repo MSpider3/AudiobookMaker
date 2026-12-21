@@ -17,6 +17,7 @@ its batch goes back on the queue for the others.
 from __future__ import annotations
 
 from asyncio import CancelledError
+from contextlib import nullcontext
 import atexit
 import concurrent.futures
 import dataclasses
@@ -64,6 +65,8 @@ def _expand_chunks(
     max_len: int,
     pause: float,
     chunk_pauses: list[float] | None = None,
+    *,
+    owners: list[int] | None = None,
 ) -> tuple[list[str], list[float]]:
     """Splits each entry further where its script needs a lower limit.
 
@@ -84,6 +87,8 @@ def _expand_chunks(
             trailing = float(chunk_pauses[position])
         for piece_index, piece in enumerate(pieces):
             chunks.append(piece)
+            if owners is not None:
+                owners.append(position)
             pauses.append(trailing if piece_index == len(pieces) - 1 else float(pause))
     return chunks, pauses
 
@@ -152,6 +157,7 @@ class _WorkShare:
     """
 
     workers: int = 1
+    styles: dict[int, str] = field(default_factory=dict)
     batches: dict[str, int] = field(default_factory=dict, init=False)
     busy_seconds: dict[str, float] = field(default_factory=dict, init=False)
     _busy: int = field(default=0, init=False)
@@ -599,7 +605,7 @@ def _stage_b_device_worker(
                     device, batch_size, limit,
                 )
                 batch_size = max(1, int(limit))
-            batch = share.take(work_queue, batch_size)
+            batch = share.take(work_queue, 1 if share.styles else batch_size)
             if not batch:
                 if share.others_busy:
                     # A device that fails hands its batch back; stay for it.
@@ -619,11 +625,15 @@ def _stage_b_device_worker(
 
             batch_started = time.monotonic()
             try:
-                _synthesize_batch(
-                    batch, provider, voice_ref, config, out_dir, master_queue,
-                    cancel_token, progress_state, chapter_index, verifier,
-                    chunk_completed_cb, _note_written, chunk_flagged_cb, device=device,
-                )
+                style = share.styles.get(batch[0][0])
+                if style:
+                    from audiobook_factory.narration_delivery import delivery_scope
+                with delivery_scope(style) if style else nullcontext():
+                    _synthesize_batch(
+                        batch, provider, voice_ref, config, out_dir, master_queue,
+                        cancel_token, progress_state, chapter_index, verifier,
+                        chunk_completed_cb, _note_written, chunk_flagged_cb, device=device,
+                    )
                 share.record(device, time.monotonic() - batch_started)
             except CancelledError:
                 logger.debug("Stage B worker on %s cancelled cleanly.", device)
@@ -674,6 +684,7 @@ def run_chapter_pipeline(
     chunk_completed_cb: Callable[[int], None] | None = None,
     *,
     chunk_pauses: list[float] | None = None,
+    chunk_styles: list[str | None] | None = None,
     verifier: "ChunkVerifier | None" = None,
     chunks_completed_cb: Callable[[list[int]], None] | None = None,
     chunk_flagged_cb: Callable[[int, str], None] | None = None,
@@ -731,7 +742,8 @@ def run_chapter_pipeline(
     os.makedirs(out_dir, exist_ok=True)
 
     # ── Stage A: plan chunks ──────────────────────────────────────────────────
-    all_chunks, pauses = _expand_chunks(sentences, config.max_len, float(config.pause), chunk_pauses)
+    owners = [] if chunk_styles else None
+    all_chunks, pauses = _expand_chunks(sentences, config.max_len, float(config.pause), chunk_pauses, owners=owners)
     overrides = chunk_text_overrides or {}
     all_chunks = [overrides.get(i, text) for i, text in enumerate(all_chunks)]
 
@@ -797,6 +809,9 @@ def run_chapter_pipeline(
     worker_errors: list[BaseException] = []
     device_stats: dict[str, int] = {device: 0 for device in active_devices}
     work_share = _WorkShare(workers=max(1, stage_b_thread_count))
+    if owners and chunk_styles:
+        work_share.styles = {i: style for i, owner in enumerate(owners)
+                             if i not in overrides and (style := chunk_styles[owner])}
 
     durations_res: list[float] = [0.0] * total_chunks
     stage_c_exception: BaseException | None = None

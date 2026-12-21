@@ -1832,6 +1832,23 @@ def _stash_cover_image(config: AudiobookConfig, log: Callable[[str], None]) -> A
     return dataclasses.replace(config, cover_image=target)
 
 
+def _directed_styles(config: AudiobookConfig, chunks: list) -> list[str | None] | None:
+    """Freeze IndexTTS dialogue direction in reading order before dispatch."""
+    if (getattr(config, "tts_options", None) or {}).get("emotion_mode") != "directed":
+        return None
+    from audiobook_factory.tts_providers.registry import canonical_name
+    if canonical_name(config.tts_provider_name) != "indextts":
+        return None
+    from audiobook_factory.narration_continuity import dialogue_styles
+    styles = dialogue_styles([c.text for c in chunks], [c.paragraph_end for c in chunks])
+    return styles if any(styles) else None
+
+
+def _cache_inputs(jobs: list[str], styles: list[str | None] | None) -> list[str]:
+    """Include delivery in both cache keys while preserving undirected keys."""
+    return jobs if styles is None else [json.dumps([text, style]) for text, style in zip(jobs, styles)]
+
+
 def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str], with_voice: bool = True) -> str:
     """Hashes everything that determines what a chapter's chunk WAVs sound like.
 
@@ -2002,13 +2019,15 @@ def _flagged_redo_problem(
     except OSError:
         return "its chunk cache is gone"
     # The key hashes the planned text, never an edit (see chunk_store), so edits can't invalidate it.
-    tts_jobs = [c.text for c in _plan_chapter_chunks(config, chapter)[2]]
+    chunks = _plan_chapter_chunks(config, chapter)[2]
+    tts_jobs = [c.text for c in chunks]
+    cache_inputs = _cache_inputs(tts_jobs, _directed_styles(config, chunks))
     # Chunk files and flag indices are numbered after the chapter pipeline's own split.
     chunk_count = len(_expand_chunks(tts_jobs, config.max_len, float(config.pause))[0])
     if (redo_chunks == [] and _voice_gone(config)
             and not os.path.exists(os.path.join(temp_dir, _CHUNK_NOVOICE_KEY_FILE))):
         return "the voice clip is gone and these chunks were kept before clip-free rebuilds existed; put the clip back to rebuild"
-    if _cache_key_stale(config, tts_jobs, stored_key, redo_chunks, temp_dir=temp_dir) or (redo_chunks and max(redo_chunks) >= chunk_count):
+    if _cache_key_stale(config, cache_inputs, stored_key, redo_chunks, temp_dir=temp_dir) or (redo_chunks and max(redo_chunks) >= chunk_count):
         return "its text, voice or TTS settings changed since the chunks were cached"
     wanted = set(redo_chunks)
     missing = [
@@ -2328,7 +2347,9 @@ def _process_chapter(
         log(f"  [Ch{idx}] {len(tts_jobs)} TTS chunks…")
 
         # ── Validate the chunk cache against what is about to be synthesized ──
-        cache_key = _chunk_cache_fingerprint(config, tts_jobs)
+        styles = _directed_styles(config, chunks)
+        cache_inputs = _cache_inputs(tts_jobs, styles)
+        cache_key = _chunk_cache_fingerprint(config, cache_inputs)
         cache_key_path = os.path.join(temp_dir, _CHUNK_CACHE_KEY_FILE)
         stored_key = ""
         try:
@@ -2336,13 +2357,13 @@ def _process_chapter(
                 stored_key = kf.read().strip()
         except OSError:
             pass
-        stale = _cache_key_stale(config, tts_jobs, stored_key, redo_chunks, cache_key, temp_dir)
+        stale = _cache_key_stale(config, cache_inputs, stored_key, redo_chunks, cache_key, temp_dir)
         if stale and pool is None:
             raise RuntimeError(f"Chapter {idx}: its kept chunks no longer match and no TTS engine is loaded; nothing was deleted.")
         if not _voice_gone(config):
             try:
                 with open(os.path.join(temp_dir, _CHUNK_NOVOICE_KEY_FILE), "w", encoding="utf-8") as kf:
-                    kf.write(_chunk_cache_fingerprint(config, tts_jobs, with_voice=False))
+                    kf.write(_chunk_cache_fingerprint(config, cache_inputs, with_voice=False))
             except OSError as exc:
                 logger.debug("Could not write the voice-free cache key: %s", exc)
         if stale:
@@ -2404,6 +2425,7 @@ def _process_chapter(
             pinned_device=pinned_device,
             completed_chunks=None if resume else [],
             chunk_pauses=[c.pause_after for c in chunks],
+            **({"chunk_styles": styles} if styles else {}),
             verifier=verifier,
             chunks_completed_cb=_chunks_done,
             chunk_flagged_cb=_chunk_flagged,

@@ -6,6 +6,7 @@ on:
       - 'tests/test_narration_*.py'
       - 'audiobook_factory/chunk_planner.py'
       - 'audiobook_factory/pipeline.py'
+      - 'audiobook_factory/chapter_pipeline.py'
       - 'audiobook_factory/tts_providers/indextts_provider.py'
       - 'audiobook_factory/config.py'
       - 'audiobook_factory/extractor_engine.py'
