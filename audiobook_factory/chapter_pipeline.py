@@ -742,7 +742,8 @@ def run_chapter_pipeline(
     os.makedirs(out_dir, exist_ok=True)
 
     # ── Stage A: plan chunks ──────────────────────────────────────────────────
-    owners = [] if chunk_styles else None
+    paced = bool(getattr(config, "narration_pacing", False))
+    owners = [] if chunk_styles or paced else None
     all_chunks, pauses = _expand_chunks(sentences, config.max_len, float(config.pause), chunk_pauses, owners=owners)
     overrides = chunk_text_overrides or {}
     all_chunks = [overrides.get(i, text) for i, text in enumerate(all_chunks)]
@@ -878,14 +879,27 @@ def run_chapter_pipeline(
                 accumulated_audio_paths.clear()
                 accumulated_pauses.clear()
 
+            previous_tail = 0.0
+
             def _drain_in_order() -> None:
-                nonlocal next_expected_index
+                nonlocal next_expected_index, previous_tail
                 while next_expected_index in received_chunks:
                     res = received_chunks.pop(next_expected_index)
                     durations_res[res.chunk_index] = res.duration
+                    if paced:
+                        from audiobook_factory.narration_edges import file_padding, remaining_gap
+
+                        leading, trailing = file_padding(res.audio)
+                        if accumulated_pauses:
+                            # Finalize the preceding gap only once both edges are known.
+                            gap = remaining_gap(accumulated_pauses[-1], previous_tail, leading)
+                            accumulated_pauses[-1] = pauses[res.chunk_index - 1] = gap
+                        previous_tail = trailing
+                        if len(accumulated_audio_paths) >= _PARTIAL_FLUSH_CHUNK_COUNT:
+                            _flush_partial()
                     accumulated_audio_paths.append(res.audio)
                     accumulated_pauses.append(pauses[res.chunk_index])
-                    if len(accumulated_audio_paths) >= _PARTIAL_FLUSH_CHUNK_COUNT:
+                    if not paced and len(accumulated_audio_paths) >= _PARTIAL_FLUSH_CHUNK_COUNT:
                         _flush_partial()
                     next_expected_index += 1
 
@@ -938,6 +952,8 @@ def run_chapter_pipeline(
                     normalized = _master_final(partial_files, out_wav_path, config)
                     if master_info is not None:
                         master_info["normalized"] = normalized
+                        if paced:
+                            master_info["timeline"] = list(zip(owners, all_chunks, pauses))
 
                     if not os.path.exists(out_wav_path) or os.path.getsize(out_wav_path) < 100:
                         raise RuntimeError(f"Mastered chapter audio file was not created or empty at {out_wav_path}")

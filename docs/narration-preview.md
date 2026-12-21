@@ -19,7 +19,7 @@ UTF-8 HTML and XHTML work with the standard library. EPUB uses the existing extr
 
 ## Opt-in chapter pacing
 
-Set `AudiobookConfig(narration_pacing=True)` or include `"narration_pacing": true` in the settings JSON for a fresh generation. The pipeline applies suggested gaps between surviving paragraphs, in seconds. Existing sentence and final pauses remain configured. Generated speech may contain extra silence. Flat sentence lists retain legacy timing.
+Set `AudiobookConfig(narration_pacing=True)` or include `"narration_pacing": true` in the settings JSON for a fresh generation. The pipeline applies suggested gaps between surviving paragraphs, in seconds. Existing sentence and final pauses remain configured. See the gap calculation below. Flat sentence lists retain legacy timing.
 
 ## Extraction and synthesis checkpoint
 
@@ -39,4 +39,10 @@ Select `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`, English and one preset speaker. S
 
 Soft, tense and projected lines receive short delivery instructions appended to the existing style prompt. Neutral rows keep the base prompt. The spoken text and speaker stay unchanged. Each retry derives instructions from the rows being retried. Chapters with split dialogue overrides use single-item dispatch to isolate instructions, which can reduce throughput.
 
-CPU tests check request construction and retry ordering. GPU and listening comparisons are pending. Next steps include acoustic continuity checks and benchmarking directed batches.
+CPU tests check request construction and retry ordering. GPU and listening comparisons are pending. Next steps include pitch and level continuity checks and benchmarking directed batches.
+
+## Accounting for silence in generated speech
+
+With narration pacing enabled, chapter assembly and multi-chunk previews subtract existing trailing and leading silence from each target gap before inserting padding. For example, 100 ms at the end of one clip and 200 ms at the start of the next leave 400 ms to add for a 700 ms target. No speech samples are removed. Existing gaps longer than the target remain intact.
+
+The detector checks up to 600 ms at each edge for samples above 0.00001 in absolute amplitude. It credits at most 500 ms per edge. When both windows are silent it keeps the planned padding. It does not detect room tone or identify breaths. Chapter subtitles and duration estimates use the adjusted gaps. Final chapter padding remains unchanged. The default path skips the extra audio reads.

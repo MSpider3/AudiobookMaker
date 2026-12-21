@@ -2446,6 +2446,11 @@ def _process_chapter(
             log(f"  [Ch{idx}] ❌ No audio was produced. Skipping.")
             return None
 
+        if master_info.get("timeline"):
+            from audiobook_factory.narration_edges import timeline_chunks
+
+            chunks = timeline_chunks(chunks, master_info["timeline"])
+
         # ── Generate Subtitles Asynchronously ─────────────────────────────────
         if config.export_lrc or config.export_srt or config.export_vtt:
             if subtitle_futures is not None and subtitle_futures_lock is not None:
@@ -2545,7 +2550,9 @@ def _preview_chunks(text: str, config: AudiobookConfig) -> list:
         return []
 
 
-def _join_preview_audio(parts: list[bytes | str], pauses: list[float], out_path: str) -> None:
+def _join_preview_audio(
+    parts: list[bytes | str], pauses: list[float], out_path: str, *, paced: bool = False,
+) -> None:
     """Writes the chunk audio of a preview, with its pauses, as one WAV file."""
     import io
 
@@ -2553,14 +2560,24 @@ def _join_preview_audio(parts: list[bytes | str], pauses: list[float], out_path:
 
     pieces: list[Any] = []
     rate = 0
+    previous_tail = 0.0
     for index, part in enumerate(parts):
         data, part_rate = sf.read(io.BytesIO(part) if isinstance(part, (bytes, bytearray)) else part, dtype="float32")
         if data.ndim > 1:
             data = data.mean(axis=1)
         rate = rate or part_rate
+        if paced:
+            from audiobook_factory.narration_edges import edge_padding, remaining_gap
+
+            leading, trailing = edge_padding(data, part_rate)
+        if index:
+            gap = float(pauses[index - 1])
+            if paced:
+                gap = remaining_gap(gap, previous_tail, leading / part_rate)
+            pieces.append(np.zeros(int(rate * max(0.0, gap)), dtype=np.float32))
+        if paced:
+            previous_tail = trailing / part_rate
         pieces.append(data)
-        if index < len(parts) - 1:
-            pieces.append(np.zeros(int(rate * max(0.0, float(pauses[index]))), dtype=np.float32))
     sf.write(out_path, np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float32), rate or 24000)
 
 
@@ -2663,7 +2680,8 @@ def _speak_preview(provider: Any, text: str, config: AudiobookConfig, out_path: 
     results = provider.synthesize_batch(
         texts=[chunk.text for chunk in chunks], voice_ref=voice_bytes, return_bytes=True,
     )
-    _join_preview_audio([audio for audio, _ in results], [c.pause_after for c in chunks], out_path)
+    _join_preview_audio([audio for audio, _ in results], [c.pause_after for c in chunks], out_path,
+                        paced=getattr(config, "narration_pacing", False))
 
 
 def preview_tts(text: str, config: AudiobookConfig) -> bytes | None:
