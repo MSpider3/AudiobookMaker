@@ -1,5 +1,7 @@
 # Narration preview
 
+For the opt-in chapter renderer, editable script, local director, audition notebook and laptop checks, follow the [single-narrator walkthrough](narration-local.md).
+
 Run from the repository root with Python 3.10 or newer.
 
 ```sh

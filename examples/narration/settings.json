@@ -1,0 +1,10 @@
+{
+  "config_version": 8,
+  "language": "English",
+  "tts_provider_name": "qwen",
+  "tts_model_name": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+  "tts_timbre": "Aiden",
+  "tts_options": {"dialogue_delivery": "directed"},
+  "seed": 42,
+  "narration_pacing": true
+}

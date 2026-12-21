@@ -27,4 +27,10 @@ jobs:
         with:
           python-version: '3.10'
       - run: python -m pip install nltk beautifulsoup4 EbookLib numpy soundfile
+      - run: python -m pip install imageio-ffmpeg
+      - name: Provide FFmpeg for the chapter mastering test
+        run: |
+          mkdir -p "$RUNNER_TEMP/audio-bin"
+          ln -s "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$RUNNER_TEMP/audio-bin/ffmpeg"
+          echo "$RUNNER_TEMP/audio-bin" >> "$GITHUB_PATH"
       - run: python -m unittest discover -s tests -p 'test_narration_*.py' -v
