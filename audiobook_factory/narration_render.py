@@ -1,0 +1,192 @@
+"""Render an editable narration plan to a chapter WAV in a standalone process."""
+from __future__ import annotations
+
+import argparse
+import json
+import tempfile
+from collections.abc import Callable
+from dataclasses import asdict, replace
+from hashlib import sha256
+from pathlib import Path
+
+from .config import AudiobookConfig, validate
+from .narration_delivery import delivery_scope
+from .narration_plan import plan_file
+
+_STYLES = ("neutral", "soft", "tense", "projected")
+_INVALID = {"analysis_unavailable", "missing_audio", "unreadable_audio", "empty_audio", "nonfinite_audio", "silent"}
+
+
+def read_script(source: Path, script: Path | None = None) -> list[dict]:
+    """Bind edits to the exact source sequence. Never trust supplied IDs as paths."""
+    rows = [dict(row) for row in plan_file(source)]
+    if not rows:
+        raise ValueError("No spoken paragraphs")
+    if script is None:
+        return rows
+    edits = [json.loads(line) for line in script.read_text(encoding="utf-8-sig").splitlines()
+             if line.strip()]
+    if len(edits) != len(rows):
+        raise ValueError("Script length differs from source")
+    for row, edit in zip(rows, edits):
+        if not isinstance(edit, dict) or any(edit.get(k) != row[k] for k in ("id", "text")):
+            raise ValueError(f"Script differs from source at {row['id']}")
+        for key in ("style", "pause_after_ms", "takes", "take", "spoken_text", "speaker"):
+            if key in edit:
+                row[key] = edit[key]
+        if row["style"] not in _STYLES or not isinstance(row.get("speaker", ""), str):
+            raise ValueError(f"Invalid direction at {row['id']}")
+        for key, low, high in (("pause_after_ms", 0, 10000), ("takes", 1, 3),
+                               ("take", 1, row.get("takes", 1))):
+            if key in row and (type(row[key]) is not int or not low <= row[key] <= high):
+                raise ValueError(f"Invalid {key} at {row['id']}")
+        if "spoken_text" in row:
+            spoken = row["spoken_text"]
+            if not isinstance(spoken, str) or not spoken.strip():
+                raise ValueError(f"Invalid pronunciation at {row['id']}")
+    return rows
+
+
+def _voice(base: AudiobookConfig, palette: Path | None, style: str) -> AudiobookConfig:
+    if palette is not None:
+        if base.tts_provider_name == "qwen" and not base.tts_model_name.lower().endswith("-base"):
+            raise ValueError("Use Qwen Base for a reference palette")
+        if not (palette / "neutral.wav").is_file():
+            raise ValueError("Missing neutral.wav in palette")
+        if style not in _STYLES:
+            raise ValueError("Unknown palette style")
+        wav = palette / f"{style}.wav"
+        if not wav.is_file():
+            wav = palette / "neutral.wav"
+        base = replace(base, voice_preset="", voice_file=str(wav), voice_transcript="")
+    if base.voice_file and not base.voice_transcript:
+        wav = Path(base.voice_file)
+        for sidecar in (Path(str(wav) + ".txt"), wav.with_suffix(".txt")):
+            if sidecar.is_file():
+                words = sidecar.read_text(encoding="utf-8-sig").strip()
+                if words:
+                    return replace(base, voice_transcript=words)
+    return base
+
+
+def _fingerprint(config: AudiobookConfig) -> str:
+    digest = sha256(json.dumps(asdict(config), sort_keys=True).encode())
+    for name in (config.voice_file, config.voice_preset, config.tts_options.get("emo_audio_prompt")):
+        if name and Path(name).is_file():
+            with Path(name).open("rb") as handle:
+                for block in iter(lambda: handle.read(65536), b""):
+                    digest.update(block)
+    return digest.hexdigest()
+
+
+def _synthesize(text: str, config: AudiobookConfig) -> bytes | None:
+    from .pipeline import _prepare_speech_text, preview_tts
+    return preview_tts(_prepare_speech_text(text, config), config)
+
+
+def _take(path: Path, generate: Callable, inspect: Callable) -> dict:
+    if path.is_file():
+        report = inspect(path)
+        if not _INVALID.intersection(report["flags"]):
+            return report
+    audio = generate()
+    if not audio:
+        raise ValueError("Provider returned no audio")
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        staged = Path(folder) / "take.wav"
+        staged.write_bytes(audio)
+        report = inspect(staged)
+        if _INVALID.intersection(report["flags"]):
+            raise ValueError(f"Unusable audio for {path.name}: {report['flags']}")
+        staged.replace(path)
+    return report
+
+
+def render(rows: list[dict], settings: dict, work: Path, *, palette: Path | None = None,
+           synth: Callable | None = None, inspect: Callable | None = None) -> list[dict]:
+    """Cache speech per paragraph and take. Keep assembly timing outside speech keys."""
+    if inspect is None:
+        from .narration_quality import inspect_clip
+        inspect = inspect_clip
+    base = AudiobookConfig.from_dict(settings)
+    validate(base)
+    if synth is None:
+        if base.voice_transcript and palette is None:
+            from .pipeline import _resolve_voice_transcript
+            import logging
+            _resolve_voice_transcript(base, logging.getLogger(__name__).warning)
+        synth = _synthesize
+    if "voicedesign" in base.tts_model_name.lower() and any(r.get("takes", 1) > 1 for r in rows):
+        raise ValueError("Use a fixed voice or clone for multiple takes")
+    work.mkdir(parents=True, exist_ok=True)
+    voices: dict[str, tuple[AudiobookConfig, str]] = {}
+    reports = []
+    for row in rows:
+        style = row["style"]
+        if style not in voices:
+            voice = _voice(base, palette, style)
+            voices[style] = voice, _fingerprint(voice)
+        config, fingerprint = voices[style]
+        text = row.get("spoken_text", row["text"])
+        candidates = []
+        with delivery_scope(style):
+            for take in range(1, row.get("takes", 1) + 1):
+                key = json.dumps(["v1", row["id"], text, style, fingerprint, take])
+                path = work / (sha256(key.encode()).hexdigest() + ".wav")
+                attempt = config
+                if take > 1 and config.seed is not None and int(config.seed) >= 0:
+                    attempt = replace(config, seed=int(config.seed) + take - 1)
+                report = _take(path, lambda: synth(text, attempt), inspect)
+                candidates.append(dict(report, path=str(path), take=take))
+        # Prefer a clean take. Artistic choices belong to the listener.
+        chosen = (candidates[row["take"] - 1] if "take" in row else
+                  min(candidates, key=lambda item: len(item["flags"])))
+        reports.append({**chosen, "flags": list(chosen["flags"]), "id": row["id"],
+                        "pause_after_ms": row["pause_after_ms"], "candidates": candidates})
+    return reports
+
+
+def main() -> None:
+    """Render one source with a flat settings JSON or a saved progress file."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("settings", type=Path)
+    parser.add_argument("output", type=Path)
+    for option in ("script", "palette", "room-tone", "work"):
+        parser.add_argument("--" + option, type=Path)
+    parser.add_argument("--master", action="store_true")
+    parser.add_argument("--check", action="store_true", help="validate without TTS")
+    args = parser.parse_args()
+    rows = read_script(args.source, args.script)
+    raw = json.loads(args.settings.read_text(encoding="utf-8-sig"))
+    settings = raw.get("settings", raw)
+    base = AudiobookConfig.from_dict(settings)
+    validate(base)
+    for style in {row["style"] for row in rows}:
+        _voice(base, args.palette, style)
+    if args.output.suffix.lower() != ".wav":
+        parser.error("output must end in .wav")
+    work = args.work or args.output.with_suffix(".takes")
+    protected = [args.source, args.settings, args.script, args.room_tone, base.voice_file,
+                 base.voice_preset, base.tts_options.get("emo_audio_prompt")]
+    if args.palette:
+        protected.extend(args.palette / f"{style}.wav" for style in _STYLES)
+    targets = {args.output.resolve(), (work / "report.json").resolve()}
+    if any(Path(path).resolve() in targets for path in protected if path):
+        parser.error("use separate files for inputs, output and work report")
+    if args.check:
+        print(f"Validated {len(rows)} paragraphs")
+        return
+    from .narration_quality import continuity
+    from .narration_studio import assemble
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    reports = render(rows, settings, work, palette=args.palette)
+    continuity(reports)
+    (work / "report.json").write_text(json.dumps(reports, indent=2, allow_nan=False),
+                                      encoding="utf-8")
+    assemble([(Path(r["path"]), r["pause_after_ms"]) for r in reports], args.output,
+             room_tone=args.room_tone, master=args.master)
+
+
+if __name__ == "__main__":
+    main()

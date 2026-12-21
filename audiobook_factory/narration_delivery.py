@@ -37,6 +37,8 @@ _QWEN_DIRECTIONS = {
 
 def _dialogue_style(text: str) -> str:
     inherited = _STYLE.get()
+    if inherited == "neutral":
+        return "neutral"
     if inherited is not None and inherited in _EMOTIONS:
         return inherited
     role, style = classify(text)
