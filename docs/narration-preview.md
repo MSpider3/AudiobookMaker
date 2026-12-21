@@ -33,4 +33,10 @@ With IndexTTS selected, choose **Emotion source → directed** or set `tts_optio
 
 Soft delivery uses calm, tense delivery blends anger and fear, and projected delivery blends anger and surprise. These are experimental approximations. A calm vector does not guarantee a whisper. The whole chunk receives the vector, including attribution. When the chapter planner splits one double-quoted line and its short attribution within a paragraph, it assigns direction before dispatch. A separate attribution stays neutral. Multiple quotations and ambiguous tags fall back to individual chunk analysis. The direction follows each chunk index through secondary splitting and retries. Edited chunks use their own text. A changed direction invalidates the chapter’s speech cache. The emotion strength option controls the blend.
 
-CPU tests check request construction. GPU and listening comparisons are pending. Next steps include acoustic continuity checks and support for additional providers.
+## Experimental Qwen CustomVoice dialogue delivery
+
+Select `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`, English and one preset speaker. Set **Dialogue delivery** to **directed** or add `"dialogue_delivery": "directed"` to `tts_options`. This setting defaults to off. Base voice clones, VoiceDesign, 0.6B, Auto language and non-English requests keep their existing behavior.
+
+Soft, tense and projected lines receive short delivery instructions appended to the existing style prompt. Neutral rows keep the base prompt. The spoken text and speaker stay unchanged. Each retry derives instructions from the rows being retried. Chapters with split dialogue overrides use single-item dispatch to isolate instructions, which can reduce throughput.
+
+CPU tests check request construction and retry ordering. GPU and listening comparisons are pending. Next steps include acoustic continuity checks and benchmarking directed batches.

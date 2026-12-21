@@ -320,6 +320,7 @@ class _GenerationPlan:
     call: Callable[..., Any]
     per_item: dict[str, Any]
     shared: dict[str, Any]
+    directed: bool = False
 
     def kwargs_for(self, count: int) -> dict[str, Any]:
         """Keyword arguments for a batch of *count* texts."""
@@ -538,6 +539,11 @@ def _read_local_checkpoint_config(path: str) -> dict[str, Any] | None:
     if data is None or data.get("model_type") != "qwen3_tts":
         return None
     return data
+
+
+def supports_dialogue_direction(model_id: str | None, language: str | None) -> bool:
+    """Whether to plan English dialogue prompts for this exact checkpoint."""
+    return model_id == _MODEL_CUSTOM_1B7 and _canonical_language(language) == "english"
 
 
 def _canonical_language(name: str | None) -> str | None:
@@ -854,6 +860,12 @@ class QwenTTSProvider(BaseTTSProvider):
         supports_voice_preset=True,
         preset_voices=_PRESET_SPEAKERS,
         options=(
+            ProviderOption(
+                key="dialogue_delivery", label="Dialogue delivery", kind="choice", default="off",
+                choices=("off", "directed"),
+                help="Experimental English direction for 1.7B CustomVoice only. "
+                     "Keeps your preset speaker and adds delivery cues to style instructions.",
+            ),
             ProviderOption(
                 key="x_vector_only_mode", label="Speaker embedding only", kind="bool", default=False,
                 help="Clone from the speaker embedding alone and ignore the reference transcript. "
@@ -2061,9 +2073,17 @@ class QwenTTSProvider(BaseTTSProvider):
     ) -> tuple[list[Any], int]:
         """Runs one upstream forward pass and returns mono float32 waveforms."""
         self._seed(seed_offset)
+        call_options = plan.kwargs_for(len(texts))
+        if plan.directed:
+            from audiobook_factory.narration_delivery import qwen_instructions
+
+            # Recompute for the actual rows on each retry or OOM split.
+            instructions = qwen_instructions(texts, plan.per_item.get("instruct", ""))
+            if any(instructions):
+                call_options["instruct"] = instructions
         wavs, sample_rate = plan.call(
             text=list(texts),
-            **plan.kwargs_for(len(texts)),
+            **call_options,
             **self._generation_kwargs(max_new_tokens),
         )
         if len(wavs) != len(texts):
@@ -2198,7 +2218,12 @@ class QwenTTSProvider(BaseTTSProvider):
                     "[QwenTTS] voice_preset is ignored by CustomVoice checkpoints (speaker: %s).",
                     per_item["speaker"],
                 )
-            plan = _GenerationPlan(self._model.generate_custom_voice, per_item, shared)
+            directed = (
+                self.option("dialogue_delivery") == "directed"
+                and supports_dialogue_direction(self._loaded_model_name, language)
+                and getattr(self._model.model, "tts_model_size", "") != "0b6"
+            )
+            plan = _GenerationPlan(self._model.generate_custom_voice, per_item, shared, directed=directed)
         elif model_type == "voice_design":
             self._warn_once(
                 "design-per-chunk",

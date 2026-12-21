@@ -1833,11 +1833,18 @@ def _stash_cover_image(config: AudiobookConfig, log: Callable[[str], None]) -> A
 
 
 def _directed_styles(config: AudiobookConfig, chunks: list) -> list[str | None] | None:
-    """Freeze IndexTTS dialogue direction in reading order before dispatch."""
-    if (getattr(config, "tts_options", None) or {}).get("emotion_mode") != "directed":
+    """Freeze supported dialogue direction in reading order before dispatch."""
+    options = getattr(config, "tts_options", None) or {}
+    if options.get("emotion_mode") != "directed" and options.get("dialogue_delivery") != "directed":
         return None
     from audiobook_factory.tts_providers.registry import canonical_name
-    if canonical_name(config.tts_provider_name) != "indextts":
+
+    name = canonical_name(config.tts_provider_name)
+    if name == "qwen" and options.get("dialogue_delivery") == "directed":
+        from audiobook_factory.tts_providers.qwen_provider import supports_dialogue_direction
+        if not supports_dialogue_direction(config.tts_model_name, config.language):
+            return None
+    elif name != "indextts" or options.get("emotion_mode") != "directed":
         return None
     from audiobook_factory.narration_continuity import dialogue_styles
     styles = dialogue_styles([c.text for c in chunks], [c.paragraph_end for c in chunks])
