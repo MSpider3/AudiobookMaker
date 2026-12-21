@@ -201,6 +201,7 @@ def plan_chunks(
     pack_sentences: bool = True,
     narration_pacing: bool = False,
     narration_cues: dict[str, tuple[str, list[tuple[int, int]]]] | None = None,
+    source_text: str | None = None,
 ) -> list[SpeechChunk]:
     """Plans the TTS chunks for one chapter.
 
@@ -224,6 +225,10 @@ def plan_chunks(
 
     narration_pacing : bool
         Use English scene, heading and dialogue gaps on structured text.
+    narration_cues : dict, optional
+        Extracted scene transitions and paragraph-relative emphasis spans.
+    source_text : str, optional
+        Chapter before pronunciation and speech normalization.
 
     Returns
     -------
@@ -241,6 +246,10 @@ def plan_chunks(
             from audiobook_factory.narration_plan import plan
 
             rows = plan(text)
+            if narration_cues and source_text is not None and source_text != text:
+                from audiobook_factory.narration_alignment import align_cues
+
+                narration_cues = align_cues(source_text, [row["text"] for row in rows], narration_cues)
             if narration_cues:
                 counts = Counter(row["text"] for row in rows)
                 for row, following in zip(rows, rows[1:]):
@@ -274,6 +283,13 @@ def plan_chunks(
             spans = narration_cues[paragraph][1]
         pieces = _rejoin_dialogue_tags(pieces, limit)
         groups = _pack(pieces, limit) if pack_sentences else [(p,) for p in pieces]
+        if spans:
+            packed = join_sentences([join_sentences(group) for group in groups])
+            if packed != paragraph:
+                from audiobook_factory.narration_alignment import remap_spans
+
+                spans = remap_spans(paragraph, packed, spans)
+                paragraph = packed
         for position, group in enumerate(groups):
             last = position == len(groups) - 1
             spoken = join_sentences(group)
