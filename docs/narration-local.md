@@ -44,6 +44,7 @@ From a checkout of the narration code with Python 3.10 or later, run these comma
 git rev-parse HEAD
 python3 -m venv .venv-preview
 .venv-preview/bin/python -m pip install nltk beautifulsoup4 EbookLib numpy soundfile regex
+.venv-preview/bin/python -m nltk.downloader -q punkt punkt_tab
 ffmpeg -version
 .venv-preview/bin/python -m unittest discover -s tests -p 'test_narration_*.py' -v
 .venv-preview/bin/python -m audiobook_factory.narration_rehearsal examples/narration/scene.html examples/narration/settings.json check01
@@ -65,6 +66,10 @@ The second command is optional. It requires llama-cpp-python and a local instruc
 Use UTF-8 JSONL, one row per spoken paragraph. Preserve id, text and order. Edit style (neutral, soft, tense, projected), pause_after_ms (0–10000), takes (1–3) and optionally take (1-based). A speaker label never switches voices. For the metal sense of “lead”, add a spoken_text field containing the entire paragraph with “led” substituted. Compare against the original as this manual field can change the words spoken. The existing pronunciation_map and speech normalizer still run. An entire paragraph gets one style, including any attribution. Emphasis can inform the director but does not force word-level stress.
 
 ## 3. Listen on Kaggle, Colab or a local GPU
+
+Open [the audition notebook](../examples/narration/audition.ipynb). Keep `SPEAK = False` for the first pass. A fresh cloud runtime clones the draft branch. To reproduce a specific revision, set `PINNED_SHA` to the full 40-character commit hash. An existing checkout stays on its current revision. Check the recorded SHA and dirty flag before comparing runs.
+
+For speech, select a GPU runtime and set `SPEAK = True`. Set `OUT_ROOT_OVERRIDE` to persistent storage if needed. The notebook samples GPU memory every half second during synthesis. This can miss short peaks. Save the trial directory before closing the runtime. Score both players before enabling `REVEAL_KEY` in the configuration and rerunning the final cell.
 
 Use the repository root in a configured TTS environment. On a fresh Linux machine the project installer is ./install.sh. On a notebook use the existing provider setup and put the checkout on the working path. Keep inputs and output in writable persistent storage. Start with the example English Qwen 1.7B CustomVoice preset. The scripts run sequentially in separate processes. The sample does not require a cloned reference.
 
