@@ -25,7 +25,7 @@ class GapTests(TestCase):
 
     def test_cached_chapter_across_partial_boundary(self):
         import soundfile as sf
-        from test_narration_worker import _worker_module
+        from tests.test_narration_worker import _worker_module
 
         worker = _worker_module()
         rate = 8000

@@ -316,6 +316,7 @@ def list_chunks(
     chapter = ExtractedChapter(
         num=num, title=str(entry.get("title", "")),
         text=str(entry.get("text") or ""), sentences=list(entry.get("sentences") or []),
+        narration_cues=entry.get("narration_cues") or {},
     )
     planned = (planner or planned_chunk_texts)(config, chapter)
     overrides, _stale = resolve_overrides(edits_of(entry, config.max_len), planned)

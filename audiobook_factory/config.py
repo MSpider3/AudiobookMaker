@@ -232,6 +232,9 @@ class AudiobookConfig:
     # ── Pronunciation fixes ───────────────────────────────────────────────────
     # { regex_pattern: replacement }  applied before TTS
     pronunciation_map:   dict  = field(default_factory=dict)
+    narration_script: list[dict] | None = field(default=None, repr=False)
+    contextual_pronunciation: bool = False
+    narration_dictionary: list[dict] = field(default_factory=list, repr=False)
 
     @classmethod
     def from_dict(cls, data: dict) -> "AudiobookConfig":
@@ -337,6 +340,13 @@ def validate(config: AudiobookConfig) -> None:
     ValueError
         Naming the first invalid field, its value and what is accepted.
     """
+    if getattr(config, "narration_script", None) is not None and not isinstance(config.narration_script, list):
+        raise ValueError("narration_script must be a list of reviewed rows")
+    if type(getattr(config, "contextual_pronunciation", False)) is not bool:
+        raise ValueError("contextual_pronunciation must be a boolean")
+    if getattr(config, "narration_dictionary", []) != []:
+        from .narration_pronunciation import validate_entries
+        validate_entries(config.narration_dictionary)
     if not isinstance(config.quantization, str) or config.quantization not in _VALID_QUANTIZATION_MODES:
         raise ValueError(
             f"Invalid quantization mode '{config.quantization}'. "

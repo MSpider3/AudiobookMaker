@@ -77,6 +77,18 @@ class NarrationRenderTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     read_script(self.source, self.script)
 
+    def test_dictionary_edit_keeps_explicit_pronunciation_and_unaffected_cache(self):
+        first, second = plan_file(self.source)
+        rows = [first, dict(second, spoken_text="I will lead.")]
+        entry = dict(term="Saoirse", rendering="Seer-sha", source="book", locale="en",
+                     confidence=1, approved=True, locked=False)
+        for spelling in ("Seer-sha", "Sur-sha"):
+            entry["rendering"] = spelling
+            render(rows, {"narration_dictionary": [entry]}, self.work, synth=self.synth, inspect=self.inspect)
+        self.assertEqual([text for text, _ in self.calls], [
+            "Seer-sha opened the door.", "I will lead.", "Sur-sha opened the door.",
+        ])
+
     def test_script_rejects_invalid_performance_edits(self):
         first, second = plan_file(self.source)
         invalid_edits = [

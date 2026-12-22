@@ -100,6 +100,7 @@ _CANCELLED_ERRORS: tuple[type[BaseException], ...] = (CancelledError, asyncio.Ca
 _CHUNK_CACHE_KEY_FILE: str = "chunk_cache.key"
 _VOICE_DIR_NAME: str = "voice"
 _CHUNK_NOVOICE_KEY_FILE: str = "chunk_cache_novoice.key"
+_NARRATION_CACHE_FILE: str = "narration_chunks.json"
 # Sidecar in each chapter temp dir recording what its cached chunk WAVs were
 # synthesized from, so a resume never splices in audio made from other
 # text, another voice, or different TTS settings.
@@ -356,6 +357,8 @@ def _gpus_wanted(chapter: ExtractedChapter, config: AudiobookConfig, batch_size:
     """
     from audiobook_factory.chunk_planner import plan_chunks
 
+    if getattr(chapter, "narration_chunks", None) is not None:
+        return max(1, min(device_count, -(-len(chapter.narration_chunks) // max(1, batch_size))))
     try:
         chunks = len(plan_chunks(
             chapter.text, getattr(chapter, "sentences", None), config.max_len,
@@ -592,6 +595,18 @@ def _run_pipeline(
     """
     _validate_config(config)
 
+    numbered = _number_chapters(without_credits(chapters))
+    if config.narration_script is not None or config.contextual_pronunciation or config.narration_dictionary:
+        from .narration_book import book_rows, plan_rows, validate_book
+
+        script = config.narration_script
+        reviewed = validate_book(numbered, script, config.language) if script is not None else None
+        planned = []
+        for num, chapter in numbered:
+            rows = reviewed[num] if reviewed is not None else book_rows([(num, chapter)], config.language)
+            planned.append((num, dataclasses.replace(chapter, num=num, narration_chunks=plan_rows(rows, config))))
+        numbered = planned
+
     from audiobook_factory.preflight import run_preflight_checks, PreflightError
 
     recommended_dtype = "float16"
@@ -672,7 +687,7 @@ def _run_pipeline(
     # ── Build per-chapter tasks ───────────────────────────────────────────────
     # Chapters reloaded from a progress file already hold earlier credit entries
     # (number 0 would make _number_chapters renumber the whole book).
-    tasks = add_credit_tasks(_number_chapters(without_credits(chapters)), config)
+    tasks = add_credit_tasks(numbered, config)
     total = len(tasks)
     redo = {int(n) for n in (getattr(config, "redo_chapters", None) or []) if re.fullmatch(r"-?[0-9]+", str(n).strip())}
 
@@ -697,7 +712,17 @@ def _run_pipeline(
     progress_data["voice_file"] = previous.get("voice_file") or getattr(config, "voice_file", "")
     # The settings of the latest run win, so a later CLI resume uses them.
     progress_data["settings"] = settings_dict or previous.get("settings") or {}
-    progress_data["chapters"] = _reconcile_chapter_entries(previous.get("chapters", []), tasks)
+    rows = settings_dict.get("narration_script")
+    prior = (previous.get("settings") or {}).get("narration_script")
+    if rows and isinstance(prior, list) and previous.get("book_title") == config.book_title:
+        # A selection exported for correction must not discard other chapters' edits.
+        supplied = {row["chapter"] for row in rows}
+        retained = [row for row in prior if isinstance(row, dict)
+                    and type(row.get("chapter")) is int and row["chapter"] not in supplied]
+        if retained:
+            settings_dict["narration_script"] = sorted(rows + retained, key=lambda row: row["chapter"])
+    narration_keys = _narration_keys(config, tasks)
+    progress_data["chapters"] = _reconcile_chapter_entries(previous.get("chapters", []), tasks, narration_keys)
     try:
         write_progress_file(prog_path_out, progress_data)
     except OSError as e:
@@ -1258,9 +1283,31 @@ def _title_key(title: str) -> str:
     return " ".join((core or "").split())
 
 
+def _narration_keys(config: AudiobookConfig, tasks: list) -> dict[int, str]:
+    """Detect edits before completed chapter and single-file shortcuts."""
+    if config.narration_script is None and not (config.contextual_pronunciation or config.narration_dictionary):
+        return {}
+    voice = _chunk_cache_fingerprint(config, _review_settings(config))
+    output = [config.output_format, config.bitrate_kbps, config.channels, config.sample_rate,
+              config.lufs, config.true_peak, config.export_srt, config.export_lrc, config.export_vtt,
+              config.export_text, config.author, config.book_title, config.narrator, config.narration_pacing,
+              config.series, config.series_index, config.year, config.description, config.single_file_mode]
+    if config.cover_image and os.path.isfile(config.cover_image):
+        output.append(hashlib.sha256(Path(config.cover_image).read_bytes()).hexdigest())
+    keys = {}
+    for num, chapter in tasks:
+        chunks = _plan_chapter_chunks(config, chapter)[2]
+        plan = [(c.text, c.pause_after, getattr(c, "row_id", None), getattr(c, "display", None),
+                 getattr(c, "takes", 1), getattr(c, "take", None)) for c in chunks]
+        payload = [voice, output, num, chapter.title, plan, _directed_styles(config, chunks)]
+        keys[num] = hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
+    return keys
+
+
 def _reconcile_chapter_entries(
     previous: list[dict],
     tasks: list[tuple[int, ExtractedChapter]],
+    narration_keys: dict[int, str] | None = None,
 ) -> list[dict]:
     """Rebuilds the progress file's chapter list for the chapters of this run.
 
@@ -1291,6 +1338,10 @@ def _reconcile_chapter_entries(
             "text": chapter.text,
             "sentences": chapter.sentences,
         }
+        if getattr(chapter, "narration_cues", None):
+            entry["narration_cues"] = chapter.narration_cues
+        if narration_keys and num in narration_keys:
+            entry["narration_key"] = narration_keys[num]
         if match is not None:
             used.add(id(match))
             entry["status"] = match.get("status", "pending")
@@ -1299,6 +1350,8 @@ def _reconcile_chapter_entries(
                     entry[key] = match[key]
             if str(match.get("num")) == str(num):
                 entry["completed_chunks"] = list(match.get("completed_chunks", []))
+            if narration_keys is not None and match.get("narration_key") != entry.get("narration_key"):
+                entry.update(status="pending", completed_chunks=[])
         reconciled.append(entry)
 
     taken = {str(num) for num, _ in tasks}
@@ -1533,7 +1586,17 @@ def _subtitle_cues(
     speed = post_speed if post_speed and post_speed > 0 else 1.0
     cues: list[tuple[float, float, str]] = []
     cursor = 0.0
+    last_row = None
     for job, duration in zip(tts_jobs, chunk_durations):
+        if getattr(job, "row_id", None):
+            end = (cursor + duration) / speed
+            if job.row_id == last_row:
+                cues[-1] = (cues[-1][0], end, job.display)
+            else:
+                cues.append((cursor / speed, end, job.display))
+            last_row = job.row_id
+            cursor += duration + job.pause_after
+            continue
         if isinstance(job, str):
             sentences: tuple[str, ...] = (job,)
             pause_after = default_pause
@@ -1846,14 +1909,30 @@ def _directed_styles(config: AudiobookConfig, chunks: list) -> list[str | None] 
             return None
     elif name != "indextts" or options.get("emotion_mode") != "directed":
         return None
+    if config.narration_script is not None and chunks and getattr(chunks[0], "row_id", None):
+        return [chunk.style for chunk in chunks]
     from audiobook_factory.narration_continuity import dialogue_styles
     styles = dialogue_styles([c.text for c in chunks], [c.paragraph_end for c in chunks])
     return styles if any(styles) else None
 
 
-def _cache_inputs(jobs: list[str], styles: list[str | None] | None) -> list[str]:
-    """Include delivery in both cache keys while preserving undirected keys."""
-    return jobs if styles is None else [json.dumps([text, style]) for text, style in zip(jobs, styles)]
+def _review_settings(config: AudiobookConfig) -> list[str]:
+    """Changes that affect physical splits or which takes pass verification."""
+    return [json.dumps(["reviewed", config.max_len, config.sample_rate, config.verify_chunks,
+                        config.verify_max_retries, config.verify_asr_model, config.verify_max_wer,
+                        config.verify_voice, config.verify_min_voice_similarity])]
+
+
+def _cache_inputs(config: AudiobookConfig, chunks: list, styles: list[str | None] | None) -> list[str]:
+    """Keep classic keys stable and include take choices in both reviewed keys."""
+    if chunks and getattr(chunks[0], "row_id", None):
+        return _review_settings(config) + [
+            json.dumps([c.text, styles[i] if styles else None, c.takes, c.take])
+            for i, c in enumerate(chunks)
+        ]
+    return [c.text for c in chunks] if styles is None else [
+        json.dumps([c.text, style]) for c, style in zip(chunks, styles)
+    ]
 
 
 def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str], with_voice: bool = True) -> str:
@@ -1961,6 +2040,16 @@ def _plan_chapter_chunks(config: AudiobookConfig, chapter: ExtractedChapter) -> 
     """
     from audiobook_factory.chunk_planner import plan_chunks
 
+    if getattr(chapter, "narration_chunks", None) is not None:
+        return chapter.text, chapter.sentences, chapter.narration_chunks
+    if (config.narration_script is not None or config.contextual_pronunciation or config.narration_dictionary
+            ) and not is_credit_entry(chapter.title, chapter.num, chapter.text):
+        from .narration_book import book_rows, plan_rows, validate_book
+
+        tasks = [(chapter.num, chapter)]
+        rows = (book_rows(tasks, config.language) if config.narration_script is None else
+                validate_book(tasks, config.narration_script, config.language)[chapter.num])
+        return chapter.text, chapter.sentences, plan_rows(rows, config)
     text = _prepare_speech_text(chapter.text or "", config)
     sentences = None
     if not text.strip() and chapter.sentences:
@@ -2028,7 +2117,7 @@ def _flagged_redo_problem(
     # The key hashes the planned text, never an edit (see chunk_store), so edits can't invalidate it.
     chunks = _plan_chapter_chunks(config, chapter)[2]
     tts_jobs = [c.text for c in chunks]
-    cache_inputs = _cache_inputs(tts_jobs, _directed_styles(config, chunks))
+    cache_inputs = _cache_inputs(config, chunks, _directed_styles(config, chunks))
     # Chunk files and flag indices are numbered after the chapter pipeline's own split.
     chunk_count = len(_expand_chunks(tts_jobs, config.max_len, float(config.pause))[0])
     if (redo_chunks == [] and _voice_gone(config)
@@ -2064,7 +2153,7 @@ def _prune_chapter_temp_dir(temp_dir: str, idx: int, keep_chunks: bool) -> None:
         for name in os.listdir(temp_dir):
             if chunk_store.is_chunk_file(name, idx):
                 kept += 1
-            elif name not in (_CHUNK_CACHE_KEY_FILE, _CHUNK_NOVOICE_KEY_FILE):
+            elif name not in (_CHUNK_CACHE_KEY_FILE, _CHUNK_NOVOICE_KEY_FILE, _NARRATION_CACHE_FILE, "narration_takes"):
                 target = os.path.join(temp_dir, name)
                 if os.path.isdir(target):
                     shutil.rmtree(target, ignore_errors=True)
@@ -2252,10 +2341,13 @@ def _encode_chapter(
     _tag_series(config, out_path, fmt)
 
 
-def _prepare_speech_text(text: str, config: AudiobookConfig) -> str:
+def _prepare_speech_text(text: str, config: AudiobookConfig, *, contextual: bool = True) -> str:
     """Applies the user's pronunciation fixes, then written-form → spoken-form rules."""
     if config.pronunciation_map:
         text = _apply_pronunciation(text, config.pronunciation_map)
+    if contextual and (config.contextual_pronunciation or config.narration_dictionary):
+        from .narration_pronunciation import resolve_pronunciation
+        text = resolve_pronunciation(text, config.language, config.narration_dictionary)
     if getattr(config, "normalize_speech_text", True):
         try:
             from audiobook_factory.speech_text import normalize_for_speech
@@ -2355,7 +2447,7 @@ def _process_chapter(
 
         # ── Validate the chunk cache against what is about to be synthesized ──
         styles = _directed_styles(config, chunks)
-        cache_inputs = _cache_inputs(tts_jobs, styles)
+        cache_inputs = _cache_inputs(config, chunks, styles)
         cache_key = _chunk_cache_fingerprint(config, cache_inputs)
         cache_key_path = os.path.join(temp_dir, _CHUNK_CACHE_KEY_FILE)
         stored_key = ""
@@ -2373,6 +2465,14 @@ def _process_chapter(
                     kf.write(_chunk_cache_fingerprint(config, cache_inputs, with_voice=False))
             except OSError as exc:
                 logger.debug("Could not write the voice-free cache key: %s", exc)
+        takes = [(c.takes, c.take) for c in chunks] if getattr(chunks[0], "row_id", None) else []
+        if takes and not _voice_gone(config):
+            from .narration_book import reconcile_cache
+
+            stale = reconcile_cache(
+                Path(temp_dir) / _NARRATION_CACHE_FILE, idx, stored_key, cache_key,
+                _chunk_cache_fingerprint(config, _review_settings(config)), chunks, styles, config.max_len, redo_chunks,
+            )
         if stale:
             removed = _clear_chunk_cache()
             if removed and resume:
@@ -2380,13 +2480,14 @@ def _process_chapter(
                     f"  [Ch{idx}] Cached chunks were made from different text, voice or "
                     f"TTS settings — discarding {removed} and re-synthesizing."
                 )
+        elif redo_chunks:
+            chunk_store.remove_chunks(temp_dir, idx, redo_chunks)
+        if stored_key != cache_key and not _voice_gone(config):
             try:
                 with open(cache_key_path, "w", encoding="utf-8") as kf:
                     kf.write(cache_key)
             except OSError as exc:
                 logger.warning("[Ch%d] Could not write chunk cache key: %s", idx, exc)
-        elif redo_chunks:
-            chunk_store.remove_chunks(temp_dir, idx, redo_chunks)
 
         # ── Synthesis ─────────────────────────────────────────────────────────
         voice_bytes = b""
@@ -2417,6 +2518,12 @@ def _process_chapter(
 
         chapter_wav_path = os.path.join(temp_dir, "chapter_mastered.wav")
         master_info: dict = {}
+        run_config = config
+        if takes or redo_chunks is not None:
+            run_config = dataclasses.replace(
+                config, narration_pacing=config.narration_pacing or bool(takes),
+                resume_incomplete_chunks=config.resume_incomplete_chunks or redo_chunks is not None,
+            )
         chunk_durations = run_chapter_pipeline(
             sentences=tts_jobs,
             voice_ref=voice_bytes,
@@ -2424,7 +2531,7 @@ def _process_chapter(
             out_dir=temp_dir,
             chapter_index=idx,
             # A redo always resumes from the cache, whatever resume_incomplete_chunks says.
-            config=dataclasses.replace(config, resume_incomplete_chunks=True) if redo_chunks is not None else config,
+            config=run_config,
             pool=pool,
             cancel_token=cancel,
             log_callback=log,
@@ -2433,6 +2540,7 @@ def _process_chapter(
             completed_chunks=None if resume else [],
             chunk_pauses=[c.pause_after for c in chunks],
             **({"chunk_styles": styles} if styles else {}),
+            **({"chunk_takes": takes} if any(count > 1 for count, _ in takes) else {}),
             verifier=verifier,
             chunks_completed_cb=_chunks_done,
             chunk_flagged_cb=_chunk_flagged,

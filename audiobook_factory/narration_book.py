@@ -1,0 +1,177 @@
+"""Bind reviewed JSONL to extracted chapters before parallel synthesis."""
+from __future__ import annotations
+
+import json
+import shutil
+from collections import Counter
+from dataclasses import dataclass, replace
+from hashlib import sha256
+from pathlib import Path
+
+from .chunk_planner import SpeechChunk, plan_chunks
+from .config import AudiobookConfig
+from .narration_memory import infer_speaker
+from .narration_plan import plan
+from .narration_render import validate_rows
+from .text_extractor import ExtractedChapter
+
+_FIELDS: frozenset[str] = frozenset({
+    "chapter", "id", "text", "role", "emphasis", "style", "speaker",
+    "character_id", "locked", "spoken_text", "pause_after_ms", "take", "takes",
+})
+
+
+@dataclass(frozen=True)
+class NarratedChunk(SpeechChunk):
+    """Speech may span several requests while sharing one original subtitle."""
+
+    row_id: str = ""
+    display: str = ""
+    style: str = "neutral"
+    takes: int = 1
+    take: int | None = None
+
+
+def read_book_script(path: str | Path) -> list[dict]:
+    """Read JSONL without interpreting any field as a local file path."""
+    rows = []
+    with open(path, encoding="utf-8-sig") as stream:
+        for number, line in enumerate(stream, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError) as exc:
+                raise ValueError(f"line {number}: invalid JSON") from exc
+            if not isinstance(row, dict):
+                raise ValueError(f"line {number}: expected a JSON object")
+            rows.append(row)
+    return rows
+
+
+def book_rows(tasks: list[tuple[int, ExtractedChapter]], language: str = "English") -> list[dict]:
+    """Generate chapter-scoped anchors from the actual extraction, excluding credits."""
+    result = []
+    for num, chapter in tasks:
+        rows = plan(chapter.text if (chapter.text or "").strip() else " ".join(chapter.sentences or []))
+        counts = Counter(r["text"] for r in rows)
+        for i, source in enumerate(rows):
+            text = source["text"]
+            row = dict(source, chapter=num, id=f"{num}:{source['id']}")
+            if language.lower().split("-")[0] not in ("english", "en", "eng"):
+                row["style"] = "neutral"
+            elif source["role"] == "dialogue" and (speaker := infer_speaker(text)):
+                row["speaker"] = speaker
+            cues = chapter.narration_cues
+            if counts[text] == 1 and text in cues:
+                following, spans = cues[text]
+                if following and i + 1 < len(rows) and rows[i + 1]["text"] == following:
+                    row["pause_after_ms"] = 2000
+                if spans:
+                    row["emphasis"] = spans
+            result.append(row)
+    return result
+
+
+def validate_book(tasks: list[tuple[int, ExtractedChapter]], edits: list[dict],
+                  language: str = "English") -> dict[int, list[dict]]:
+    """Validate selected chapters in reading order, permitting a full script on subset runs."""
+    grouped = {num: [] for num, _ in tasks}
+    selected = []
+    for edit in edits:
+        if not isinstance(edit, dict) or type(edit.get("chapter")) is not int or edit["chapter"] < 1:
+            raise ValueError("Each narration row requires a positive chapter number")
+        if edit.keys() - _FIELDS:
+            raise ValueError("Unknown narration script field")
+        if (not isinstance(edit.get("id"), str) or not edit["id"].startswith(f"{edit['chapter']}:")
+                or not isinstance(edit.get("text"), str) or type(edit.get("locked", False)) is not bool
+                or not isinstance(edit.get("character_id", ""), str)):
+            raise ValueError("Invalid chapter anchor or narration metadata")
+        if edit["chapter"] in grouped:
+            selected.append(edit)
+    expected = book_rows(tasks, language)
+    if not expected:
+        raise ValueError("No spoken paragraphs in selected chapters")
+    for row, edit in zip(validate_rows(expected, selected), selected):
+        if edit.get("role", row["role"]) != row["role"]:
+            raise ValueError(f"Cannot change source role at {row['id']}")
+        for key in ("locked", "character_id"):
+            if key in edit:
+                row[key] = edit[key]
+        grouped[row["chapter"]].append(row)
+    for num, rows in grouped.items():
+        if not rows:
+            raise ValueError(f"No spoken paragraphs in chapter {num}")
+    return grouped
+
+
+def plan_rows(rows: list[dict], config: AudiobookConfig) -> list[NarratedChunk]:
+    """Keep row boundaries and reuse the existing engine-aware sentence packer."""
+    from .pipeline import _prepare_speech_text
+
+    result = []
+    for row in rows:
+        if row.get("takes", 1) > 1 and "voicedesign" in config.tts_model_name.lower():
+            raise ValueError("Use a fixed voice or clone for multiple takes")
+        spoken = _prepare_speech_text(row.get("spoken_text", row["text"]), config,
+                                      contextual="spoken_text" not in row)
+        cues = {row["text"]: ("", row["emphasis"])} if row.get("emphasis") else None
+        pieces = plan_chunks(spoken, None, config.max_len, config.pause, config.pause,
+                             pack_sentences=config.pack_sentences, narration_pacing=bool(cues),
+                             narration_cues=cues, source_text=row["text"])
+        if not pieces:
+            raise ValueError(f"No speech left for row {row['id']}")
+        for piece in pieces:
+            result.append(NarratedChunk(
+                **vars(piece), row_id=row["id"], display=row["text"], style=row["style"],
+                takes=row.get("takes", 1), take=row.get("take"),
+            ))
+        gap = row["pause_after_ms"] / 1000
+        if config.narration_script is None and not config.narration_pacing:
+            gap = config.para_pause
+        result[-1] = replace(result[-1], pause_after=gap)
+    if result and config.narration_script is None:
+        result[-1] = replace(result[-1], pause_after=config.pause)
+    return result
+
+
+def reconcile_cache(path: Path, chapter: int, stored: str, current: str, voice: str,
+                    chunks: list[NarratedChunk], styles: list[str | None] | None,
+                    max_len: int, redo: list[int] | None) -> bool:
+    """Keep the same physical speech only when both the manifest and chapter key agree."""
+    from . import chunk_store
+    from .chapter_pipeline import _expand_chunks
+    from .narration_director import _atomic_write
+
+    owners = []
+    texts, _ = _expand_chunks([c.text for c in chunks], max_len, 0, owners=owners)
+    hashes = [sha256(json.dumps([voice, text, styles[i] if styles else None]).encode()).hexdigest()
+              for text, i in zip(texts, owners)]
+    choices = [[chunks[i].takes, chunks[i].take] for i in owners]
+    try:
+        old = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        old = None
+    valid = (stored and isinstance(old, dict) and old.get("key") == stored
+             and isinstance(old.get("chunks"), list) and isinstance(old.get("choices"), list)
+             and len(old["chunks"]) == len(old["choices"]))
+    candidates = path.parent / "narration_takes"
+    if valid:
+        previous = old["chunks"]
+        changed = {i for i, digest in enumerate(previous) if i >= len(hashes) or hashes[i] != digest}
+        changed.update(range(len(previous), len(hashes)))
+        changed.update(redo or [])
+        for index in changed:
+            folder = candidates / str(index)
+            if folder.exists():
+                shutil.rmtree(folder)
+        # Switching between existing takes needs a new final chunk, not new candidates.
+        changed.update(i for i, pair in enumerate(zip(old["choices"], choices)) if pair[0] != pair[1])
+        chunk_store.remove_chunks(str(path.parent), chapter, list(changed))
+        if any(chunk_store.existing_chunk(str(path.parent), chapter, i) for i in changed):
+            raise OSError("Could not invalidate stale narration audio")
+    elif candidates.exists():
+        shutil.rmtree(candidates)
+    with _atomic_write(path) as stream:
+        json.dump({"key": current, "chunks": hashes, "choices": choices}, stream)
+    return not valid and stored != current

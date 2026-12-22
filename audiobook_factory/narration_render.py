@@ -26,6 +26,11 @@ def read_script(source: Path, script: Path | None = None) -> list[dict]:
         return rows
     edits = [json.loads(line) for line in script.read_text(encoding="utf-8-sig").splitlines()
              if line.strip()]
+    return validate_rows(rows, edits)
+
+
+def validate_rows(rows: list[dict], edits: list[dict]) -> list[dict]:
+    """Apply supported edits to a fresh source plan in exact reading order."""
     if len(edits) != len(rows):
         raise ValueError("Script length differs from source")
     for row, edit in zip(rows, edits):
@@ -70,18 +75,15 @@ def _voice(base: AudiobookConfig, palette: Path | None, style: str) -> Audiobook
 
 
 def _fingerprint(config: AudiobookConfig) -> str:
-    digest = sha256(json.dumps(asdict(config), sort_keys=True).encode())
+    # The key already contains the final spoken text of this paragraph.
+    voice = replace(config, narration_script=None, narration_dictionary=[], contextual_pronunciation=False)
+    digest = sha256(json.dumps(asdict(voice), sort_keys=True).encode())
     for name in (config.voice_file, config.voice_preset, config.tts_options.get("emo_audio_prompt")):
         if name and Path(name).is_file():
             with Path(name).open("rb") as handle:
                 for block in iter(lambda: handle.read(65536), b""):
                     digest.update(block)
     return digest.hexdigest()
-
-
-def _synthesize(text: str, config: AudiobookConfig) -> bytes | None:
-    from .pipeline import _prepare_speech_text, preview_tts
-    return preview_tts(_prepare_speech_text(text, config), config)
 
 
 def _take(path: Path, generate: Callable, inspect: Callable) -> dict:
@@ -105,6 +107,8 @@ def _take(path: Path, generate: Callable, inspect: Callable) -> dict:
 def render(rows: list[dict], settings: dict, work: Path, *, palette: Path | None = None,
            synth: Callable | None = None, inspect: Callable | None = None) -> list[dict]:
     """Cache speech per paragraph and take. Keep assembly timing outside speech keys."""
+    from .pipeline import _prepare_speech_text
+
     if inspect is None:
         from .narration_quality import inspect_clip
         inspect = inspect_clip
@@ -115,7 +119,8 @@ def render(rows: list[dict], settings: dict, work: Path, *, palette: Path | None
             from .pipeline import _resolve_voice_transcript
             import logging
             _resolve_voice_transcript(base, logging.getLogger(__name__).warning)
-        synth = _synthesize
+        from .pipeline import preview_tts
+        synth = preview_tts
     if "voicedesign" in base.tts_model_name.lower() and any(r.get("takes", 1) > 1 for r in rows):
         raise ValueError("Use a fixed voice or clone for multiple takes")
     work.mkdir(parents=True, exist_ok=True)
@@ -127,7 +132,8 @@ def render(rows: list[dict], settings: dict, work: Path, *, palette: Path | None
             voice = _voice(base, palette, style)
             voices[style] = voice, _fingerprint(voice)
         config, fingerprint = voices[style]
-        text = row.get("spoken_text", row["text"])
+        text = _prepare_speech_text(row.get("spoken_text", row["text"]), config,
+                                    contextual="spoken_text" not in row)
         candidates = []
         with delivery_scope(style):
             for take in range(1, row.get("takes", 1) + 1):

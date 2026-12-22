@@ -92,6 +92,7 @@ class ExtractedChapter:
     sentences:  list[str]
     probably_matter: bool = False   # an explicitly selected front/back-matter entry
     narration_cues: dict[str, tuple[str, list[tuple[int, int]]]] = field(default_factory=dict, repr=False, compare=False)
+    narration_chunks: list | None = field(default=None, repr=False, compare=False)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
