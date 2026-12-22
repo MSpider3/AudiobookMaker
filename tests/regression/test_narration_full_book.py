@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 from pathlib import Path
 import queue
 import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -178,6 +180,30 @@ def test_secondary_split_keeps_one_subtitle_per_source_row(book, monkeypatch):
     captions = files[0].with_suffix(".srt").read_text(encoding="utf-8")
     assert captions.count(_NEXT) == 1
     assert captions.count("-->") == 3
+
+
+@pytest.mark.parametrize("fmt", ["mp3", "m4b"])
+def test_encoded_review_has_narrator_chapters_and_matching_subtitles(book, fmt):
+    cfg, chapters, provider = book
+    cfg.output_format = fmt
+    cfg.narrator = "One Reader"
+    cfg.single_file_mode = True
+    cfg.narration_script[1]["spoken_text"] = "Led stayed in the box."
+    files, logs = _run(cfg, chapters)
+    assert len(files) == 1, logs
+    assert "Led stayed in the box." in provider.texts
+    probe = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_chapters", "-show_format", "-of", "json", files[0],
+    ]))
+    tags = probe["format"]["tags"]
+    assert tags["composer"] == cfg.narrator and tags["title"] == cfg.book_title
+    assert [c["tags"]["title"] for c in probe["chapters"]] == [c.title for c in chapters]
+    captions = files[0].with_suffix(".srt").read_text(encoding="utf-8").strip().split("\n\n")
+    assert [cue.splitlines()[-1] for cue in captions] == [_REPEAT, _REPEAT, _NEXT, _LAST]
+    start = captions[-1].splitlines()[1].split()[0]
+    hours, minutes, seconds = start.replace(",", ".").split(":")
+    cue_time = 3600 * int(hours) + 60 * int(minutes) + float(seconds)
+    assert cue_time == pytest.approx(float(probe["chapters"][1]["start_time"]), abs=0.001)
 
 
 def test_missing_reference_allows_remaster_but_never_replays_changed_take(book, tmp_path):
