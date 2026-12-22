@@ -1132,6 +1132,9 @@ _BOOK_TAG_KEYS: tuple[str, ...] = (
     "narrator", "series", "series_index", "year", "description", "abs_library_dir",
 )
 _PER_BOOK_TAG_KEYS: tuple[str, ...] = ("series", "series_index", "year", "description")
+_RESTORED_NARRATION_FIELDS: tuple[str, ...] = (
+    "narration_script", "narration_pacing", "contextual_pronunciation", "narration_dictionary",
+)
 _UI_KEYS: tuple[str, ...] = (
     # Book
     "book_title", "author", "language", "cover_image", "output_format", "lufs",
@@ -1153,6 +1156,7 @@ _UI_KEYS: tuple[str, ...] = (
     "single_file_mode", "export_lrc", "export_srt", "export_vtt", "book_credits", "retail_check",
     "regen_missing", "resume_incomplete_chunks",
     "pronunciation_file", "pronunciation_table",
+    "use_narration_script", "narration_file", "narration_settings",
 )
 
 # AudiobookConfig fields that deliberately have no control. Every other field
@@ -1191,6 +1195,26 @@ def _ui_values(values: tuple[Any, ...] | list[Any]) -> dict[str, Any]:
     if len(values) != len(_UI_KEYS):
         raise ValueError(f"Expected {len(_UI_KEYS)} settings, got {len(values)}.")
     return dict(zip(_UI_KEYS, values))
+
+
+def _reviewed_script(ui: dict[str, Any]) -> list[dict] | None:
+    """Use the uploaded JSONL in preference to rows restored from progress."""
+    if not ui.get("use_narration_script"):
+        return None
+    path = _file_path(ui.get("narration_file"))
+    if path:
+        from audiobook_factory.narration_book import read_book_script
+
+        try:
+            return read_book_script(path)
+        except OSError as exc:
+            raise ValueError("The reviewed narration file is unavailable. Upload it again.") from exc
+        except ValueError as exc:
+            raise ValueError(f"Invalid narration JSONL: {exc}") from exc
+    rows = (ui.get("narration_settings") or {}).get("narration_script")
+    if rows is None:
+        raise ValueError("Upload a reviewed narration JSONL file or disable reviewed narration.")
+    return rows
 
 
 def _build_config(
@@ -1246,6 +1270,7 @@ def _build_config(
     cover_image = _file_path(ui.get("cover_image"))
     book_title = str(ui.get("book_title") or "").strip() or base.book_title
     verify = _one_of(ui.get("verify_chunks"), _VERIFY_CHOICES, base.verify_chunks)
+    narration = ui.get("narration_settings") or {}
 
     cfg = AudiobookConfig(
         book_title=book_title,
@@ -1311,6 +1336,10 @@ def _build_config(
         verify_voice=bool(get("verify_voice")),
         verify_min_voice_similarity=_num(ui.get("verify_min_voice_similarity"), base.verify_min_voice_similarity),
         pronunciation_map=_merge_pronunciation(ui.get("pronunciation_file"), ui.get("pronunciation_table")),
+        narration_script=_reviewed_script(ui),
+        narration_pacing=narration.get("narration_pacing", base.narration_pacing),
+        contextual_pronunciation=narration.get("contextual_pronunciation", base.contextual_pronunciation),
+        narration_dictionary=narration.get("narration_dictionary", base.narration_dictionary),
     )
     validate(cfg)   # the same checks as the CLI and the API; the controls keep values in range
     return _contain_library_dir(cfg)
@@ -2074,7 +2103,8 @@ def _generate_via_api(run: _Run, cfg: AudiobookConfig, chapters: list[ExtractedC
     payload = {
         "config": dataclasses.asdict(cfg),
         "chapters": [
-            {"num": ch.num, "title": ch.title, "text": ch.text, "sentences": ch.sentences}
+            {"num": ch.num, "title": ch.title, "text": ch.text, "sentences": ch.sentences,
+             **({"narration_cues": ch.narration_cues} if ch.narration_cues else {})}
             for ch in chapters
         ],
     }
@@ -2433,6 +2463,7 @@ def _chapters_from_progress(prog_path: str, nums: list[int]) -> list[ExtractedCh
         chapters.append(ExtractedChapter(
             num=int(num), title=str(entry.get("title", "")),
             text=entry["text"], sentences=list(entry.get("sentences") or []),
+            narration_cues=entry.get("narration_cues") or {},
         ))
     return chapters if len(chapters) == len(wanted) else []
 
@@ -2483,6 +2514,7 @@ def _load_cached_chapters_if_available(
                 title=title,
                 text=c["text"],
                 sentences=c.get("sentences") or [],
+                narration_cues=c.get("narration_cues") or {},
             ))
         if chapters:
             if log_fn:
@@ -2537,6 +2569,9 @@ def _apply_uploaded_progress(upload_path: str, dest_path: str) -> str:
             for key in ("text", "sentences"):
                 if not match.get(key) and entry.get(key):
                     match[key] = entry[key]
+            if (not match.get("narration_cues") and entry.get("narration_cues")
+                    and match.get("text") == entry.get("text")):
+                match["narration_cues"] = entry["narration_cues"]
         elif str(entry.get("num")) not in known_nums:
             chapters.append(entry)
             known_nums.add(str(entry.get("num")))
@@ -2627,6 +2662,7 @@ _RESTORE_SLOTS: tuple[str, ...] = (
     "regen_missing", "resume_incomplete_chunks",
     "pronunciation_table", "epub_ocr", "page_ranges",
     "chapter_panel", "selected_chapters", "all_choices", "json_selected",
+    "use_narration_script", "narration_file", "narration_settings",
 )
 
 
@@ -3249,6 +3285,10 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
 
         notes: list[str] = []
         title = str(data.get("book_title") or settings.get("book_title") or "")
+        narration = {key: saved(key) for key in _RESTORED_NARRATION_FIELDS}
+        rows = narration["narration_script"]
+        if rows is not None and (not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows)):
+            raise ValueError("Saved narration script must contain JSON objects.")
 
         # ── Engine and everything that depends on it ─────────────────────────
         provider = _canonical_provider(saved("tts_provider_name"))
@@ -3328,6 +3368,9 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
             "regen_missing": flag("regen_missing"),
             "resume_incomplete_chunks": flag("resume_incomplete_chunks"),
             "pronunciation_table": gr.update(value=_pronunciation_rows(settings.get("pronunciation_map"))),
+            "use_narration_script": gr.update(value=rows is not None),
+            "narration_file": gr.update(value=None),
+            "narration_settings": narration,
             "epub_ocr": gr.update(value=bool(ui_extra.get("epub_ocr", settings.get("epub_ocr", False)))),
             "page_ranges": gr.update(value=str(ui_extra.get("page_ranges") or "")),
         })
@@ -3356,6 +3399,8 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
             "All settings were restored. Files are never restored from a JSON: upload "
             + " and ".join(need) + " again."
         )
+        if rows is not None:
+            message += f"\n\nRestored {len(rows)} reviewed narration rows."
         if notes:
             message += "\n\n" + "\n".join(f"- ⚠️ {n}" for n in notes)
         updates["restore_status"] = message
@@ -3372,7 +3417,60 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
 _ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged", "redo_chunks", "preview_mode")
 _RESUME_FIELDS: tuple[str, ...] = (
     "status", "completed_chunks", "retry_count", "last_error", "duration", "flagged_chunks", "chunk_edits",
+    "narration_key",
 )
+
+
+def _narration_tasks(chapters: list[ExtractedChapter]) -> list[tuple[int, ExtractedChapter]]:
+    from audiobook_factory.credits import without_credits
+    from audiobook_factory.pipeline import _number_chapters
+
+    return _number_chapters(without_credits(chapters))
+
+
+def on_export_narration_script(
+    file_obj: Any, scan_res: Any, page_ranges_str: Any, epub_ocr: Any,
+    chapters_cache: Any, all_choices: Any, *cfg_vals: Any,
+) -> tuple[Any, Any, Any]:
+    """Export JSONL for the same source selection and settings used to generate."""
+    from audiobook_factory.narration_book import book_rows, validate_book
+
+    ui = _ui_values(cfg_vals)
+    path = _file_path(file_obj)
+    if not path:
+        return "Upload a book file first.", gr.update(value=None), gr.update()
+    selection, page_ranges, problem = _selection_inputs(
+        scan_res, page_ranges_str, all_choices, ui.get("selected_chapters"),
+    )
+    if problem:
+        return problem, gr.update(value=None), gr.update()
+    language = str(ui.get("language") or "").strip() or AudiobookConfig().language
+    try:
+        chapters, cache, _reused = _extract_chapters(
+            path, selection, page_ranges, epub_ocr, chapters_cache, language=language,
+            footnotes=_one_of(ui.get("footnotes"), _FOOTNOTE_MODES, "skip"),
+            pdf_cleanup=ui.get("pdf_cleanup") is not False,
+        )
+    except Exception as exc:
+        message = _extraction_message(exc).replace(path, os.path.basename(path))
+        return message, gr.update(value=None), gr.update()
+    tasks = _narration_tasks(chapters)
+    try:
+        edits = _reviewed_script(ui)
+        rows = book_rows(tasks, language) if edits is None else [
+            row for chapter in validate_book(tasks, edits, language).values() for row in chapter
+        ]
+        if not rows:
+            raise ValueError("No spoken paragraphs in the selected chapters.")
+        download = _temp_file("narration.jsonl")
+        with open(download, "x", encoding="utf-8") as stream:
+            for row in rows:
+                stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except ValueError as exc:
+        return str(exc), gr.update(value=None), gr.update()
+    except OSError:
+        return "Could not save the narration JSONL file.", gr.update(value=None), gr.update()
+    return f"Exported {len(rows)} narration rows.", download, cache or gr.update()
 
 
 def _merge_chapter_entries(previous: list[dict[str, Any]], chapters: list[ExtractedChapter]) -> list[dict[str, Any]]:
@@ -3395,6 +3493,8 @@ def _merge_chapter_entries(previous: list[dict[str, Any]], chapters: list[Extrac
             "num": num, "title": chapter.title, "status": "pending", "completed_chunks": [],
             "text": chapter.text, "sentences": chapter.sentences,
         }
+        if chapter.narration_cues:
+            entry["narration_cues"] = chapter.narration_cues
         if match is not None:
             used.add(id(match))
             for key in _RESUME_FIELDS:
@@ -3462,8 +3562,12 @@ def on_export_config(
         if not chapters:
             return fail("⚠️ No chapters extracted from the book.")
 
-        os.makedirs(book_out, exist_ok=True)
         cfg = _with_book_span(_build_config(ui, book_path=path, output_dir=book_out), scan_res, page_ranges)
+        if cfg.narration_script is not None:
+            from audiobook_factory.narration_book import validate_book
+
+            validate_book(_narration_tasks(chapters), cfg.narration_script, cfg.language)
+        os.makedirs(book_out, exist_ok=True)
         settings = dataclasses.asdict(cfg)
         # One-off instructions are not part of a saved config: a file that
         # carried "force re-process" would wipe the book on every CLI run.
@@ -3742,6 +3846,8 @@ def _prepare_run(
         # Used once: a second Generate click must not apply the stale upload again.
         first["progress_upload"] = gr.update(value=None)
 
+    # Bind reviewed rows to the source the user supplied instead of older progress text.
+    review_source = bool(book_path and cfg.narration_script is not None)
     use_saved_text = is_redo and not cfg.single_file_mode
     if not book_path:
         if use_saved_text:
@@ -3762,7 +3868,7 @@ def _prepare_run(
         log = run.add_log
         try:
             if use_saved_text:
-                chapters = _chapters_from_progress(prog_path, redo_nums or [])
+                chapters = [] if review_source else _chapters_from_progress(prog_path, redo_nums or [])
                 if chapters:
                     log("📦 Using the chapter text saved with the book.")
                     return chapters
@@ -3784,7 +3890,7 @@ def _prepare_run(
                         and chapters_cache.get("chapters"):
                     log("📦 Reusing the chapters already extracted in this session.")
                     return chapters_cache["chapters"]
-                if not page_ranges:
+                if not page_ranges and not review_source:
                     cached = _load_cached_chapters_if_available(prog_path, selected or None, log, session_id=session_id)
                     if cached:
                         return cached
@@ -4508,6 +4614,17 @@ def build_app() -> gr.Blocks:
                     audition_audio = gr.Audio(label="Audition", type="numpy", interactive=False)
                     audition_status = gr.Markdown("")
 
+                with gr.Accordion("Reviewed narration script", open=False):
+                    C["narration_settings"] = gr.State({})
+                    C["use_narration_script"] = gr.Checkbox(
+                        label="Use reviewed script", value=False,
+                        info="Use the uploaded JSONL or the script restored from a progress file.",
+                    )
+                    C["narration_file"] = gr.File(label="Reviewed JSONL", file_types=[".jsonl"])
+                    export_narration_btn = gr.Button("Export narration JSONL", variant="secondary")
+                    narration_download = gr.File(label="Narration JSONL", interactive=False)
+                    narration_status = gr.Markdown("")
+
                 preview_table = gr.Dataframe(
                     headers=["#", "Chapter", "Chars", "Words", "Sentences"],
                     datatype=["number", "str", "number", "number", "number"],
@@ -4727,6 +4844,12 @@ def build_app() -> gr.Blocks:
             inputs=[*book_inputs, C["chapters_cache"], C["all_choices"], client_token, *cfg_inputs],
             outputs=[export_cfg_status, export_config_file, export_cfg_accordion, C["chapters_cache"]],
             api_name="export_config",
+        )
+        export_narration_btn.click(
+            on_export_narration_script,
+            inputs=[*book_inputs, C["chapters_cache"], C["all_choices"], *cfg_inputs],
+            outputs=[narration_status, narration_download, C["chapters_cache"]],
+            api_name="export_narration_script",
         )
         C["player_dd"].change(on_player_select, inputs=[C["player_dd"]], outputs=[player_audio], api_name="play_chapter")
         zip_btn.click(on_zip, inputs=[C["download_files"]], outputs=[zip_file], api_name="zip")

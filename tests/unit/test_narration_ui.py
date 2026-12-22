@@ -1,0 +1,101 @@
+"""Verify reviewed narration through the Gradio generation handlers."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+import app
+from audiobook_factory.narration_book import read_book_script, validate_book
+
+
+def _values(**settings):
+    return tuple(settings.get(key) for key in app._UI_KEYS)
+
+
+@pytest.fixture
+def source(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "_OUTPUT_DIR", str(tmp_path / "out"))
+    monkeypatch.setattr(app, "is_api_healthy", lambda: False)
+    monkeypatch.setattr(app, "_voice_problem", lambda _cfg: None)
+    monkeypatch.delenv("ABM_MULTI_USER", raising=False)
+    book = tmp_path / "book.html"
+    book.write_text('<meta charset="utf-8"><p>The <em>wind</em> blew through the room.</p>'
+                    '<hr><p>Café lights flickered.</p>', encoding="utf-8")
+    return str(book)
+
+
+def test_export_review_restore_and_reapply_after_completion(source, tmp_path, monkeypatch):
+    status, download, cache = app.on_export_narration_script(source, None, "", False, None, None, *_values())
+    assert status == "Exported 2 narration rows."
+    rows = read_book_script(download)
+    assert [row["chapter"] for row in rows] == [1, 1]
+    assert rows[0]["pause_after_ms"] == 2000
+    assert rows[0]["emphasis"] == [[4, 8]]
+    assert "Café" in Path(download).read_text(encoding="utf-8")
+
+    rows[1]["spoken_text"] = "Caffay lights flickered."
+    review = tmp_path / "reviewed.jsonl"
+    review.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+    progress = Path(app._progress_path("Reviewed Book"))
+    progress.parent.mkdir(parents=True)
+    progress.write_text(json.dumps({"chapters": [{
+        "num": 1, "title": cache["chapters"][0].title, "status": "completed",
+        "text": cache["chapters"][0].text, "narration_key": "previous-review",
+    }]}), encoding="utf-8")
+    values = _values(book_title="Reviewed Book", use_narration_script=True, narration_file=str(review))
+    status, result, *_ = app.on_export_config(None, source, None, "", False, cache, None, "", *values)
+    assert "Config exported" in status
+    saved = json.loads(Path(result["value"]).read_text(encoding="utf-8"))
+    assert saved["settings"]["narration_script"] == rows
+    assert "narration_file" not in saved["settings"]
+    assert saved["chapters"][0]["narration_key"] == "previous-review"
+    assert saved["chapters"][0]["narration_cues"]
+    expected_cues = saved["chapters"][0]["narration_cues"]
+
+    restored = dict(zip(app._RESTORE_SLOTS, app.on_progress_upload_handler(str(progress))))
+    assert restored["use_narration_script"]["value"] is True
+    assert restored["narration_file"]["value"] is None
+    values = _values(book_title="Reviewed Book", use_narration_script=True,
+                     narration_settings=restored["narration_settings"])
+    prep = app._prepare_run("local", None, None, None, "", False, None, None, None, values)
+    received = []
+
+    def generate(config, chapters, *_args):
+        assert chapters[0].narration_cues == expected_cues
+        received.extend(validate_book(app._narration_tasks(chapters), config.narration_script)[1])
+        return []
+
+    monkeypatch.setattr(app, "run_pipeline", generate)
+    run = app._Run("reviewed-book", "Reviewed Book", str(progress.parent), "local", "mp3")
+    app._run_worker(run, prep.cfg, prep.load_chapters)
+    assert not run.error
+    assert received[1]["spoken_text"] == "Caffay lights flickered."
+    assert app._build_config({"narration_settings": restored["narration_settings"]}).narration_script is None
+
+
+def test_failed_jsonl_import_blocks_generation_without_disclosing_path(source, tmp_path):
+    broken = tmp_path / "broken.jsonl"
+    broken.write_text("this is not JSON", encoding="utf-8")
+    values = _values(use_narration_script=True, narration_file=str(broken))
+    prep = app._prepare_run("local", None, source, None, "", False, None, None, None, values)
+    assert "Invalid narration JSONL: line 1" in prep.problem
+    assert str(broken) not in prep.problem
+
+
+@pytest.mark.parametrize("redo", [None, [1]])
+def test_reviewed_generation_checks_uploaded_book_instead_of_stale_progress(source, redo):
+    _, download, cache = app.on_export_narration_script(source, None, "", False, None, None, *_values())
+    values = _values(book_title="Changed", use_narration_script=True, narration_file=download)
+    progress = Path(app._progress_path("Changed"))
+    progress.parent.mkdir(parents=True)
+    progress.write_text(json.dumps({"chapters": [{
+        "num": 1, "title": cache["chapters"][0].title, "text": cache["chapters"][0].text,
+    }]}), encoding="utf-8")
+    Path(source).write_text("<p>The wind blew through the room.</p><p>The crowd went home.</p>", encoding="utf-8")
+    prep = app._prepare_run("local", redo, source, None, "", False, None, cache, None, values)
+    run = app._Run("changed", "Changed", str(progress.parent), "local", "mp3")
+    chapters = prep.load_chapters(run)
+    with pytest.raises(ValueError, match="Script differs from source"):
+        validate_book(app._narration_tasks(chapters), prep.cfg.narration_script)

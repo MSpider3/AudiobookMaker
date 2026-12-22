@@ -1,17 +1,49 @@
-# Single-narrator validation on a laptop or notebook
+# Narration workflow on a laptop or notebook
 
-Start with the nine-paragraph sample. The new tools produce a chapter WAV and a review report. The existing full-book generator still handles chapter metadata, subtitles, export formats and progress. It does not consume these edited scripts. Use a fresh directory for each rehearsal. Cached takes and scripts contain private book material.
+Use the full-book workflow to review narration before generation and keep the usual chapter metadata, subtitle exports, audio formats and resume controls. Use the nine-paragraph sample below to audition delivery and inspect takes on a smaller passage.
+
+## Generate a book with a reviewed script
+
+### CLI
+
+From the repo root in the project environment, export the selected source to a new UTF-8 JSONL file. The export exits before synthesis and refuses to overwrite an existing script.
+
+```sh
+python cli.py generation_progress.json --export-narration-script book.jsonl
+cp book.jsonl reviewed.jsonl
+python cli.py generation_progress.json --narration-script reviewed.jsonl --dry-run
+python cli.py generation_progress.json --narration-script reviewed.jsonl
+```
+
+Edit `reviewed.jsonl` between the copy and dry run. For a new book, use `--book /path/to/book.epub` in place of the progress JSON and supply your voice and generation settings for the run. Keep the same book, chapter numbers and extraction settings when exporting and importing. `--chapters 3,7-9` limits the chapters being run. You can supply a full script for that selection. The selected chapters must each have every source row in order. A plain `narration_plan` preview uses different anchors, so begin with the full-book export for this workflow.
+
+The generated progress JSON saves the reviewed rows in `settings.narration_script`. Resume uses those rows, or you can supply a revised file with `--narration-script`. Use `--no-narration-script` to clear the saved script on a generation run.
+
+### Gradio
+
+1. Upload the book in **Book**, select the chapters and configure the narrator.
+2. In **Generate**, open **Reviewed narration script**, click **Export narration JSONL** and download **Narration JSONL**.
+3. Edit the file, upload it under **Reviewed JSONL**, enable **Use reviewed script** and click **Generate Audiobook**. The same reviewed settings can be saved with **Export Config JSON**.
+4. To resume, upload the saved file in **Resume from Progress JSON**. This restores the reviewed rows and checkbox. Reattach the source book and any voice files the job needs. A newly uploaded JSONL takes precedence over the restored rows. Clear **Use reviewed script** to generate without them.
+
+### Edit and rerun
+
+- Keep each row's `chapter`, `id`, `text`, `role` and order intact. The export omits opening and closing credits, which remain under the normal book settings. Source text supplies the displayed wording for subtitles and text exports.
+- Set `style` to `neutral`, `soft`, `tense` or `projected`. Set `pause_after_ms` to an integer from 0 to 10000. Use `spoken_text` for a full-paragraph speech override and compare it with `text` to catch accidental wording changes. See the [provider options and dictionary settings](narration-preview.md).
+- Use `takes` from 1 to 3 with a fixed preset or cloned voice. Optional `take` selects a candidate by its 1-based index within that range. A long row can split into several physical chunks, each with its own candidates and the same requested index. The engine screens for usable audio and ranks candidates when you leave the choice automatic. Listen to candidates under `.temp_chunks/abm_chNNN/narration_takes/` in the book output directory.
+- Rerun in the same output directory with the revised script. With a matching chunk manifest and kept audio, a pause edit can rebuild from existing speech, and choosing a kept take can rebuild without new synthesis for that chunk. Text and effective style edits can reuse matching chunks at the same indices. A change to chunk boundaries can shift later indices and trigger more synthesis. Voice, model or synthesis-setting changes can affect the full chapter cache.
+- Use `--redo N` or **Redo selected chapters** to regenerate a whole chapter. Use `--redo-flagged` or **Redo flagged chunks** to retry verification failures from a matching, intact chunk cache. If the plan changed or required audio is missing, use the revised-script rerun or redo the chapter. For combined output, prefer running with the same complete selection so assembly includes all intended chapters.
+
+Keep scripts, progress JSON, director memory and cached audio private. They can contain manuscript text, story notes, paths, transcripts or voice recordings. Use a fresh directory for each blind rehearsal.
 
 ## 1. CPU smoke test on Fedora
 
-From a separate checkout, with Python 3.10 or later, run these commands. The explicit Python path works in fish and Bash.
+From a checkout of the narration code with Python 3.10 or later, run these commands. The explicit Python path works in fish and Bash.
 
 ```sh
-git clone --single-branch --branch feature/narration-preview https://github.com/MSpider3/AudiobookMaker.git AudiobookMaker-preview
-cd AudiobookMaker-preview
 git rev-parse HEAD
 python3 -m venv .venv-preview
-.venv-preview/bin/python -m pip install nltk beautifulsoup4 EbookLib numpy soundfile
+.venv-preview/bin/python -m pip install nltk beautifulsoup4 EbookLib numpy soundfile regex
 ffmpeg -version
 .venv-preview/bin/python -m unittest discover -s tests -p 'test_narration_*.py' -v
 .venv-preview/bin/python -m audiobook_factory.narration_rehearsal examples/narration/scene.html examples/narration/settings.json check01
@@ -40,7 +72,7 @@ Use the repository root in a configured TTS environment. On a fresh Linux machin
 python -m audiobook_factory.narration_rehearsal examples/narration/scene.html examples/narration/settings.json trial01 --speak
 ```
 
-Listen only to trial01/listen/A.wav and B.wav before opening trial01/key.json. Score narrator identity, natural delivery, intelligibility, cuts, pauses and fatigue from 1 to 5. Check for dropped words and repeated audio. The comparison holds pacing constant and isolates style. Real TTS can still vary across runs. Repeat on a calm passage and a longer exchange using fresh trial folders. Keep delivery off if clarity or narrator consistency suffers. Record GPU, model, peak memory and trial01/timings.json. The real-time factor includes cold start and assembly. Lower is faster. Run the normal generator on the same chapter as a separate baseline.
+Listen to trial01/listen/A.wav and B.wav before opening trial01/key.json. Score narrator identity, natural delivery, intelligibility, cuts, pauses and fatigue from 1 to 5. Check for dropped words and repeated audio. The comparison holds pacing constant and isolates style. Real TTS can still vary across runs. Repeat on a calm passage and a longer exchange using fresh trial folders. Keep delivery off if clarity or narrator consistency suffers. Record GPU, model, peak memory and trial01/timings.json. The real-time factor includes cold start and assembly. Lower is faster. Run the normal generator on the same chapter as a separate baseline.
 
 For Qwen Base cloning use a copy of your own settings JSON or generation_progress.json and add --palette narrator. Provide neutral.wav and neutral.txt with the exact transcript. Optional matching pairs are soft, tense and projected from the same consenting narrator. A missing style uses neutral. A single neutral reference on Base cannot create native directions. For IndexTTS use emotion_mode directed in tts_options. Never compare different narrators as a test of style.
 

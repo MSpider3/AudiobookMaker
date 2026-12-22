@@ -1,6 +1,6 @@
 # Narration preview
 
-For the opt-in chapter renderer, editable script, local director, audition notebook and laptop checks, follow the [single-narrator walkthrough](narration-local.md).
+For the full-book CLI and Gradio workflow, chapter renderer and listening checks, follow the [narration walkthrough](narration-local.md). The commands below create a standalone preview. To edit narration for full-book generation, export the chapter-anchored JSONL from the CLI or Gradio.
 
 Run from the repository root with Python 3.10 or newer.
 
@@ -11,7 +11,7 @@ python -m audiobook_factory.narration_plan chapter.html > chapter.jsonl
 python -m unittest discover -s tests -p test_narration_plan.py
 ```
 
-Use UTF-8 English text with blank lines between paragraphs. Put chapter headings and *** scene dividers on their own paragraphs. The preview prints one JSON object per spoken paragraph. It keeps dialogue and attribution together. Whispered, murmured and muttered suggest soft delivery. Snapped, hissed and growled suggest tension. Shouted, yelled and cried suggest projection. Conflicting styles fall back to neutral. These cues annotate the preview only.
+Use UTF-8 English text with blank lines between paragraphs. Put chapter headings and `***` scene dividers on their own paragraphs. The preview prints one JSON object per spoken paragraph. It keeps dialogue and attribution together. Whispered, murmured and muttered suggest soft delivery. Snapped, hissed and growled suggest tension. Shouted, yelled and cried suggest projection. Conflicting styles fall back to neutral.
 
 Each ID combines a digest of trimmed text with its occurrence number within this input. Inserting identical paragraphs can renumber duplicates. The pause is a target total gap in milliseconds. A scene divider replaces the normal gap and never becomes speech.
 
@@ -25,9 +25,61 @@ Set `AudiobookConfig(narration_pacing=True)` or include `"narration_pacing": tru
 
 ## Extraction and synthesis checkpoint
 
-Fresh EPUB and HTML extraction now stores scene transitions and emphasis separately from cleaned chapter text. With narration pacing enabled, a horizontal rule or star divider between matching paragraphs sets a two-second gap. Emphasis ranges are relative to the final speech chunk. They are metadata for future provider controls and do not change the voice yet.
+Fresh EPUB and HTML extraction stores scene transitions and emphasis separately from cleaned chapter text. With narration pacing enabled, a horizontal rule or star divider between matching paragraphs sets a two-second gap. Emphasis ranges are relative to the final speech chunk. The director can use emphasis as context for paragraph delivery. Providers apply delivery at chunk level.
 
 Matching is conservative. The planner aligns source and speech paragraphs in order when the paragraph count stays the same. Scene gaps can survive substitutions on either side. Emphasis follows whole-token expansions and whitespace changes during packing. Duplicate paragraphs, ambiguous edits and changed paragraphs over 500 tokens may lose emphasis. Keep paragraph boundaries intact in pronunciation rules. The pipeline does not reinsert removed content. Existing exports need fresh extraction to recover markup.
+
+## Reviewed continuity
+
+Run the director on a chapter-anchored export, review its result and use that JSONL for generation. The rules pass runs without a model. The optional GGUF pass requires `llama-cpp-python` and a local instruction model with a suitable chat template. Choose one pass.
+
+```sh
+python -m audiobook_factory.narration_director book.jsonl reviewed.jsonl --rules --memory continuity.json
+python -m audiobook_factory.narration_director book.jsonl directed.jsonl --model /path/to/instruct.gguf --memory continuity.json
+```
+
+Use a separate memory file for each book. `preferences` and `aliases` take effect from their numbered chapter forward. Rules infer unambiguous names next to a single quotation and can use an approved preference when that person's dialogue would otherwise be neutral. Set `"locked": true` to protect an approved style, including an explicit neutral choice. Speaker labels and character IDs are for continuity with one narrator.
+
+```json
+{
+  "aliases": {"4": {"The Captain": "Ada"}},
+  "preferences": {"4": {"Ada": "soft"}},
+  "notes": {"4": {"chapter": ["Ada is trying to keep the crew calm."]}}
+}
+```
+
+For a scene-specific note, use the exported ID of the first row in that scene as a key alongside `"chapter"`. The director treats the first row of each chapter and the row after a two-second scene gap as scene starts. Each scope accepts up to four notes of at most 240 characters. The GGUF pass sees the current chapter's notes and the active scene's notes, with short preceding excerpts from that scene. It can see previously observed speaker names. Observations are written under `chapters` for future passes. Add aliases and notes at the point where the reader learns them, and review the proposed styles before synthesis.
+
+## Pronunciation settings
+
+Enable `--contextual-pronunciation` on the CLI or set `"contextual_pronunciation": true` in the settings JSON to use conservative English rules for contexts such as “lead pipe” and “they will lead”. A nonempty `narration_dictionary` also invokes the resolver. Add entries to the progress JSON's `settings` object or the generation API's `config` object.
+
+```json
+{
+  "contextual_pronunciation": true,
+  "narration_dictionary": [
+    {
+      "term": "Auralis",
+      "locale": "en",
+      "rendering": "aw RAL iss",
+      "source": "book",
+      "approved": true,
+      "locked": false,
+      "confidence": 1
+    }
+  ]
+}
+```
+
+Matching is literal, case-insensitive and respects word boundaries. Use an exact locale, a base language such as `en`, or `*`. An optional `context` is a literal phrase containing the term exactly once. Optional `sense` is a label. Approval controls eligibility and locking requires approval. Set `confidence` between 0 and 1. Source precedence is locked entries, series, book and user at the same priority, English rules, then approved AI entries. At equal priority, a more specific locale or matching context can win. Equally ranked conflicting renderings leave the original span intact.
+
+The existing `pronunciation_map` runs first. A row's `spoken_text` takes the place of dictionary and contextual resolution for that row. The map and normal speech normalization still apply. These settings affect speech while keeping the source text for display.
+
+## Generation API
+
+Send `POST /api/v1/generate` with `chapters` and `config`. In `config.narration_script`, send an array of the parsed JSONL rows. Use the same chapter numbers and extracted `text` used to export the script. Supply `narration_cues` on chapter objects when available from the extraction so the generator can retain scene and emphasis metadata. A script path belongs in the CLI flag. To disable reviewed narration, omit the API field or set it to `null`. Send `contextual_pronunciation` and `narration_dictionary` alongside the script for speech pronunciation.
+
+The server checks reviewed rows against the selected chapters before queueing. Submit private material only to a server you trust. Terminal tasks drop the submitted chapters, script and dictionary from their in-memory task data. Generated progress files and chunk caches can still contain private material.
 
 ## Experimental IndexTTS dialogue delivery
 
@@ -41,10 +93,8 @@ Select `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`, English and one preset speaker. S
 
 Soft, tense and projected lines receive short delivery instructions appended to the existing style prompt. Neutral rows keep the base prompt. The spoken text and speaker stay unchanged. Each retry derives instructions from the rows being retried. Chapters with split dialogue overrides use single-item dispatch to isolate instructions, which can reduce throughput.
 
-CPU tests check request construction and retry ordering. GPU and listening comparisons are pending. Next steps include pitch and level continuity checks and benchmarking directed batches.
-
 ## Accounting for silence in generated speech
 
-With narration pacing enabled, chapter assembly and multi-chunk previews subtract existing trailing and leading silence from each target gap before inserting padding. For example, 100 ms at the end of one clip and 200 ms at the start of the next leave 400 ms to add for a 700 ms target. No speech samples are removed. Existing gaps longer than the target remain intact.
+With narration pacing enabled, chapter assembly and multi-chunk previews subtract existing trailing and leading silence from each target gap before inserting padding. Reviewed rows use the same gap accounting during full-book generation. For example, 100 ms at the end of one clip and 200 ms at the start of the next leave 400 ms to add for a 700 ms target. Existing gaps longer than the target remain intact.
 
 The detector checks up to 600 ms at each edge for samples above 0.00001 in absolute amplitude. It credits at most 500 ms per edge. When both windows are silent it keeps the planned padding. It does not detect room tone or identify breaths. Chapter subtitles and duration estimates use the adjusted gaps. Final chapter padding remains unchanged. The default path skips the extra audio reads.

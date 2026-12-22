@@ -61,6 +61,7 @@ from __future__ import annotations
 import argparse
 import base64
 import dataclasses
+import json
 import logging
 import os
 import queue
@@ -386,7 +387,8 @@ def _run_via_api(
     payload = {
         "config": dataclasses.asdict(cfg),
         "chapters": [
-            {"num": ch.num, "title": ch.title, "text": ch.text, "sentences": ch.sentences}
+            {"num": ch.num, "title": ch.title, "text": ch.text, "sentences": ch.sentences,
+             "narration_cues": ch.narration_cues}
             for ch in chapters
         ],
     }
@@ -674,6 +676,15 @@ def _build_parser() -> argparse.ArgumentParser:
                        help="Saved voice preset file of the engine; used instead of --voice-file.")
 
     nar = p.add_argument_group("narration")
+    script = nar.add_mutually_exclusive_group()
+    script.add_argument("--export-narration-script", metavar="PATH",
+                        help="Export a new editable JSONL script for the selected chapters and exit.")
+    script.add_argument("--narration-script", metavar="PATH",
+                        help="Use a reviewed JSONL script for generation or --dry-run validation.")
+    script.add_argument("--no-narration-script", action="store_true",
+                        help="Clear the script saved in the progress JSON.")
+    nar.add_argument("--contextual-pronunciation", action=argparse.BooleanOptionalAction,
+                     help="Apply conservative English pronunciation rules to speech only.")
     nar.add_argument("--speed", type=float, default=None, help="Speaking speed (1.0 = normal).")
     nar.add_argument("--pause", type=float, default=None, metavar="SEC",
                      help="Pause between sentences, in seconds.")
@@ -1103,6 +1114,18 @@ def _apply_cli_overrides(meta: dict, settings: dict, args: Any) -> None:
         with open(path, encoding="utf-8-sig", errors="replace") as fh:
             settings["voice_transcript"] = fh.read().strip()
 
+    if getattr(args, "contextual_pronunciation", None) is not None:
+        settings["contextual_pronunciation"] = args.contextual_pronunciation
+    if getattr(args, "narration_script", None):
+        from audiobook_factory.narration_book import read_book_script
+        path = _existing_file_arg(args.narration_script, "--narration-script")
+        try:
+            settings["narration_script"] = read_book_script(path)
+        except (OSError, ValueError) as exc:
+            raise _CliError(f"--narration-script: could not read '{path}': {exc}") from exc
+    elif getattr(args, "no_narration_script", False):
+        settings.pop("narration_script", None)
+
     provider = getattr(args, "provider", None)
     if provider:
         previous = settings.get("tts_provider_name", "qwen")
@@ -1273,6 +1296,10 @@ def _load_book_settings(args: Any) -> tuple[dict, dict, list[dict], str]:
 
 def _coerce_setting(name: str, value: Any, default: Any) -> Any:
     """Converts a JSON value to the type of the config field's default."""
+    if name == "narration_script" and (
+        not isinstance(value, list) or any(not isinstance(row, dict) for row in value)
+    ):
+        raise ValueError("Invalid narration_script in settings: expected a list of JSON objects.")
     if isinstance(default, bool):
         if isinstance(value, bool):
             return value
@@ -1555,6 +1582,7 @@ def _load_chapters(
                 title     = str(c.get("title") or ""),
                 text      = str(c.get("text") or ""),
                 sentences = list(c.get("sentences") or []),
+                narration_cues = c.get("narration_cues") or {},
             )
             for c in entries
         ]
@@ -1682,7 +1710,8 @@ def _config_summary(cfg: AudiobookConfig) -> str:
     but with this run's values."""
     lines = []
     for f in dataclasses.fields(cfg):
-        text = repr(getattr(cfg, f.name))
+        value = getattr(cfg, f.name)
+        text = f"{len(value)} rows" if f.name in ("narration_script", "narration_dictionary") and value is not None else repr(value)
         if len(text) > _DRY_RUN_VALUE_WIDTH:
             text = text[: _DRY_RUN_VALUE_WIDTH - 1] + "…"
         lines.append(f"  {f.name}: {text}")
@@ -2172,14 +2201,11 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error("give a generation_progress.json, or --book PATH to run straight from a book file")
 
     dry_run = bool(getattr(args, "dry_run", False))
+    export_script = getattr(args, "export_narration_script", None)
+    embed_only = bool(getattr(args, "embed_cover_only", False))
+    if export_script and embed_only:
+        parser.error("--export-narration-script cannot be combined with --embed-cover-only")
     _print_banner()
-    from audiobook_factory.gpu_pool import GPUDetector
-    devices = GPUDetector.detect_devices()
-    if devices == ["cpu"]:
-        print(_info("[GPU] No CUDA GPU detected — running on CPU"))
-    else:
-        dev_str = ", ".join(devices)
-        print(_info(f"[GPU] Detected {len(devices)} GPU(s): {dev_str}"))
 
     # ── Load and merge config ──────────────────────────────────────────────────
     try:
@@ -2187,8 +2213,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             meta, settings, chapters_raw, json_path = _load_config(args, fallback_output_dir=True)
         else:
             meta, settings, chapters_raw, json_path = _load_book_settings(args)
-        embed_only = bool(getattr(args, "embed_cover_only", False))
-        cfg = _build_audiobook_config(meta, settings, write_cover=embed_only or not dry_run)
+        cfg = _build_audiobook_config(meta, settings, write_cover=not export_script and (embed_only or not dry_run))
         # The pipeline's own checks (output format, verify mode, …): fail
         # here with the message instead of as a traceback from the run.
         validate(cfg)
@@ -2204,10 +2229,11 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         return _embed_cover_only(cfg)
 
     # ── Load chapters ─────────────────────────────────────────────────────────
+    from audiobook_factory.credits import without_credits
     from audiobook_factory.pipeline import _number_chapters
 
     has_text = bool(chapters_raw) and all(str(c.get("text") or "").strip() for c in chapters_raw)
-    chapters = _load_chapters(chapters_raw, meta, cfg, only_nums=getattr(args, "chapters", None))
+    chapters = without_credits(_load_chapters(chapters_raw, meta, cfg, only_nums=getattr(args, "chapters", None)))
     if not chapters:
         raise _CliError(
             "No chapters to generate: the book yielded no chapter text. "
@@ -2221,6 +2247,45 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     # The pipeline's numbering: these are the numbers in file names and in
     # the progress file.
     numbered = _number_chapters(chapters)
+
+    if export_script:
+        from audiobook_factory.narration_book import book_rows, validate_book
+
+        path = os.path.abspath(os.path.expanduser(export_script))
+        try:
+            rows = book_rows(numbered, cfg.language)
+            if cfg.narration_script is not None:
+                reviewed = validate_book(numbered, cfg.narration_script, cfg.language)
+                rows = [row for chapter in reviewed.values() for row in chapter]
+            with open(path, "x", encoding="utf-8") as fh:
+                for row in rows:
+                    fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except (OSError, ValueError) as exc:
+            raise _CliError(f"--export-narration-script: {exc}") from exc
+        print(_ok(f"Exported {len(rows)} narration rows to {path}"))
+        return _EXIT_OK
+
+    if cfg.narration_script is not None:
+        from audiobook_factory.narration_book import validate_book
+
+        try:
+            validate_book(numbered, cfg.narration_script, cfg.language)
+        except ValueError as exc:
+            raise _CliError(f"Invalid narration script: {exc}") from exc
+
+    try:
+        from audiobook_factory.gpu_pool import GPUDetector
+    except ModuleNotFoundError as exc:
+        if not dry_run or exc.name != "torch":
+            raise
+        devices = ["cpu"]
+    else:
+        devices = GPUDetector.detect_devices()
+    if devices == ["cpu"]:
+        print(_info("[GPU] No CUDA GPU detected — running on CPU"))
+    else:
+        dev_str = ", ".join(devices)
+        print(_info(f"[GPU] Detected {len(devices)} GPU(s): {dev_str}"))
 
     dest_json = os.path.join(cfg.output_dir, _PROGRESS_FILE_NAME)
     previous = _read_chapter_entries(dest_json) if os.path.exists(dest_json) else chapters_raw
@@ -2258,7 +2323,14 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         raise _CliError(f"Voice preset not found: {cfg.voice_preset}\n   Pass --voice-preset /path/to/preset")
     _check_provider_installed(cfg.tts_provider_name)
 
-    if _all_outputs_present(cfg, numbered, saved):
+    needs_pipeline_check = (
+        cfg.narration_script is not None
+        or getattr(args, "no_narration_script", False)
+        or cfg.contextual_pronunciation
+        or cfg.narration_dictionary
+        or any(entry.get("narration_key") for entry in previous)
+    )
+    if not needs_pipeline_check and _all_outputs_present(cfg, numbered, saved):
         print(_ok(f"✅ Nothing to generate — all {total} requested chapter(s) are already completed."))
         print(_info("   Use --redo N or --force-reprocess to regenerate."))
         return _EXIT_OK

@@ -274,6 +274,18 @@ class TestRequestValidation:
     def _post(self, client, **config):
         return client.post("/api/v1/generate", json=_payload(**config))
 
+    def test_reviewed_rows_are_checked_before_queueing(self):
+        from audiobook_factory.narration_book import book_rows
+        from audiobook_factory.text_extractor import ExtractedChapter
+
+        rows = book_rows([(1, ExtractedChapter(**_CHAPTER))])
+        with TestClient(app) as client:
+            before = set(tasks)
+            bad = self._post(client, narration_script=[dict(rows[0], text="Mismatch")])
+            assert bad.status_code == 400 and bad.json()["detail"]["field"] == "narration_script"
+            assert set(tasks) == before
+            assert self._post(client, narration_script=rows).status_code == 200
+
     def test_valid_request_is_accepted(self):
         with TestClient(app) as client:
             res = self._post(client, voice_file=_VOICE, tts_options={"speed_hint": 1.0, "flag": True, "note": None})

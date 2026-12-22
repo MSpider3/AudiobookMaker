@@ -100,6 +100,27 @@ def _require_regular_file(value: Any, field_name: str) -> None:
         )
 
 
+def prepare_chapters(raw: list[dict]) -> list[ExtractedChapter]:
+    """Deserialize extraction metadata without accepting pre-planned synthesis jobs."""
+    chapters = []
+    for index, ch in enumerate(raw, 1):
+        cues = ch.get("narration_cues") or {}
+        if not isinstance(cues, dict):
+            raise ConfigError("invalid_config", "Expected a narration cue map", "narration_cues")
+        for text, cue in cues.items():
+            if (not isinstance(cue, (list, tuple)) or len(cue) != 2 or not isinstance(cue[0], str)
+                    or not isinstance(cue[1], list) or any(
+                        not isinstance(span, (list, tuple)) or len(span) != 2
+                        or not all(type(n) is int for n in span) or not 0 <= span[0] < span[1] <= len(text)
+                        for span in cue[1])):
+                raise ConfigError("invalid_config", "Invalid scene or emphasis cue", "narration_cues")
+        chapters.append(ExtractedChapter(
+            num=ch.get("num", index), title=ch.get("title", ""), text=ch.get("text", ""),
+            sentences=ch.get("sentences", []), narration_cues=cues,
+        ))
+    return chapters
+
+
 def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> AudiobookConfig:
     """Builds the AudiobookConfig of an API request, rejecting unsafe values.
 
@@ -303,6 +324,9 @@ class Task:
             # Up to _MAX_COMPLETED_TASKS finished tasks stay in memory; none
             # of them needs the book's full text any more.
             self.chapters = []
+            if isinstance(self.config_dict, dict):
+                self.config_dict.pop("narration_script", None)
+                self.config_dict.pop("narration_dictionary", None)
         await self.broadcast({"type": "status", "status": new_status})
 
     async def end_session(self, files: Optional[List[str]] = None, error: Optional[str] = None):
@@ -586,14 +610,7 @@ async def _execute_task(task_id: str) -> None:
         # endpoint validates too; this covers tasks created any other way and
         # files that disappeared while the task was queued.
         cfg = prepare_config(task.config_dict)
-        chapters = [
-            ExtractedChapter(
-                num=ch.get("num", idx + 1),
-                title=ch.get("title", ""),
-                text=ch.get("text", ""),
-                sentences=ch.get("sentences", [])
-            ) for idx, ch in enumerate(task.chapters)
-        ]
+        chapters = prepare_chapters(task.chapters)
 
         await _wait_for_other_providers_idle(cfg, task)
         if task.cancel_token.is_cancelled or task.status == "cancelled":

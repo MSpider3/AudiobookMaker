@@ -80,6 +80,14 @@ def _non_default_ui(tmp_path, **overrides) -> dict:
         "book_credits": True, "retail_check": True,
         "regen_missing": False, "resume_incomplete_chunks": False,
         "pronunciation_file": str(fixes), "pronunciation_table": [["Hale", "Hayl"], ["", ""]],
+        "use_narration_script": True, "narration_file": None,
+        "narration_settings": {
+            "narration_script": [{"chapter": 2, "id": "2:example", "text": "Hale spoke."}],
+            "narration_pacing": True,
+            "contextual_pronunciation": True,
+            "narration_dictionary": [{"term": "Hale", "locale": "en", "rendering": "Hayl", "source": "book",
+                                      "approved": True, "locked": True, "confidence": 1}],
+        },
     }
     ui.update(overrides)
     assert set(ui) == set(app._UI_KEYS)
@@ -412,6 +420,8 @@ class TestRestore:
         rebuilt = app._build_config(_ui_from_restore(restored, files), book_path="/books/b.epub")
 
         before, after = dataclasses.asdict(exported), dataclasses.asdict(rebuilt)
+        for field in ("narration_script", "narration_dictionary"):
+            assert after.pop(field) == before.pop(field), field
         # One-off instructions are never restored from a file.
         for field in sorted(set(before) - {"selected_chapters", "force_reprocess"}):
             assert after[field] == pytest.approx(before[field]), field
