@@ -178,3 +178,25 @@ def test_secondary_split_keeps_one_subtitle_per_source_row(book, monkeypatch):
     captions = files[0].with_suffix(".srt").read_text(encoding="utf-8")
     assert captions.count(_NEXT) == 1
     assert captions.count("-->") == 3
+
+
+def test_missing_reference_allows_remaster_but_never_replays_changed_take(book, tmp_path):
+    cfg, chapters, provider = book
+    cfg.narration_script[1]["takes"] = 2
+    files, logs = _run(cfg, chapters[:1])
+    assert len(files) == 1, logs
+    files[0].unlink()
+    provider.texts.clear()
+    remake = replace(cfg, voice_file=str(tmp_path / "gone.wav"), redo_chunks={1: []})
+    rebuilt, logs = _run(remake, chapters[:1])
+    assert rebuilt == files and files[0].is_file(), logs
+    assert not provider.texts
+    files[0].unlink()
+    candidates = Path(pipeline._chapter_temp_dir(cfg, 1)) / "narration_takes" / "1"
+    cached = {p: p.read_bytes() for p in candidates.glob("*.wav")}
+    assert len(cached) == 2
+    remake.narration_script[1]["spoken_text"] = "This line is different."
+    _run(remake, chapters[:1])
+    assert not files[0].exists()
+    assert not provider.texts
+    assert all(p.read_bytes() == data for p, data in cached.items())

@@ -723,6 +723,14 @@ def _run_pipeline(
             settings_dict["narration_script"] = sorted(rows + retained, key=lambda row: row["chapter"])
     narration_keys = _narration_keys(config, tasks)
     progress_data["chapters"] = _reconcile_chapter_entries(previous.get("chapters", []), tasks, narration_keys)
+    if rebuild_only and narration_keys:
+        # A lost reference or a new pause changes the publication key. The
+        # speech-only key still has to match before we touch saved progress.
+        requested = chunk_store.normalize_redo(config.redo_chunks)
+        for num, chapter in tasks:
+            if num in requested and (problem := _flagged_redo_problem(config, chapter, num, [])):
+                log(f"  [Ch{num}] Can't rebuild narration: {problem}.")
+                return []
     try:
         write_progress_file(prog_path_out, progress_data)
     except OSError as e:
@@ -759,7 +767,7 @@ def _run_pipeline(
                 if chunk_store.is_index(e.get("num", "")) and e.get("status") == "completed"}
         wanted_nums = {n for n, _ in tasks} - redo
         for num, indices in chunk_store.normalize_redo(getattr(config, "redo_chunks", None)).items():
-            if num in done and num in wanted_nums:
+            if num in wanted_nums and (num in done or (rebuild_only and num in narration_keys)):
                 redo_flagged[num] = sorted(set(redo_flagged.get(num, [])) | set(indices))
         if redo_flagged and not getattr(config, "redo_flagged", False):
             log("[Pipeline] 🩹 Remaking chunks: " + ", ".join(
@@ -900,7 +908,7 @@ def _run_pipeline(
 
             ch_status = status_by_num.get(num, "pending")
             forced = config.force_reprocess or num in redo
-            redo_chunks = redo_flagged.get(num) if ch_status == "completed" and not forced else None
+            redo_chunks = redo_flagged.get(num) if not forced else None
             if redo_chunks is None and ch_status == "completed" and not forced and config.single_file_mode:
                 # Chapter files of a combined single-file book are gone; the kept chunks rebuild one.
                 gone = make_safe_filename(chapter.title, num, config.output_dir, f".{config.output_format}")
@@ -2469,6 +2477,7 @@ def _process_chapter(
         if takes and not _voice_gone(config):
             from .narration_book import reconcile_cache
 
+            # A valid manifest can narrow chapter invalidation to individual chunks.
             stale = reconcile_cache(
                 Path(temp_dir) / _NARRATION_CACHE_FILE, idx, stored_key, cache_key,
                 _chunk_cache_fingerprint(config, _review_settings(config)), chunks, styles, config.max_len, redo_chunks,
