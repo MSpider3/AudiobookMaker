@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import shlex
 import sys
 import zipfile
 from pathlib import Path
@@ -122,3 +123,32 @@ def test_pack_ignores_superscript_chapter_numbers(tmp_path):
     (book / pa.PROGRESS_FILE_NAME).write_text(
         '{"chapters": [{"num": "\\u00b2", "status": "completed"}, {"num": 1, "status": "completed"}]}')
     assert pa._finished_chunk_dirs(str(tmp_path)) == [str(book / ".temp_chunks" / "abm_ch001")]
+
+
+@pytest.mark.parametrize("name", ["AudiobookMaker_Kaggle.ipynb", "AudiobookMaker_Colab.ipynb"])
+def test_the_cli_cell_only_uses_options_that_exist(name, monkeypatch, tmp_path):
+    """Runs the real cell with every field filled in and hands its command to the real parser."""
+    from headless.arguments import _build_parser
+
+    notebook = json.loads((_ROOT / "notebooks" / name).read_text(encoding="utf-8"))
+    cell, = [s for c in notebook["cells"] if "READING_STYLE = " in (s := "".join(c["source"]))]
+    files = {key: tmp_path / key for key in ("CONFIG_JSON", "BOOK_FILE", "VOICE_FILE", "COVER_FILE", "NARRATION_SCRIPT")}
+    for path in files.values():
+        path.write_text("x")
+    values = {**{key: str(path) for key, path in files.items()}, "OUTPUT_DIR": "out", "OUTPUT_FMT": "m4b",
+              "QUANTIZATION": "none", "ENGINE": "qwen", "LANGUAGE": "English", "VOICE_TRANSCRIPT": "Hello there.",
+              "CHAPTERS": "1-3", "SINGLE_FILE": True, "PARALLEL_MODE": "auto", "READING_STYLE": "natural",
+              "PREVIEW_MINUTES": 4, "EXTRA_FLAGS": "--review-report"}
+    lines = []
+    for line in cell.splitlines():
+        key = line.split("=")[0].strip()
+        lines.append(f"    {key} = {values.pop(key)!r}" if key in values and line.startswith("    " + key) else line)
+    assert not values
+    commands = []
+    monkeypatch.setattr("subprocess.run", lambda cmd, **_: commands.append(cmd) or type("R", (), {"returncode": 0}))
+    exec(compile("\n".join(lines), name, "exec"), {"USE_WEB_UI": False})
+
+    args = _build_parser().parse_args(shlex.split(commands[0])[2:])
+
+    assert (args.narration_mode, args.preview_passages, args.review_report) == ("natural", 4, True)
+    assert args.narration_script == str(files["NARRATION_SCRIPT"])
