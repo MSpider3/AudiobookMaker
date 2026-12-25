@@ -369,19 +369,19 @@ def test_api_rejects_folders_outside_the_server_folders(tmp_path, monkeypatch):
 
 
 def test_cli_sets_clears_and_restores_the_palette(tmp_path):
-    import cli
+    from headless import arguments, run_settings
 
     folder = _palette(tmp_path / "palette")
-    parse = cli._build_parser().parse_args
+    parse = arguments._build_parser().parse_args
     settings: dict = {}
-    cli._finish_settings({}, settings, parse(["--voice-palette", str(folder)]), "", False)
+    run_settings._finish_settings({}, settings, parse(["--voice-palette", str(folder)]), "", False)
     assert settings["voice_palette"] == str(folder)
 
     resumed = {"voice_palette": str(folder)}
-    cli._finish_settings({}, resumed, parse([]), "", False)
+    run_settings._finish_settings({}, resumed, parse([]), "", False)
     assert resumed["voice_palette"] == str(folder)
 
-    cli._finish_settings({}, resumed, parse(["--voice-palette", ""]), "", False)
+    run_settings._finish_settings({}, resumed, parse(["--voice-palette", ""]), "", False)
     assert resumed["voice_palette"] == ""
 
 
@@ -426,26 +426,26 @@ def test_book_queue_keeps_its_own_copy_of_the_recordings(tmp_path):
 
 
 def test_cli_rejects_a_voice_file_while_a_palette_is_active(tmp_path):
-    import cli
+    from headless import arguments, console, run_settings
 
     folder = _palette(tmp_path / "palette")
     _wav(tmp_path / "new.wav", 0.5)
-    parse = cli._build_parser().parse_args
+    parse = arguments._build_parser().parse_args
     new = ["--voice-file", str(tmp_path / "new.wav")]
 
-    with pytest.raises(cli._CliError, match="--voice-palette"):
-        cli._finish_settings({}, {"voice_palette": str(folder)}, parse(new), "", False)
+    with pytest.raises(console._CliError, match="--voice-palette"):
+        run_settings._finish_settings({}, {"voice_palette": str(folder)}, parse(new), "", False)
 
     settings = {"voice_palette": str(folder)}
-    cli._finish_settings({}, settings, parse([*new, "--voice-palette", ""]), "", False)
+    run_settings._finish_settings({}, settings, parse([*new, "--voice-palette", ""]), "", False)
     assert settings["voice_palette"] == "" and settings["voice_file"] == str(tmp_path / "new.wav")
 
 
 def test_cli_summary_names_the_palette(tmp_path, capsys):
-    import cli
-
     folder = _palette(tmp_path / "palette")
     (tmp_path / "book.txt").write_text(_TEXT, encoding="utf-8")
+
+    import cli
 
     cli.main(["--book", str(tmp_path / "book.txt"), "--provider", "mock", "--output-dir", str(tmp_path / "out"),
               "--voice-palette", str(folder), "--dry-run"])

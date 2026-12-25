@@ -22,6 +22,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 import cli
+from headless import arguments, chapter_selection, console, engines, run_settings
 from audiobook_factory.pipeline import AudiobookConfig, _CONFIG_SCHEMA_VERSION
 from audiobook_factory.tts_providers.base_tts_provider import ProviderInfo, ProviderOption
 from audiobook_factory.tts_providers.registry import provider_info, provider_names
@@ -68,7 +69,7 @@ def _write_json(tmp_path, settings=None, chapters=None, **top_level):
 
 
 def _parse(*argv):
-    return cli._build_parser().parse_args([str(a) for a in argv])
+    return arguments._build_parser().parse_args([str(a) for a in argv])
 
 
 def _non_default(field: dataclasses.Field):
@@ -132,7 +133,7 @@ class TestParser:
             _parse("p.json", "--chapters", bad)
 
     def test_help_epilog_mentions_new_modes(self):
-        text = cli._build_parser().format_help()
+        text = arguments._build_parser(epilog=cli.__doc__).format_help()
         for needle in ("--book book.epub", "--dry-run", "--list-providers", "--redo 3,7-9", "Exit status"):
             assert needle in text
 
@@ -145,8 +146,8 @@ class TestBuildConfig:
         """A field added to AudiobookConfig later must survive without touching cli.py."""
         settings = {f.name: _non_default(f) for f in dataclasses.fields(AudiobookConfig)}
         path = _write_json(tmp_path, settings={k: v for k, v in settings.items() if k != "output_dir"})
-        meta, loaded, _chapters, _ = cli._load_config(_parse(path))
-        cfg = cli._build_audiobook_config(meta, loaded, write_cover=False)
+        meta, loaded, _chapters, _ = run_settings._load_config(_parse(path))
+        cfg = run_settings._build_audiobook_config(meta, loaded, write_cover=False)
 
         checked = 0
         for f in dataclasses.fields(AudiobookConfig):
@@ -158,11 +159,11 @@ class TestBuildConfig:
 
     def test_library_dir_comes_only_from_the_command_line(self, tmp_path, capsys):
         path = _write_json(tmp_path, settings={"tts_provider_name": "mock", "abs_library_dir": "/etc/evil"})
-        _meta, loaded, _chapters, _ = cli._load_config(_parse(path))
+        _meta, loaded, _chapters, _ = run_settings._load_config(_parse(path))
         assert "abs_library_dir" not in loaded
         assert "not used" in capsys.readouterr().out
         lib = tmp_path / "abs"
-        _meta, loaded, _chapters, _ = cli._load_config(_parse(path, "--abs-library-dir", lib))
+        _meta, loaded, _chapters, _ = run_settings._load_config(_parse(path, "--abs-library-dir", lib))
         assert loaded["abs_library_dir"] == str(lib)
 
     def test_new_schema_fields_survive(self, tmp_path):
@@ -173,8 +174,8 @@ class TestBuildConfig:
             "verify_chunks": "asr", "verify_max_retries": 5,
             "verify_asr_model": "openai/whisper-small", "verify_max_wer": 0.15,
         })
-        meta, settings, _, _ = cli._load_config(_parse(path))
-        cfg = cli._build_audiobook_config(meta, settings, write_cover=False)
+        meta, settings, _, _ = run_settings._load_config(_parse(path))
+        cfg = run_settings._build_audiobook_config(meta, settings, write_cover=False)
         assert cfg.tts_options == {"alpha": 0.5, "flag": True, "name": "x"}
         assert (cfg.batch_size, cfg.pack_sentences, cfg.normalize_speech_text) == (6, False, False)
         assert (cfg.verify_chunks, cfg.verify_max_retries) == ("asr", 5)
@@ -201,8 +202,8 @@ class TestBuildConfig:
             "--output-dir", out, "--output-format", "flac",
             "--device", "cpu", "--quantization", "int8",
         )
-        meta, settings, _, _ = cli._load_config(args)
-        cfg = cli._build_audiobook_config(meta, settings, write_cover=False)
+        meta, settings, _, _ = run_settings._load_config(args)
+        cfg = run_settings._build_audiobook_config(meta, settings, write_cover=False)
 
         assert cfg.tts_provider_name == "mock"
         assert cfg.language == "German"
@@ -225,24 +226,24 @@ class TestBuildConfig:
         path = _write_json(tmp_path, settings={
             "tts_provider_name": "mock", "force_reprocess": True, "redo_chapters": [1, 2],
         })
-        meta, settings, _, _ = cli._load_config(_parse(path))
-        cfg = cli._build_audiobook_config(meta, settings, write_cover=False)
+        meta, settings, _, _ = run_settings._load_config(_parse(path))
+        cfg = run_settings._build_audiobook_config(meta, settings, write_cover=False)
         assert cfg.force_reprocess is False
         assert cfg.redo_chapters == []
         assert "--force-reprocess" in capsys.readouterr().out
 
     def test_preview_mode_in_json_does_not_disable_generation(self, tmp_path):
         path = _write_json(tmp_path, settings={"tts_provider_name": "mock", "preview_mode": True})
-        meta, settings, _, _ = cli._load_config(_parse(path))
-        assert cli._build_audiobook_config(meta, settings, write_cover=False).preview_mode is False
+        meta, settings, _, _ = run_settings._load_config(_parse(path))
+        assert run_settings._build_audiobook_config(meta, settings, write_cover=False).preview_mode is False
 
     def test_string_numbers_are_coerced_and_garbage_rejected(self, tmp_path):
         path = _write_json(tmp_path, settings={
             "tts_provider_name": "mock", "gpu_count": "2", "speed": "1.5",
             "export_srt": "true", "max_len": 300.0, "seed": None,
         })
-        meta, settings, _, _ = cli._load_config(_parse(path))
-        cfg = cli._build_audiobook_config(meta, settings, write_cover=False)
+        meta, settings, _, _ = run_settings._load_config(_parse(path))
+        cfg = run_settings._build_audiobook_config(meta, settings, write_cover=False)
         assert cfg.gpu_count == 2 and isinstance(cfg.gpu_count, int)
         assert cfg.speed == 1.5 and cfg.export_srt is True
         assert cfg.max_len == 300 and isinstance(cfg.max_len, int)
@@ -250,28 +251,28 @@ class TestBuildConfig:
 
         settings["gpu_count"] = "many"
         with pytest.raises(ValueError, match="gpu_count"):
-            cli._build_audiobook_config(meta, settings, write_cover=False)
+            run_settings._build_audiobook_config(meta, settings, write_cover=False)
 
     def test_config_version_is_current_after_loading_an_old_file(self, tmp_path):
         path = _write_json(tmp_path, settings={"tts_provider_name": "mock", "config_version": 5})
-        meta, settings, _, _ = cli._load_config(_parse(path))
-        assert cli._build_audiobook_config(meta, settings, write_cover=False).config_version == _CONFIG_SCHEMA_VERSION
+        meta, settings, _, _ = run_settings._load_config(_parse(path))
+        assert run_settings._build_audiobook_config(meta, settings, write_cover=False).config_version == _CONFIG_SCHEMA_VERSION
 
     def test_switching_engine_drops_the_other_engines_model_and_options(self, tmp_path):
         path = _write_json(tmp_path, settings={
             "tts_provider_name": "f5tts", "tts_model_name": "F5TTS_v1_Base",
             "tts_options": {"nfe_step": 16},
         })
-        meta, settings, _, _ = cli._load_config(_parse(path, "--provider", "qwen"))
-        cfg = cli._build_audiobook_config(meta, settings, write_cover=False)
+        meta, settings, _, _ = run_settings._load_config(_parse(path, "--provider", "qwen"))
+        cfg = run_settings._build_audiobook_config(meta, settings, write_cover=False)
         assert cfg.tts_provider_name == "qwen"
         assert cfg.tts_options == {}
         assert cfg.tts_model_name == provider_info("qwen").default_model
 
     def test_default_output_dir_is_under_the_project(self, tmp_path):
         path = _write_json(tmp_path, settings={"tts_provider_name": "mock"}, book_title='My: "Book"?')
-        meta, settings, _, _ = cli._load_config(_parse(path))
-        cfg = cli._build_audiobook_config(meta, settings, write_cover=False)
+        meta, settings, _, _ = run_settings._load_config(_parse(path))
+        cfg = run_settings._build_audiobook_config(meta, settings, write_cover=False)
         assert cfg.output_dir == os.path.join(_ROOT, "audiobook_output", "My Book")
 
     def test_voice_file_prefers_a_path_that_exists(self, tmp_path):
@@ -279,8 +280,8 @@ class TestBuildConfig:
             tmp_path, settings={"tts_provider_name": "mock", "voice_file": "/gradio/tmp/gone.wav"},
             voice_file=_VOICE,
         )
-        meta, settings, _, _ = cli._load_config(_parse(path))
-        assert cli._build_audiobook_config(meta, settings, write_cover=False).voice_file == _VOICE
+        meta, settings, _, _ = run_settings._load_config(_parse(path))
+        assert run_settings._build_audiobook_config(meta, settings, write_cover=False).voice_file == _VOICE
 
 
 # ── Untrusted settings ────────────────────────────────────────────────────────
@@ -294,18 +295,18 @@ class TestSettingsValidation:
     def test_tts_options_must_be_a_dict_of_scalars(self, tmp_path, options):
         path = _write_json(tmp_path, settings={"tts_provider_name": "mock", "tts_options": options})
         with pytest.raises(ValueError, match="tts_options"):
-            cli._load_config(_parse(path))
+            run_settings._load_config(_parse(path))
 
     def test_scalar_tts_options_are_accepted(self, tmp_path):
         options = {"a": 1, "b": 0.5, "c": True, "d": "text", "e": None}
         path = _write_json(tmp_path, settings={"tts_provider_name": "mock", "tts_options": options})
-        _meta, settings, _, _ = cli._load_config(_parse(path))
+        _meta, settings, _, _ = run_settings._load_config(_parse(path))
         assert settings["tts_options"] == options
 
     def test_unknown_provider_is_rejected_with_the_known_names(self, tmp_path):
         path = _write_json(tmp_path, settings={"tts_provider_name": "evil-engine"})
         with pytest.raises(ValueError, match="invalid tts_provider_name") as excinfo:
-            cli._load_config(_parse(path))
+            run_settings._load_config(_parse(path))
         for name in provider_names():
             assert name in str(excinfo.value)
 
@@ -314,15 +315,15 @@ class TestSettingsValidation:
             "tts_provider_name": "mock", "output_dir": "/home/someone-else/audiobook_output/Book",
         })
         with pytest.raises(ValueError, match="Untrusted output_dir"):
-            cli._load_config(_parse(path))
+            run_settings._load_config(_parse(path))
 
     def test_foreign_output_dir_falls_back_to_the_default(self, tmp_path, capsys):
         """A JSON exported on another machine must not abort the run (and its
         path must never be used)."""
         foreign = "/home/someone-else/audiobook_output/Book"
         path = _write_json(tmp_path, settings={"tts_provider_name": "mock", "output_dir": foreign})
-        meta, settings, _, _ = cli._load_config(_parse(path), fallback_output_dir=True)
-        cfg = cli._build_audiobook_config(meta, settings, write_cover=False)
+        meta, settings, _, _ = run_settings._load_config(_parse(path), fallback_output_dir=True)
+        cfg = run_settings._build_audiobook_config(meta, settings, write_cover=False)
 
         assert "output_dir" not in settings
         assert cfg.output_dir == os.path.join(_ROOT, "audiobook_output", "Unit Test Book")
@@ -332,14 +333,14 @@ class TestSettingsValidation:
     def test_explicit_output_dir_is_trusted(self, tmp_path):
         path = _write_json(tmp_path, settings={"tts_provider_name": "mock", "output_dir": "/etc/cron.d"})
         target = tmp_path / "chosen"
-        _meta, settings, _, _ = cli._load_config(_parse(path, "--output-dir", target))
+        _meta, settings, _, _ = run_settings._load_config(_parse(path, "--output-dir", target))
         assert settings["output_dir"] == str(target)
 
     def test_missing_file_arguments_fail_cleanly(self, tmp_path):
         path = _write_json(tmp_path, settings={"tts_provider_name": "mock"})
         for flag in ("--voice-file", "--cover-image", "--voice-preset", "--book-path", "--voice-transcript-file"):
-            with pytest.raises(cli._CliError, match="file not found"):
-                cli._load_config(_parse(path, flag, tmp_path / "nope.bin"))
+            with pytest.raises(console._CliError, match="file not found"):
+                run_settings._load_config(_parse(path, flag, tmp_path / "nope.bin"))
 
 
 # ── --tts-option ──────────────────────────────────────────────────────────────
@@ -368,10 +369,10 @@ class TestTtsOptionFlag:
 
     @pytest.fixture(autouse=True)
     def _fake_provider(self, monkeypatch):
-        monkeypatch.setattr(cli, "_provider_info", lambda name: _fake_info())
+        monkeypatch.setattr("audiobook_factory.tts_providers.registry.provider_info", lambda name: _fake_info())
 
     def test_values_are_coerced_to_the_declared_kind(self):
-        parsed = cli._parse_tts_options("mock", [
+        parsed = engines._parse_tts_options("mock", [
             "steps=16", "guidance=1.5", "denoise=false", "mode=fast", "note=a=b", f"emotion_clip={_VOICE}",
         ])
         assert parsed == {
@@ -381,8 +382,8 @@ class TestTtsOptionFlag:
         assert isinstance(parsed["steps"], int) and isinstance(parsed["guidance"], float)
 
     def test_unknown_key_lists_the_valid_ones(self):
-        with pytest.raises(cli._CliError) as excinfo:
-            cli._parse_tts_options("mock", ["stepz=16"])
+        with pytest.raises(console._CliError) as excinfo:
+            engines._parse_tts_options("mock", ["stepz=16"])
         message = str(excinfo.value)
         assert "stepz" in message
         for key in ("steps", "guidance", "denoise", "mode", "note", "emotion_clip"):
@@ -393,15 +394,15 @@ class TestTtsOptionFlag:
         "emotion_clip=/no/such/clip.wav",
     ])
     def test_bad_values_are_rejected(self, pair):
-        with pytest.raises(cli._CliError):
-            cli._parse_tts_options("mock", [pair])
+        with pytest.raises(console._CliError):
+            engines._parse_tts_options("mock", [pair])
 
     def test_flag_merges_over_options_from_the_json(self, tmp_path):
         path = _write_json(tmp_path, settings={
             "tts_provider_name": "mock", "tts_options": {"steps": 8, "note": "keep"},
         })
-        meta, settings, _, _ = cli._load_config(_parse(path, "--tts-option", "steps=24", "--tts-option", "denoise=no"))
-        cfg = cli._build_audiobook_config(meta, settings, write_cover=False)
+        meta, settings, _, _ = run_settings._load_config(_parse(path, "--tts-option", "steps=24", "--tts-option", "denoise=no"))
+        cfg = run_settings._build_audiobook_config(meta, settings, write_cover=False)
         assert cfg.tts_options == {"steps": 24, "note": "keep", "denoise": False}
 
 
@@ -410,7 +411,7 @@ class TestTtsOptionFlag:
 class TestProviders:
 
     def test_list_providers_prints_every_registered_engine(self, capsys):
-        cli._print_providers()
+        engines._print_providers()
         out = capsys.readouterr().out
         for name in provider_names():
             assert name in out
@@ -430,8 +431,8 @@ class TestProviders:
                 assert "pip install" in out
 
     def test_list_providers_shows_licence_flag_and_install_command(self, capsys, monkeypatch):
-        monkeypatch.setattr(cli, "_provider_info", lambda name: _fake_info())
-        cli._print_providers()
+        monkeypatch.setattr("audiobook_factory.tts_providers.registry.provider_info", lambda name: _fake_info())
+        engines._print_providers()
         out = capsys.readouterr().out
         assert "Fake Engine" in out and "Test-1.0" in out
         assert "NON-COMMERCIAL" in out
@@ -442,7 +443,7 @@ class TestProviders:
         assert "not installed" in out
 
     def test_missing_requirements_checks_installed_distributions(self):
-        missing = cli._missing_requirements([
+        missing = engines._missing_requirements([
             "pytest", "abm-engine-that-does-not-exist>=1.0",
             'abm-windows-only>=1; sys_platform == "no-such-platform"',
             "pytest[extra]>=1.0",
@@ -451,9 +452,9 @@ class TestProviders:
 
     def test_not_installed_engine_fails_with_install_command(self, monkeypatch):
         monkeypatch.delenv("ABM_SKIP_INSTALL_CHECK", raising=False)
-        monkeypatch.setattr(cli, "_provider_info", lambda name: _fake_info())
-        with pytest.raises(cli._CliError) as excinfo:
-            cli._check_provider_installed("mock")
+        monkeypatch.setattr("audiobook_factory.tts_providers.registry.provider_info", lambda name: _fake_info())
+        with pytest.raises(console._CliError) as excinfo:
+            engines._check_provider_installed("mock")
         message = str(excinfo.value)
         assert "not installed" in message
         assert "pip install 'abm-engine-that-does-not-exist>=1.0'" in message
@@ -462,13 +463,13 @@ class TestProviders:
     def test_unimportable_engine_fails_without_traceback(self, monkeypatch):
         def _boom(name):
             raise ModuleNotFoundError("No module named 'some_provider'")
-        monkeypatch.setattr(cli, "_provider_info", _boom)
-        with pytest.raises(cli._CliError, match="not available in this installation"):
-            cli._check_provider_installed("fish")
+        monkeypatch.setattr("audiobook_factory.tts_providers.registry.provider_info", _boom)
+        with pytest.raises(console._CliError, match="not available in this installation"):
+            engines._check_provider_installed("fish")
 
     def test_installed_engine_passes(self, monkeypatch):
-        monkeypatch.setattr(cli, "_provider_info", lambda name: _fake_info(pip_requirements=("pytest",)))
-        cli._check_provider_installed("mock")
+        monkeypatch.setattr("audiobook_factory.tts_providers.registry.provider_info", lambda name: _fake_info(pip_requirements=("pytest",)))
+        engines._check_provider_installed("mock")
 
     def test_import_errors_are_found_in_exception_chains(self):
         try:
@@ -477,8 +478,8 @@ class TestProviders:
             except ImportError as inner:
                 raise RuntimeError("could not load model") from inner
         except RuntimeError as outer:
-            assert cli._has_import_error(outer) is True
-        assert cli._has_import_error(RuntimeError("CUDA out of memory")) is False
+            assert engines._has_import_error(outer) is True
+        assert engines._has_import_error(RuntimeError("CUDA out of memory")) is False
 
 
 # ── Cover lookup ──────────────────────────────────────────────────────────────
@@ -498,8 +499,8 @@ class TestCoverLookup:
         monkeypatch.chdir(cwd)
 
         path = _write_json(tmp_path, settings={"tts_provider_name": "mock", "output_dir": str(tmp_path / "job" / "out")})
-        meta, settings, _, _ = cli._load_config(_parse(path))
-        cfg = cli._build_audiobook_config(meta, settings)
+        meta, settings, _, _ = run_settings._load_config(_parse(path))
+        cfg = run_settings._build_audiobook_config(meta, settings)
         assert cfg.cover_image is None
         assert not os.path.exists(os.path.join(cfg.output_dir, "cover.jpg"))
 
@@ -507,16 +508,16 @@ class TestCoverLookup:
         path = _write_json(tmp_path, settings={"tts_provider_name": "mock"})
         cover = path.parent / "cover.png"
         cover.write_bytes(_PNG_1X1)
-        meta, settings, _, _ = cli._load_config(_parse(path))
-        assert cli._build_audiobook_config(meta, settings, write_cover=False).cover_image == str(cover)
+        meta, settings, _, _ = run_settings._load_config(_parse(path))
+        assert run_settings._build_audiobook_config(meta, settings, write_cover=False).cover_image == str(cover)
 
     def test_cover_in_the_output_dir_is_used(self, tmp_path):
         out = tmp_path / "job" / "out"
         out.mkdir(parents=True)
         (out / "cover.webp").write_bytes(_PNG_1X1)
         path = _write_json(tmp_path, settings={"tts_provider_name": "mock", "output_dir": str(out)})
-        meta, settings, _, _ = cli._load_config(_parse(path))
-        assert cli._build_audiobook_config(meta, settings, write_cover=False).cover_image == str(out / "cover.webp")
+        meta, settings, _, _ = run_settings._load_config(_parse(path))
+        assert run_settings._build_audiobook_config(meta, settings, write_cover=False).cover_image == str(out / "cover.webp")
 
     def test_cover_next_to_the_book_is_used(self, tmp_path):
         library = tmp_path / "library"
@@ -525,8 +526,8 @@ class TestCoverLookup:
         book.write_text("A short book.", encoding="utf-8")
         (library / "cover.jpeg").write_bytes(_PNG_1X1)
         path = _write_json(tmp_path, settings={"tts_provider_name": "mock"})
-        meta, settings, _, _ = cli._load_config(_parse(path, "--book-path", book))
-        assert cli._build_audiobook_config(meta, settings, write_cover=False).cover_image == str(library / "cover.jpeg")
+        meta, settings, _, _ = run_settings._load_config(_parse(path, "--book-path", book))
+        assert run_settings._build_audiobook_config(meta, settings, write_cover=False).cover_image == str(library / "cover.jpeg")
 
     def test_embedded_cover_is_written_to_the_output_dir(self, tmp_path):
         out = tmp_path / "job" / "out"
@@ -534,12 +535,12 @@ class TestCoverLookup:
             tmp_path, settings={"tts_provider_name": "mock", "output_dir": str(out)},
             cover_image_b64=base64.b64encode(_PNG_1X1).decode("ascii"),
         )
-        meta, settings, _, _ = cli._load_config(_parse(path))
+        meta, settings, _, _ = run_settings._load_config(_parse(path))
 
-        dry = cli._build_audiobook_config(meta, dict(settings), write_cover=False)
+        dry = run_settings._build_audiobook_config(meta, dict(settings), write_cover=False)
         assert dry.cover_image is None and not out.exists()
 
-        cfg = cli._build_audiobook_config(meta, settings)
+        cfg = run_settings._build_audiobook_config(meta, settings)
         assert cfg.cover_image == str(out / "cover.png")
         assert (out / "cover.png").read_bytes() == _PNG_1X1
 
@@ -550,8 +551,8 @@ class TestCoverLookup:
             tmp_path, settings={"tts_provider_name": "mock"},
             cover_image_b64=base64.b64encode(b"not-the-one").decode("ascii"),
         )
-        meta, settings, _, _ = cli._load_config(_parse(path, "--cover-image", mine))
-        assert cli._build_audiobook_config(meta, settings, write_cover=False).cover_image == str(mine)
+        meta, settings, _, _ = run_settings._load_config(_parse(path, "--cover-image", mine))
+        assert run_settings._build_audiobook_config(meta, settings, write_cover=False).cover_image == str(mine)
 
 
 # ── Chapters ──────────────────────────────────────────────────────────────────
@@ -570,40 +571,40 @@ class TestChapterLoading:
 
     def test_empty_chapter_list_is_not_a_text_cache(self, tmp_path):
         """all() of nothing is True: an empty list used to mean "all done"."""
-        with pytest.raises(cli._CliError, match="No cached chapter text"):
-            cli._load_chapters([], {}, self._cfg(book_path=""))
+        with pytest.raises(console._CliError, match="No cached chapter text"):
+            chapter_selection._load_chapters([], {}, self._cfg(book_path=""))
 
     def test_empty_chapter_list_extracts_from_the_book(self, tmp_path):
         book = tmp_path / "book.txt"
         book.write_text("It was a quiet morning. Nothing moved on the road.", encoding="utf-8")
-        chapters = cli._load_chapters([], {}, self._cfg(book_path=str(book)))
+        chapters = chapter_selection._load_chapters([], {}, self._cfg(book_path=str(book)))
         assert len(chapters) == 1 and "quiet morning" in chapters[0].text
 
     def test_chapters_flag_restricts_by_number(self):
         raw = _entries("One", "Two", "Three", "Four")
-        chapters = cli._load_chapters(raw, {}, self._cfg(), only_nums=[2, 4])
+        chapters = chapter_selection._load_chapters(raw, {}, self._cfg(), only_nums=[2, 4])
         assert [(c.num, c.title) for c in chapters] == [(2, "Two"), (4, "Four")]
 
     def test_chapters_flag_replaces_the_saved_selection(self):
         raw = _entries("One", "Two", "Three")
         cfg = self._cfg(selected_chapters=["1. One  (~3 words)"])
-        assert [c.num for c in cli._load_chapters(raw, {}, cfg, only_nums=[3])] == [3]
+        assert [c.num for c in chapter_selection._load_chapters(raw, {}, cfg, only_nums=[3])] == [3]
 
     def test_chapters_flag_matching_nothing_is_an_error(self):
-        with pytest.raises(cli._CliError, match="1-3"):
-            cli._load_chapters(_entries("One", "Two", "Three"), {}, self._cfg(), only_nums=[9])
+        with pytest.raises(console._CliError, match="1-3"):
+            chapter_selection._load_chapters(_entries("One", "Two", "Three"), {}, self._cfg(), only_nums=[9])
 
     def test_saved_selection_matches_titles_exactly(self):
         raw = _entries("Chapter 1", "Chapter 10", "Chapter 11")
         cfg = self._cfg(selected_chapters=["1. Chapter 1  (~3 words)"])
-        assert [c.title for c in cli._load_chapters(raw, {}, cfg)] == ["Chapter 1"]
+        assert [c.title for c in chapter_selection._load_chapters(raw, {}, cfg)] == ["Chapter 1"]
 
     def test_string_and_missing_chapter_numbers_are_tolerated(self):
         raw = [
             {"num": "4", "title": "A", "text": "Text a.", "sentences": []},
             {"title": "B", "text": "Text b.", "sentences": []},
         ]
-        assert [c.num for c in cli._load_chapters(raw, {}, self._cfg())] == [4, 2]
+        assert [c.num for c in chapter_selection._load_chapters(raw, {}, self._cfg())] == [4, 2]
 
 
 # ── Progress file seeding ─────────────────────────────────────────────────────

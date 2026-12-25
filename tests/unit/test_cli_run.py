@@ -27,6 +27,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 import cli
+from headless import api_client
 from audiobook_factory.pipeline import _CONFIG_SCHEMA_VERSION
 from audiobook_factory.tts_providers.base_tts_provider import ProviderInfo
 
@@ -211,7 +212,7 @@ class TestExitCodes:
             pip_requirements=("abm-engine-that-does-not-exist>=1.0",),
             install_notes="Install torch first.",
         )
-        monkeypatch.setattr(cli, "_provider_info", lambda name: fake)
+        monkeypatch.setattr("audiobook_factory.tts_providers.registry.provider_info", lambda name: fake)
         path, _out = _job(tmp_path)
         assert cli.main([path, "--local"]) == 1
         captured = capsys.readouterr()
@@ -226,7 +227,7 @@ class TestExitCodes:
             name="mock", display_name="Fake Engine", pip_requirements=("pytest",),
             install_notes="Needs transformers 5.",
         )
-        monkeypatch.setattr(cli, "_provider_info", lambda name: fake)
+        monkeypatch.setattr("audiobook_factory.tts_providers.registry.provider_info", lambda name: fake)
 
         def _load_fails(*args, **kwargs):
             try:
@@ -553,8 +554,8 @@ def api_server(tmp_path, monkeypatch):
     assert server.started, "API server did not start"
 
     monkeypatch.setenv("ABM_API_URL", f"http://127.0.0.1:{port}")
-    monkeypatch.setattr(cli, "_API_POLL_SEC", 0.2)
-    monkeypatch.setattr(cli, "_API_MAX_POLL_FAILURES", 10)
+    monkeypatch.setattr(api_client, "_API_POLL_SEC", 0.2)
+    monkeypatch.setattr(api_client, "_API_MAX_POLL_FAILURES", 10)
     watchdog = threading.Timer(120.0, lambda: setattr(server, "should_exit", True))
     watchdog.daemon = True
     watchdog.start()
@@ -590,7 +591,7 @@ class TestApiMode:
     def test_api_key_is_sent_when_the_server_requires_one(self, tmp_path, capsys, api_server, monkeypatch):
         monkeypatch.setenv("ABM_API_SECRET", "s3cret-for-tests")
         monkeypatch.setattr(cli, "_run_local", lambda *a, **k: (_ for _ in ()).throw(AssertionError("ran locally")))
-        assert cli._api_headers() == {"x-api-key": "s3cret-for-tests"}
+        assert api_client._api_headers() == {"x-api-key": "s3cret-for-tests"}
 
         out = str(api_server / "Keyed Book")
         path, _ = _job(tmp_path, output_dir=out)
@@ -599,7 +600,7 @@ class TestApiMode:
 
     def test_without_the_key_the_job_runs_locally(self, tmp_path, capsys, api_server, monkeypatch):
         monkeypatch.setenv("ABM_API_SECRET", "s3cret-for-tests")
-        monkeypatch.setattr(cli, "_api_headers", lambda: {})
+        monkeypatch.setattr(api_client, "_api_headers", lambda: {})
 
         path, out = _job(tmp_path)
         assert cli.main([path]) == 0

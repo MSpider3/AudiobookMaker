@@ -19,7 +19,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-import cli
+from headless import arguments, dry_run, run_settings
 from audiobook_factory.config import OUTPUT_PRESETS, QUALITY_PRESETS, AudiobookConfig, apply_preset, validate
 from audiobook_factory.estimate import (
     NO_ESTIMATE, estimate_wall_seconds, format_estimate, speed_factor,
@@ -29,7 +29,7 @@ from audiobook_factory.tts_providers.registry import ENGINE_SPEED_T4, provider_n
 
 
 def _parse(*argv):
-    return cli._build_parser().parse_args([str(a) for a in argv])
+    return arguments._build_parser().parse_args([str(a) for a in argv])
 
 
 # ── Estimate ──────────────────────────────────────────────────────────────────
@@ -83,7 +83,7 @@ class TestDryRunEstimate:
         text = "x" * 4950  # 330 s of audio at 15 characters per second
         chapter = ExtractedChapter(num=1, title="One", text=text, sentences=[text])
         cfg = AudiobookConfig(tts_provider_name=provider)
-        cli._print_dry_run(cfg, {}, [(1, chapter)], {}, devices)
+        dry_run._print_dry_run(cfg, {}, [(1, chapter)], {}, devices)
         return capsys.readouterr().out
 
     def test_prints_the_estimate_for_a_known_engine(self, capsys):
@@ -154,7 +154,7 @@ class TestPresetFlag:
             _parse("p.json", "--preset", "turbo")
 
     def test_help_lists_every_preset_with_its_description(self):
-        help_text = " ".join(cli._build_parser().format_help().split())
+        help_text = " ".join(arguments._build_parser().format_help().split())
         for name, preset in QUALITY_PRESETS.items():
             assert f"{name}: {preset['description']}" in help_text
 
@@ -167,7 +167,7 @@ class TestPresetFlag:
             "book_title": "Preset Book", "settings": saved,
             "chapters": [{"num": 1, "title": "C", "status": "pending", "text": "Some text.", "sentences": ["Some text."]}],
         }), encoding="utf-8")
-        _meta, settings, _chapters, _path = cli._load_config(_parse(path, *argv))
+        _meta, settings, _chapters, _path = run_settings._load_config(_parse(path, *argv))
         return settings
 
     def test_preset_overrides_the_saved_json_but_not_a_flag(self, tmp_path):

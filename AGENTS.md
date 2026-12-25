@@ -37,7 +37,8 @@ cd audiobook_rust && maturin develop --release  # Rust only
 ```
 app.py                  # Gradio UI (entry point)
 ui/                     # The Gradio page: tabs.py (widgets), page.py (wiring), handlers.py + generate.py (events), run_manager.py (runs)
-cli.py                  # Headless CLI
+cli.py                  # Headless CLI (entry point: a run from start to exit code)
+headless/               # Its pieces: arguments.py, run_settings.py, engines.py, chapter_selection.py, api_client.py, dry_run.py, console.py
 start_api.py            # FastAPI launcher
 api/server.py           # FastAPI routes + WebSocket
 api/worker.py           # Async GPU task queue consumer

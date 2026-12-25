@@ -94,6 +94,7 @@ AudiobookMaker/
 ├── app.py                                ← Gradio UI entry point
 ├── ui/                                   ← The Gradio page, one module per part (tabs, handlers, runs, results)
 ├── cli.py                                ← Headless CLI entry point
+├── headless/                             ← Its pieces: flags, settings, engines, chapters, API client, dry run
 ├── start_api.py                          ← FastAPI orchestration server launcher
 ├── requirements.txt                      ← Core dependencies + Qwen3-TTS
 ├── requirements/                         ← One file per optional engine (tts-<engine>.txt)

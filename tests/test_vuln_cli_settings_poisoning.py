@@ -8,7 +8,7 @@ import argparse
 import json
 import os
 import pytest
-from cli import _load_config, _build_audiobook_config
+from headless.run_settings import _load_config, _build_audiobook_config
 
 
 def test_cli_rejects_untrusted_model(tmp_path):
