@@ -5,7 +5,7 @@ Combined architecture, implementation roadmap and developer handover for Audiobo
 **Project owner:** Mehul Golecha (MSpider3)  
 **Development branch:** `feature/narration-preview` · [Draft PR #11](https://github.com/MSpider3/AudiobookMaker/pull/11)  
 **Implementation checkpoint** — 26 December 2026. Every phase below is built and tested without a GPU, except the points listed under *What remains*.
-**Full local CPU suite** — SUITE_RESULT (Python 3.10, no GPU, no optional Rust extension). CI runs only the narration tests; check the live branch before relying on any result.
+**Full local CPU suite** — 3,761 passed, 13 skipped, 0 failed (Python 3.10, no GPU, no optional Rust extension). CI runs only the narration tests; check the live branch before relying on any result.
 
 **What remains**
 
