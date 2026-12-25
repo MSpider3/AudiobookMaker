@@ -354,7 +354,8 @@ def advanced_tab(C: dict[str, Any], d: SimpleNamespace) -> None:
             + [("Custom", handlers._PRESET_CUSTOM)],
             value=handlers._PRESET_CUSTOM,
             info="Sets the three boxes below and the engine's dialogue delivery. Studio also turns on the "
-                 "Whisper check and the review report; other styles leave those as they are.",
+                 "Whisper check, the review report, audio repair and voice polish; other styles leave those "
+                 "as they are.",
         )
         C["reading_note"] = gr.Markdown("")
         with gr.Row():
@@ -369,6 +370,21 @@ def advanced_tab(C: dict[str, Any], d: SimpleNamespace) -> None:
             C["emotional_continuity"] = gr.Checkbox(
                 label="Mood continuity", value=d.base.emotional_continuity,
                 info="Carries a speaker's mood over their next lines.",
+            )
+
+        gr.Markdown("### Studio sound")
+        with gr.Row():
+            C["audio_repair"] = gr.Checkbox(
+                label="Audio repair", value=d.base.audio_repair,
+                info="Fixes clicks, shortens overlong silences and evens out sudden loudness changes.",
+            )
+            C["room_tone"] = gr.Dropdown(
+                label="Room tone", choices=["off", "auto"], value=d.base.room_tone,
+                info="auto: pauses keep the recording's quiet background instead of dead silence.",
+            )
+            C["voice_polish"] = gr.Dropdown(
+                label="Voice polish", choices=["off", "light"], value=d.base.voice_polish,
+                info="light: less rumble and harsh s-sounds, a slightly more even voice.",
             )
 
         gr.Markdown("### Narration")

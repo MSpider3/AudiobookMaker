@@ -12,7 +12,10 @@ from typing import Any, Callable
 import gradio as gr  # type: ignore
 
 from audiobook_factory.book_metadata import read_epub_metadata
-from audiobook_factory.config import DIRECTED_NARRATION_MODES, NARRATION_MODES, OUTPUT_PRESETS, QUALITY_PRESETS
+from audiobook_factory.config import (
+    _VALID_ROOM_TONE_MODES, _VALID_VOICE_POLISH_MODES,
+    DIRECTED_NARRATION_MODES, NARRATION_MODES, OUTPUT_PRESETS, QUALITY_PRESETS,
+)
 from audiobook_factory.pipeline import AudiobookConfig, preview_chapters
 from audiobook_factory.progress_io import read_progress_file
 from audiobook_factory.text_extractor import scan, extract, ScanResult, ExtractedChapter
@@ -68,6 +71,7 @@ _RESTORE_SLOTS: tuple[str, ...] = (
     "chapter_panel", "selected_chapters", "all_choices", "json_selected",
     "use_narration_script", "narration_file", "narration_settings",
     "narration_pacing", "contextual_pronunciation", "emotional_continuity", "narration_mode", "reading_note",
+    "audio_repair", "room_tone", "voice_polish",
 )
 
 
@@ -173,7 +177,7 @@ def on_output_preset_change(name: Any) -> tuple[Any, ...]:
 _STYLE_ENGINE_SLOTS: tuple[str, ...] = ("tts_options", "options_epoch", "reading_note")
 _STYLE_SLOTS: tuple[str, ...] = (
     "narration_pacing", "contextual_pronunciation", "emotional_continuity",
-    "verify_chunks", "review_report", *_STYLE_ENGINE_SLOTS,
+    "verify_chunks", "review_report", "audio_repair", "voice_polish", *_STYLE_ENGINE_SLOTS,
 )
 
 
@@ -204,7 +208,7 @@ def on_reading_style(mode: Any, *engine: Any) -> tuple[Any, ...]:
 
 
 def on_studio_control(mode: Any) -> Any:
-    """Studio covers the check and the report; changing one of them leaves that style."""
+    """Studio covers the check, the report, repair and polish; changing one of them leaves that style."""
     return gr.update(value=_PRESET_CUSTOM) if mode == "studio" else gr.update()
 
 
@@ -563,6 +567,10 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
             "narration_settings": narration,
             **{key: flag(key) for key in ("narration_pacing", "contextual_pronunciation", "emotional_continuity")},
             "narration_mode": gr.update(value=_PRESET_CUSTOM),   # the file stores settings, not a style
+            "audio_repair": flag("audio_repair"),
+            "room_tone": gr.update(value=shared._one_of(saved("room_tone"), _VALID_ROOM_TONE_MODES, base.room_tone)),
+            "voice_polish": gr.update(
+                value=shared._one_of(saved("voice_polish"), _VALID_VOICE_POLISH_MODES, base.voice_polish)),
             "reading_note": "",
             "epub_ocr": gr.update(value=bool(ui_extra.get("epub_ocr", settings.get("epub_ocr", False)))),
             "page_ranges": gr.update(value=str(ui_extra.get("page_ranges") or "")),

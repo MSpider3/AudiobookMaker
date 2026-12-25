@@ -91,6 +91,7 @@ def _non_default_ui(tmp_path, **overrides) -> dict:
                                       "approved": True, "locked": True, "confidence": 1}],
         },
         "narration_pacing": True, "contextual_pronunciation": True, "emotional_continuity": True,
+        "audio_repair": True, "room_tone": "auto", "voice_polish": "light",
     }
     ui.update(overrides)
     assert set(ui) == set(form._UI_KEYS)

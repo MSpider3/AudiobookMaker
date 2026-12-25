@@ -56,6 +56,9 @@ _VALUE_FLAGS: tuple[tuple[str, str], ...] = (
     ("contextual_pronunciation", "contextual_pronunciation"),
     ("narration_pacing", "narration_pacing"),
     ("emotional_continuity", "emotional_continuity"),
+    ("audio_repair", "audio_repair"),
+    ("room_tone", "room_tone"),
+    ("voice_polish", "voice_polish"),
 )
 
 # argparse destination → (AudiobookConfig field, value set when the flag is present).

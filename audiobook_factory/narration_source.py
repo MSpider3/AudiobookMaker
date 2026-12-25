@@ -27,7 +27,8 @@ def extract_cues(
     for fragment in fragments:
         for text, spans, region in html_blocks(fragment):
             # Blocks must be rewritten like the chapter text, or they never match it.
-            if classify(text)[0] != "scene_break":
+            # Text already found in the chapter needs no rewriting (most paragraphs; saves time).
+            if text not in normalized_counts and classify(text)[0] != "scene_break":
                 rewritten = normalizer.normalize(text, "", []) or text
                 text, spans = rewritten, remap_spans(text, rewritten, spans)
             source.append((text, spans, region))

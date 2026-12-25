@@ -10,8 +10,8 @@ from functools import partial
 from typing import Any, Callable
 
 from audiobook_factory.chapter_plan import (
-    ExtractedChapter, ExtractionError, _ALNUM_RE, _Block, _Section, _chapters_from_sections, _collapse_ws,
-    _join_blocks, _keyword_heading, _plan_sections, _word_count,
+    BOLD, ITALIC, ExtractedChapter, ExtractionError, _ALNUM_RE, _Block, _Section, _chapters_from_sections,
+    _collapse_ws, _emphasis_html, _join_blocks, _section_cues, _keyword_heading, _plan_sections, _word_count,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,6 +53,16 @@ class _PdfLine:
     y1:    float
     size:  float
     block: int
+    mask:  str = ""     # one ITALIC|BOLD digit per character; on a paragraph's first line, the whole paragraph's
+
+    def __post_init__(self) -> None:
+        self.mask = self.mask or "0" * len(self.text)
+
+
+def _join_masks(first: str, glue: str, second: str) -> str:
+    """Masks of two joined pieces; a space between them is emphasized only when both sides are."""
+    between = str(int(first[-1:] or 0) & int(second[:1] or 0))
+    return first + between * len(glue) + second
 
 
 @dataclass
@@ -112,18 +122,22 @@ def _pdf_load_page(doc, index: int, flags: int) -> _PdfPage:
             if not spans:
                 continue
             main_size = max(spans, key=lambda s: len(s.get("text", "").strip()))["size"]
-            parts = []
+            parts, flags = [], []
             for span in spans:
                 text = span.get("text", "")
                 superscript = (span.get("flags", 0) & 1) or span["size"] <= 0.8 * main_size
                 if superscript and _NOTE_MARK.match(text) and len(spans) > 1:
                     continue                  # footnote marker
                 parts.append(text)
+                style = span.get("flags", 0)
+                flags.append(str((ITALIC if style & 2 else 0) | (BOLD if style & 16 else 0)) * len(text))
             text = "".join(parts)
             if not text.strip():
                 continue
             x0, y0, x1, y1 = line["bbox"]
-            current = _PdfLine(text.strip(), x0, y0, x1, y1, float(main_size), block_no)
+            start = len(text) - len(text.lstrip())
+            mask = "".join(flags)[start:start + len(text.strip())]
+            current = _PdfLine(text.strip(), x0, y0, x1, y1, float(main_size), block_no, mask)
             if previous is not None and current.x0 >= previous.x1 - 1.0:
                 overlap = min(previous.y1, current.y1) - max(previous.y0, current.y0)
                 if overlap > 0.5 * min(previous.y1 - previous.y0, current.y1 - current.y0):
@@ -132,6 +146,7 @@ def _pdf_load_page(doc, index: int, flags: int) -> _PdfPage:
                     # Same baseline, split only by a font change: one line.
                     glue = "" if current.x0 - previous.x1 < 0.15 * current.size else " "
                     previous.text = f"{previous.text}{glue}{current.text}"
+                    previous.mask = _join_masks(previous.mask, glue, current.mask)
                     previous.x1, previous.y0, previous.y1 = current.x1, min(previous.y0, y0), max(previous.y1, y1)
                     continue
             lines.append(current)
@@ -239,14 +254,13 @@ def _pdf_page_blocks(page: _PdfPage, body_size: float) -> list[tuple[str, float,
     def _flush() -> None:
         if not current:
             return
-        text = current[0].text
+        text, mask = current[0].text, current[0].mask
         for line in current[1:]:
-            if text.endswith("\u00ad"):
-                text = text[:-1] + line.text
-            elif _HYPHEN_END.search(text) and _LOWER_START.match(line.text):
-                text = text[:-1] + line.text          # "extraordi-" + "narily"
+            if text.endswith("\u00ad") or (_HYPHEN_END.search(text) and _LOWER_START.match(line.text)):
+                text, mask = text[:-1] + line.text, mask[:-1] + line.mask     # "extraordi-" + "narily"
             else:
-                text = f"{text} {line.text}"
+                text, mask = f"{text} {line.text}", _join_masks(mask, " ", line.mask)
+        current[0].mask = mask
         size = max(current, key=lambda ln: len(ln.text)).size
         paragraphs.append((text, size, current[0]))
         current.clear()
@@ -258,7 +272,7 @@ def _pdf_page_blocks(page: _PdfPage, body_size: float) -> list[tuple[str, float,
             drop_cap = stripped              # joins the word that follows it
             continue
         if drop_cap:
-            line.text = drop_cap + line.text.lstrip()
+            line.text, line.mask = drop_cap + line.text, "0" * len(drop_cap) + line.mask
             drop_cap = ""
         if current:
             previous = current[-1]
@@ -479,6 +493,7 @@ def _pdf_blocks(
 
     blocks: list[_Block] = []
     sizes: list[float] = []
+    masks: list[str] = []
     last = -1                       # newest block that is not picture text
     for page in pages:
         paragraphs = _pdf_page_blocks(page, body_size)
@@ -494,8 +509,10 @@ def _pdf_blocks(
                                      key=lambda p: first is None or p[0][2] > first.x0):
                 blocks.append(_Block(text, page=page.index, picture=True))
                 sizes.append(body_size)         # never large enough to be a heading
+                masks.append("")
 
-        for position, (text, size, _first) in enumerate(paragraphs):
+        for position, (text, size, first) in enumerate(paragraphs):
+            mask = first.mask if first else "0" * len(text)
             if position == 0 and last >= 0 and blocks[last].page != page.index:
                 # A paragraph that runs over the page break is one paragraph.
                 previous = blocks[last].text
@@ -503,12 +520,15 @@ def _pdf_blocks(
                 if same_type and not _PARA_END.search(previous) and _LOWER_START.match(text):
                     joined = previous[:-1] + text if _HYPHEN_END.search(previous) else f"{previous} {text}"
                     blocks[last].text = joined
+                    masks[last] = (masks[last][:-1] + mask if _HYPHEN_END.search(previous)
+                                   else _join_masks(masks[last], " ", mask))
                     _add_pictures(position)     # after the sentence, not inside it
                     continue
             _add_pictures(position)
             last = len(blocks)
             blocks.append(_Block(text, page=page.index))
             sizes.append(size)
+            masks.append(mask)
         _add_pictures(len(paragraphs))
 
     # Type clearly larger than the body marks a heading; rank the sizes into levels.
@@ -523,7 +543,22 @@ def _pdf_blocks(
         if key in rank and len(block.text) <= 120 and _word_count(block.text) <= 14 \
                 and len(_ALNUM_RE.findall(block.text)) >= 2:
             block.level = rank[key]
+    _mark_pdf_emphasis(blocks, masks)
     return blocks, truncated
+
+
+def _mark_pdf_emphasis(blocks: list[_Block], masks: list[str]) -> None:
+    """Keeps italic and bold as narration markup, unless the body itself is set that way."""
+    total = max(1, sum(len(mask) for mask in masks))
+    body = 0
+    for bit in (ITALIC, BOLD):
+        if 2 * sum(1 for mask in masks for flag in mask if int(flag) & bit) > total:
+            body |= bit
+    for block, mask in zip(blocks, masks):
+        if block.level == 0 and mask.strip("0"):
+            if body:
+                mask = "".join(str(int(flag) & ~body) for flag in mask)
+            block.html = _emphasis_html(block.text, mask)
 
 
 def _alnum_key(text: str) -> str:
@@ -593,7 +628,11 @@ def _clean_keeping_pictures(blocks: list[_Block]) -> list[_Block]:
     from audiobook_factory.pdf_cleanup import clean_blocks
     for order, block in enumerate(blocks):
         block.order = order
+    original = [block.text for block in blocks]
     cleaned = clean_blocks([b for b in blocks if not b.picture])
+    for block in cleaned:
+        if block.text != original[block.order]:
+            block.html = ""             # rejoined paragraph: its old markup no longer fits
     return sorted(cleaned + [b for b in blocks if b.picture], key=lambda b: b.order)
 
 
@@ -693,7 +732,8 @@ def _extract_pdf_ranges(
                 # A short range cannot show that a header repeats; look at its neighbours too.
                 context = [p for p in range(pages[0] - 3, pages[-1] + 4)
                            if 0 <= p < doc.page_count and p not in pages]
-            raw   = _join_blocks(_read(pages, context))
+            blocks = _read(pages, context)
+            raw   = _join_blocks(blocks)
             idx  += 1
             text  = normalizer.normalize(raw, title="", ocr_block_texts=[], fix_kerning=True)
             del raw
@@ -702,6 +742,7 @@ def _extract_pdf_ranges(
                 title=f"Chapter {idx} (pp. {start}–{end})",
                 text=text,
                 sentences=smart_sentence_splitter(text),
+                narration_cues=_section_cues(blocks, text, normalizer),
             ))
             log(f"  ✓ Extracted pages {start}–{end}")
             if pages_left <= 0 or budget[0] <= 0:

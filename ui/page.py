@@ -304,7 +304,7 @@ def _wire_reading_style(C: dict[str, Any], engine_events: tuple[Any, ...]) -> No
     # A hand-made change means the style no longer describes the settings.
     for key in ("narration_pacing", "contextual_pronunciation", "emotional_continuity"):
         C[key].input(lambda: handlers._PRESET_CUSTOM, outputs=[C["narration_mode"]], show_progress="hidden")
-    for key in ("verify_chunks", "review_report", "quality_preset"):
+    for key in ("verify_chunks", "review_report", "audio_repair", "voice_polish", "quality_preset"):
         C[key].input(
             handlers.on_studio_control, inputs=[C["narration_mode"]], outputs=[C["narration_mode"]],
             show_progress="hidden",

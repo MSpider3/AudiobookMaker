@@ -701,6 +701,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         or cfg.contextual_pronunciation
         or cfg.narration_dictionary
         or cfg.voice_palette
+        or cfg.audio_repair or cfg.room_tone != "off" or cfg.voice_polish != "off"
         or any(entry.get("narration_key") for entry in previous)
     )
     if preview_minutes is None and not needs_pipeline_check and _all_outputs_present(cfg, numbered, saved):

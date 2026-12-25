@@ -7,7 +7,7 @@ import os
 from typing import Any
 
 
-from audiobook_factory.config import validate
+from audiobook_factory.config import _VALID_ROOM_TONE_MODES, _VALID_VOICE_POLISH_MODES, validate
 from audiobook_factory.pipeline import AudiobookConfig
 from audiobook_factory.utils import is_inside as _is_inside
 from audiobook_factory import voice_palette
@@ -101,6 +101,7 @@ _UI_KEYS: tuple[str, ...] = (
     "pronunciation_file", "pronunciation_table",
     "use_narration_script", "narration_file", "narration_settings",
     "narration_pacing", "contextual_pronunciation", "emotional_continuity",
+    "audio_repair", "room_tone", "voice_polish",
 )
 
 # AudiobookConfig fields that deliberately have no control. Every other field
@@ -287,6 +288,9 @@ def _build_config(
         narration_pacing=bool(get("narration_pacing")),
         contextual_pronunciation=bool(get("contextual_pronunciation")),
         emotional_continuity=bool(get("emotional_continuity")),
+        audio_repair=bool(get("audio_repair")),
+        room_tone=shared._one_of(ui.get("room_tone"), _VALID_ROOM_TONE_MODES, base.room_tone),
+        voice_polish=shared._one_of(ui.get("voice_polish"), _VALID_VOICE_POLISH_MODES, base.voice_polish),
         narration_dictionary=narration.get("narration_dictionary", base.narration_dictionary),
     )
     validate(cfg)   # the same checks as the CLI and the API; the controls keep values in range

@@ -37,6 +37,8 @@ _VALID_OUTPUT_FORMATS: tuple[str, ...] = (
 )
 _VALID_VERIFY_MODES: tuple[str, ...] = ("off", "duration", "asr")
 _VALID_FOOTNOTE_MODES: tuple[str, ...] = ("skip", "inline", "end")
+_VALID_ROOM_TONE_MODES: tuple[str, ...] = ("off", "auto")
+_VALID_VOICE_POLISH_MODES: tuple[str, ...] = ("off", "light")
 # chunks: one chapter at a time, every GPU shares its chunks.
 # chapters: one chapter per GPU.
 # auto: each chapter gets as many GPUs as it has batches to fill (default).
@@ -138,9 +140,10 @@ NARRATION_MODES: dict[str, dict[str, Any]] = {
         "settings": {"narration_pacing": True, "contextual_pronunciation": True, "emotional_continuity": True},
     },
     "studio": {
-        "description": "Expressive, plus a Whisper transcript check and a review report. Slowest.",
+        "description": "Expressive, plus a Whisper check, a review report, click and silence repair "
+                       "and a light voice polish. Slowest.",
         "settings": {"narration_pacing": True, "contextual_pronunciation": True, "emotional_continuity": True,
-                     "verify_chunks": "asr", "review_report": True},
+                     "verify_chunks": "asr", "review_report": True, "audio_repair": True, "voice_polish": "light"},
     },
 }
 DIRECTED_NARRATION_MODES: frozenset[str] = frozenset({"expressive", "studio"})
@@ -215,6 +218,11 @@ class AudiobookConfig:
     true_peak:           float = -1.5
     bitrate_kbps:        int   = 64       # Audio encoding bitrate (kbps)
     channels:            int   = 1        # Audio channels (1 = mono, 2 = stereo)
+
+    # ── Studio sound (applied while the chunks are joined; see studio_sound.py) ─
+    audio_repair:        bool  = False    # fix clicks, shorten overlong silences, even out chunk loudness
+    room_tone:           str   = "off"    # "off" | "auto": fill pauses with the recording's own quiet floor
+    voice_polish:        str   = "off"    # "off" | "light": gentle high-pass, de-esser and compression
 
     # ── Optional extras (both off by default) ─────────────────────────────────
     book_credits:        bool  = False    # speak opening and closing credits as extra chapters
@@ -399,7 +407,7 @@ def validate(config: AudiobookConfig) -> None:
     """
     if getattr(config, "narration_script", None) is not None and not isinstance(config.narration_script, list):
         raise ValueError("narration_script must be a list of reviewed rows")
-    for name in ("contextual_pronunciation", "narration_pacing", "emotional_continuity"):
+    for name in ("contextual_pronunciation", "narration_pacing", "emotional_continuity", "audio_repair"):
         if type(getattr(config, name, False)) is not bool:
             raise ValueError(f"{name} must be a boolean")
     if getattr(config, "narration_dictionary", []) != []:
@@ -424,6 +432,9 @@ def validate(config: AudiobookConfig) -> None:
         raise ValueError(
             f"Invalid footnotes '{config.footnotes}'. Supported options: {list(_VALID_FOOTNOTE_MODES)}"
         )
+    for name, modes in (("room_tone", _VALID_ROOM_TONE_MODES), ("voice_polish", _VALID_VOICE_POLISH_MODES)):
+        if getattr(config, name, "off") not in modes:
+            raise ValueError(f"Invalid {name} '{getattr(config, name)}'. Supported options: {list(modes)}")
     if config.parallel_mode not in _VALID_PARALLEL_MODES:
         raise ValueError(
             f"Invalid parallel_mode '{config.parallel_mode}'. "

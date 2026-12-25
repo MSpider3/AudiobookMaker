@@ -1,6 +1,7 @@
 """Plain text, HTML and Markdown books."""
 from __future__ import annotations
 
+import html
 import logging
 import os
 import re
@@ -8,7 +9,7 @@ import re
 from audiobook_factory.epub_sections import HtmlDoc, TocEntry, make_soup, select_sections
 from audiobook_factory.text_normalizer import TextNormalizer
 from audiobook_factory.chapter_plan import (
-    ExtractedChapter, ExtractionError, ScanResult, _Block, _FULL_BOOK_TITLE, _chapters_from_items,
+    ExtractedChapter, ExtractionError, ScanResult, _Block, _DIVIDER, _FULL_BOOK_TITLE, _chapters_from_items,
     _chapters_from_sections, _plan_sections, _scanned_from_sections,
 )
 
@@ -60,6 +61,13 @@ _TXT_NOTE_BODY = re.compile(r"^\[\d{1,3}\][ \t]+\S")            # "[1] The Salt 
 _MD_ATX_HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*)$")
 
 
+def _marked(escaped: str) -> str:
+    """Escaped text with its emphasis markers turned into tags."""
+    for pattern, tag in _MARKED:
+        escaped = pattern.sub(rf"<{tag}>\1</{tag}>", escaped)
+    return escaped
+
+
 def _txt_blocks(raw: str) -> list[_Block]:
     """Paragraphs of a plain-text book (blank-line separated, wraps kept).
 
@@ -81,7 +89,9 @@ def _txt_blocks(raw: str) -> list[_Block]:
         if heading:
             blocks.append(_Block(text, level=len(heading.group(1)), title=_atx_title(heading)))
         else:
-            blocks.append(_Block(text))
+            escaped = html.escape(text, quote=False)
+            marked = _marked(escaped)
+            blocks.append(_Block(text, html=f"<p>{marked}</p>" if marked != escaped else ""))
     return blocks
 
 
@@ -114,6 +124,13 @@ _MD_IMAGE = re.compile(r"!\[[^\[\]]*\](?:" + _MD_URL + r"|\[[^\[\]]*\])")
 _MD_LINK = re.compile(r"\[([^\[\]]*)\](?:" + _MD_URL + r"|\[[^\[\]]*\])")
 _MD_REF_DEF = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*\S+.*$")
 _MD_EMPHASIS = re.compile(r"\*+|`+|(?<!\w)_+|(?<!_)_+(?!\w)")   # (?<!_): one try per run
+# "**strong**", "*word*" and "_word_"; no inner part may hold its own marker, so a flood stays linear.
+_MARKED = (
+    (re.compile(r"\*\*(?!\s)([^*]+?)(?<!\s)\*\*"), "strong"),
+    (re.compile(r"(?<![\w*])\*(?![\s*])([^*]+?)(?<![\s*])\*(?![\w*])"), "em"),
+    (re.compile(r"(?<!\w)_(?![\s_])([^_]+?)(?<![\s_])_(?!\w)"), "em"),
+)
+_MD_RULE = re.compile(r"\s*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})\s*")
 _MD_LIST_OR_QUOTE = re.compile(r"^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?")
 
 
@@ -156,15 +173,16 @@ def _strip_html_comments(text: str) -> str:
         pos = end + 3
 
 
-def _markdown_to_html(raw: str) -> str:
+def _markdown_to_html(raw: str, *, cues: bool = False) -> str:
     """Minimal Markdown -> HTML: headings and paragraphs of speakable text only.
+
+    With ``cues`` the emphasis, rule lines and block quotes are kept as tags, for the
+    narration cues only; the chapter text is always made from the plain form.
 
     Handles YAML front matter (title/author only), ATX and setext headings,
     and drops fenced code, comments, images and rule lines. Not a full
     Markdown parser: nested structure (tables, nested lists) is flattened.
     """
-    import html as html_lib
-
     text = _strip_html_comments(raw.replace("\r\n", "\n").replace("\r", "\n").lstrip("﻿"))
     meta: dict[str, str] = {}
     front = re.match(r"---[ \t]*\n(.*?)\n(?:---|\.\.\.)[ \t]*(?:\n|$)", text, re.S)
@@ -177,17 +195,27 @@ def _markdown_to_html(raw: str) -> str:
 
     def inline(line: str) -> str:
         line = _MD_LINK.sub(r"\1", _MD_IMAGE.sub("", line))
-        return html_lib.escape(_MD_EMPHASIS.sub("", line).strip())
+        line = html.escape(line)
+        if cues:
+            line = _marked(line)
+        return _MD_EMPHASIS.sub("", line).strip()
 
     out: list[str] = []
     para: list[str] = []
 
+    quoted = False
+
     def flush() -> None:
+        nonlocal quoted
         if para:
-            joined = " ".join(p for p in (inline(x) for x in para) if p)
+            if cues:        # emphasis may run over a line wrap
+                joined = inline(" ".join(para))
+            else:
+                joined = " ".join(p for p in (inline(x) for x in para) if p)
             if joined:
-                out.append(f"<p>{joined}</p>")
+                out.append(f"<blockquote><p>{joined}</p></blockquote>" if quoted else f"<p>{joined}</p>")
             para.clear()
+        quoted = False
 
     in_fence = False
     for line in text.split("\n"):
@@ -196,6 +224,10 @@ def _markdown_to_html(raw: str) -> str:
             in_fence = not in_fence
             continue
         if in_fence or _MD_REF_DEF.match(line):
+            continue
+        if cues and _MD_RULE.fullmatch(line) and not (para and _MD_SETEXT.match(line)):
+            flush()
+            out.append("<hr/>")
             continue
         atx = _MD_ATX_HEADING.match(line.strip())
         setext = _MD_SETEXT.match(line)
@@ -211,17 +243,24 @@ def _markdown_to_html(raw: str) -> str:
             out.append(f"<h{level}>{heading}</h{level}>")
         elif setext and re.fullmatch(r"\s*(?:-{3,}|\*{3,}|_{3,})\s*", line):
             continue                                  # thematic break
+        elif cues and _DIVIDER.fullmatch(line.strip()):
+            flush()
+            out.append("<hr/>")
+            if TextNormalizer().normalize(line.strip(), "", []).strip():   # it stays in the chapter text
+                out.append(f"<p>{html.escape(line.strip())}</p>")
         else:
+            if cues:
+                quoted = quoted or line.lstrip().startswith(">")
             para.append(_MD_LIST_OR_QUOTE.sub("", line, count=1))
     flush()
 
-    head = f"<title>{html_lib.escape(meta['title'])}</title>" if "title" in meta else ""
+    head = f"<title>{html.escape(meta['title'])}</title>" if "title" in meta else ""
     if "author" in meta:
-        head += f'<meta name="author" content="{html_lib.escape(meta["author"], quote=True)}">'
+        head += f'<meta name="author" content="{html.escape(meta["author"], quote=True)}">'
     return f"<html><head>{head}</head><body>{''.join(out)}</body></html>"
 
 
-def _html_book_plan(path: str, ftype: str):
+def _html_book_plan(path: str, ftype: str, *, cues: bool = False):
     """Plans chapters of an HTML or Markdown book. Returns (ingestor, sections, title, author)."""
     from audiobook_factory.extractor_engine import DocumentIngestor  # type: ignore
 
@@ -230,7 +269,9 @@ def _html_book_plan(path: str, ftype: str):
         raise ExtractionError(f"{ftype.upper()} file too large ({size} bytes, limit {_HTML_MAX_BYTES}).")
     with open(path, "rb") as f:
         data = f.read()
-    markup = _markdown_to_html(_decode_html_bytes(data)) if ftype == "markdown" else _decode_html_bytes(data)
+    markup = _decode_html_bytes(data)
+    if ftype == "markdown":
+        markup = _markdown_to_html(markup, cues=cues)
 
     soup = make_soup(markup)
     for junk in soup.find_all(["script", "style", "template", "noscript"]):
@@ -283,4 +324,20 @@ def _extract_html_book(
     items, _skipped = ingestor.convert_sections(
         select_sections(sections, selections), TextNormalizer(), ocr_book=None, language=language,
     )
+    if ftype == "markdown":
+        _add_markdown_cues(path, items)
     return _chapters_from_items(items, log)
+
+
+def _add_markdown_cues(path: str, items: list) -> None:
+    """Reads emphasis, rule lines and quotations from a second, marked-up rendering."""
+    from audiobook_factory.narration_source import extract_cues
+
+    _ingestor, sections, _title, _author = _html_book_plan(path, "markdown", cues=True)
+    marked = {section.num: section for section in sections}
+    for item in items:
+        if section := marked.get(item.num):
+            try:
+                item.narration_cues = extract_cues((frag for _, frag in section.parts), item.normalized)
+            except (ValueError, AssertionError) as exc:
+                logger.debug("Ignoring malformed narration markup: %s", exc)

@@ -73,11 +73,11 @@ One choice sets how the book is read. In the web page, pick **Reading style** on
 | `classic` | off | off | off | off | |
 | `natural` | on | on | off | off | |
 | `expressive` | on | on | on | on | |
-| `studio` | on | on | on | on | Whisper transcript check and review report |
+| `studio` | on | on | on | on | Whisper transcript check, review report, [audio repair and light voice polish](#studio-sound) |
 
 The engine's own delivery is **Emotion source → directed** on IndexTTS, and **Dialogue delivery → directed** on Qwen 1.7B CustomVoice, Fish, Higgs and Kitten 1.7B. It works for English books. With another engine, model or language, the rest of the style still applies and you are told so. An emotion source you set yourself (for example IndexTTS `script`, or your own emotion vector) is kept. `classic` and `natural` turn delivery off only if it was `directed`.
 
-Your own command-line flags win over the style, and the style wins over the saved settings file. The style itself is not saved, only the settings it changed, so a restored progress file shows **Custom**. Only `studio` changes the chunk check and the review report; picking another style afterwards leaves them as they are.
+Your own command-line flags win over the style, and the style wins over the saved settings file. The style itself is not saved, only the settings it changed, so a restored progress file shows **Custom**. Only `studio` changes the chunk check, the review report, audio repair and voice polish (not room tone); picking another style afterwards leaves them as they are.
 
 The expressive parts have not been judged by ear as a whole on a real engine. Listen to one chapter first.
 
@@ -87,7 +87,20 @@ Turn narration pacing on with the `natural`, `expressive` or `studio` reading st
 
 ## Extraction and synthesis checkpoint
 
-Fresh EPUB and HTML extraction stores scene transitions and emphasis separately from cleaned chapter text. With narration pacing on (a reading style other than `classic`, `--narration-pacing` or the **Narration pacing** box), a horizontal rule or star divider between matching paragraphs sets a two-second gap. Emphasis ranges are relative to the final speech chunk. The director can use emphasis as context for paragraph delivery. Providers apply delivery at chunk level.
+Fresh extraction stores scene transitions, italics or bold, and quotations separately from cleaned chapter text. With narration pacing on (a reading style other than `classic`, `--narration-pacing` or the **Narration pacing** box), a horizontal rule or star divider between matching paragraphs sets a two-second gap. Emphasis ranges are relative to the final speech chunk. The director can use emphasis as context for paragraph delivery. Providers apply delivery at chunk level.
+
+What each format keeps:
+
+| Format | Emphasis | Scene break | Quotation |
+|---|---|---|---|
+| EPUB, MOBI, AZW, HTML | `em`, `i`, `strong`, `b` | horizontal rule or star divider | `blockquote` and named passages |
+| Markdown | `*word*`, `_word_`, `**word**` | rule line or ornament line | lines starting with `>` |
+| Plain text | `*word*`, `_word_`, `**word**` | ornament line | no |
+| DOCX | italic or bold text, including character styles | ornament line or an empty bordered paragraph | Quote, Intense Quote and Block Text styles |
+| ODT | italic or bold text | ornament line or a horizontal line | Quotations and Quote styles |
+| PDF | italic or bold type, when the body text is not itself set that way | ornament line | no |
+
+An ornament line is a paragraph holding only marks such as `* * *`, `***`, `#`, `~~~`, `---` or `⁂`. A paragraph that is bold from end to end is treated as a heading, not as emphasis. In a PDF, a paragraph that the **PDF cleanup** option had to join back together loses its emphasis. Scanned PDF pages carry none. The spoken text is the same as before in every format, so an ornament that was read or passed to the engine still is.
 
 Matching is conservative. The planner aligns source and speech paragraphs in order when the paragraph count stays the same. Scene gaps can survive substitutions on either side. Emphasis follows whole-token expansions and whitespace changes during packing. Duplicate paragraphs, ambiguous edits and changed paragraphs over 500 tokens may lose emphasis. Keep paragraph boundaries intact in pronunciation rules. The pipeline does not reinsert removed content. Existing exports need fresh extraction to recover markup.
 
@@ -251,3 +264,17 @@ The detector checks up to 600 ms at each edge for samples above 0.00001 in absol
 ## Review report for reviewed narration
 
 With `--review-report` (or the checkbox), the book's HTML report lists each line worth a listen with its row id, speaker and style. A line whose style is not neutral may be louder, quieter, higher or lower on purpose, so it is not listed for that. It is still listed if it failed a check or is silent or clipped.
+
+## Studio sound
+
+Three options for whole books, all off by default. They work while a chapter's chunks are joined. The chunk files stay exactly as the engine made them, so turning an option on or off re-joins and re-encodes finished chapters without speaking them again. That needs the kept chunks: after **Finish book** has deleted them, or with chunk resume turned off, the chapters are spoken again.
+
+| Command line | Web page (Advanced tab, Studio sound) | What it does |
+|---|---|---|
+| `--audio-repair` (`--no-audio-repair`) | Audio repair | Fixes isolated clicks of up to about 20 samples. Cuts silence longer than 2 s inside a chunk to 1 s. Moves a plainly spoken chunk that is more than 4 dB louder or quieter than the chunks around it part of the way back, at most 3 dB. Soft, tense, angry and projected lines are never moved. |
+| `--room-tone auto` | Room tone | Fills the pauses with the quietest steady background found in the chapter's own audio, very quietly (at most -70 dBFS). If the engine's audio is already dead silent between words, the pauses stay silent. |
+| `--voice-polish light` | Voice polish | A gentle high-pass below the narrator's measured pitch (never above 70 Hz), a de-esser for harsh s-sounds (at most 5 dB) and slow 2:1 compression (at most 3 dB), before the usual loudness step. |
+
+The `studio` reading style turns on audio repair and voice polish, not room tone. Subtitles and durations are counted from the joined audio, so shortened silences do not shift them. With any of the three, or the review report, on, each encoded chapter is decoded once and the chapter fails if it is cut short.
+
+These have been tested on made-up test signals only. Nobody has listened to them on real engine output yet, so listen to one chapter with and without before using them on a whole book.

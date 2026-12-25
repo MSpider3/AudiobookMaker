@@ -9,6 +9,7 @@ from typing import Callable
 
 import soundfile as sf
 
+from audiobook_factory import studio_sound
 from audiobook_factory.config import AudiobookConfig
 from audiobook_factory.utils import _check_rust
 from audiobook_factory.text_extractor import ExtractedChapter
@@ -119,7 +120,40 @@ def _get_cover_flags(fmt: str, include_cover: bool) -> list[str]:
     return ["-map", "0:a", "-map", "1:v", "-c:v", "copy"]
 
 
+def _check_length(master_wav: str, out_path: str, post_speed: float) -> None:
+    """Raises when the encoded file plays shorter than the joined audio; the cut file is removed."""
+    from audiobook_factory.retail_check import _ANALYSIS_RATE, _decoded_blocks
+
+    expected = sf.info(master_wav).duration / post_speed
+    seconds = sum(len(block) for block in _decoded_blocks(out_path)) / _ANALYSIS_RATE
+    # Real encoders and atempo land within 0.02 s; a lost sentence is well over half a second.
+    if seconds < expected - 0.5:
+        os.remove(out_path)
+        raise RuntimeError(f"Encoded audio is cut short: {seconds:.1f} s of {expected:.1f} s.")
+
+
 def _encode_chapter(
+    master_wav: str,
+    out_path: str,
+    config: AudiobookConfig,
+    chapter: ExtractedChapter,
+    idx: int,
+    valid_cover: str,
+    post_speed: float,
+    normalized: bool,
+    log: Callable[[str], None],
+) -> None:
+    """Encodes a mastered chapter WAV; with studio sound or the review report on, checks its length.
+
+    Raises:
+        RuntimeError: If FFmpeg fails or the encoded file is cut short.
+    """
+    _write_encoded(master_wav, out_path, config, chapter, idx, valid_cover, post_speed, normalized, log)
+    if studio_sound.enabled(config) or getattr(config, "review_report", False) is True:
+        _check_length(master_wav, out_path, post_speed or 1.0)
+
+
+def _write_encoded(
     master_wav: str,
     out_path: str,
     config: AudiobookConfig,

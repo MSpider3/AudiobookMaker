@@ -1,15 +1,20 @@
 """The chapter model shared by every book format, and chapter detection for books without a contents list."""
 from __future__ import annotations
 
+import html
+import logging
 import re
 import statistics
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import groupby
 from typing import Any, Callable
 
 from audiobook_factory.book_matter import _MATTER_MARKERS, _SKIP_TOC_TITLE, looks_like_matter
 from audiobook_factory.epub_sections import select_sections
 from audiobook_factory.speech_words import _roman_value
+
+logger = logging.getLogger(__name__)
 
 
 class ExtractionError(ValueError):
@@ -150,6 +155,7 @@ class _Block:
     words: int = -1    # cached word count (see _block_words)
     picture: bool = False   # text read from a picture: never a heading, never merged
     order: int = 0          # reading position, to put pictures back after cleanup
+    html: str = ""          # narration markup, only for emphasis, scene breaks and quotations
 
 
 @dataclass
@@ -161,6 +167,7 @@ class _Section:
     num:             int = 0
     word_count:      int = 0
     start:           int = 0    # index of the first block
+    blocks:          list = field(default_factory=list, repr=False, compare=False)
 
 
 @dataclass
@@ -170,6 +177,51 @@ class _Candidate:
     kind:  str          # "styled" | "kw" | "solo" | "matter" | "toc" | "num" | "caps"
     value: int = 0      # numeric value of a bare-number heading
     whole_block: bool = True   # False when the heading is the first line of a paragraph
+
+
+ITALIC, BOLD = 1, 2       # bits of one character in an emphasis mask
+# A paragraph that is only an ornament separates two scenes.
+_DIVIDER = re.compile(r"(?:[*#~⁂❧❦]\s*)+|(?:[-—–_=•◆◇]\s*){3,}")
+
+
+def _emphasis_html(text: str, mask: str) -> str:
+    """``<p>`` markup of a paragraph from one ITALIC|BOLD digit per character; "" without emphasis.
+
+    A paragraph that is bold from end to end is a heading in disguise, so its bold is ignored.
+    """
+    if not mask.strip("0"):
+        return ""
+    bold_everywhere = all(int(flag) & BOLD for char, flag in zip(text, mask) if not char.isspace())
+    wanted = ITALIC if bold_everywhere else ITALIC | BOLD
+    out: list[str] = []
+    marked = False
+    for emphasized, run in groupby(zip(text, mask), key=lambda pair: bool(int(pair[1]) & wanted)):
+        piece = html.escape("".join(char for char, _ in run), quote=False)
+        marked = marked or (emphasized and not piece.isspace())
+        out.append(f"<em>{piece}</em>" if emphasized else piece)
+    return f"<p>{''.join(out)}</p>" if marked else ""
+
+
+def _section_cues(blocks: list[_Block], text: str, normalizer) -> dict:
+    """Narration cues of one chapter, from the markup its paragraphs kept."""
+    if not any(b.html or _DIVIDER.fullmatch(b.text.strip()) for b in blocks):
+        return {}
+    from audiobook_factory.narration_source import extract_cues
+
+    fragments: list[str] = []
+    for block in blocks:
+        raw = block.text.strip()
+        if not _DIVIDER.fullmatch(raw):
+            fragments.append(block.html or f"<p>{html.escape(block.text, quote=False)}</p>")
+            continue
+        fragments.append("<hr/>")
+        if normalizer.normalize(raw, "", []).strip():    # the ornament stays in the chapter text
+            fragments.append(f"<p>{html.escape(raw, quote=False)}</p>")
+    try:
+        return extract_cues(fragments, text)
+    except (ValueError, AssertionError) as exc:
+        logger.debug("Ignoring malformed narration markup: %s", exc)
+        return {}
 
 
 def _word_count(text: str) -> int:
@@ -449,7 +501,7 @@ def _plan_sections(blocks: list[_Block]) -> tuple[list[_Section], bool]:
     total_words = max(1, sum(_block_words(b) for b in blocks))
 
     def _full_book() -> list[_Section]:
-        return [_Section(_FULL_BOOK_TITLE, _join_blocks(blocks), num=1, word_count=total_words)]
+        return [_Section(_FULL_BOOK_TITLE, _join_blocks(blocks), num=1, word_count=total_words, blocks=blocks)]
 
     # Project Gutenberg wrappers: everything outside the START/END marks is licence text.
     core_start, core_end = 0, len(blocks)
@@ -537,7 +589,8 @@ def _plan_sections(blocks: list[_Block]) -> tuple[list[_Section], bool]:
         elif is_matter and words > _MATTER_MAX_WORDS and words > _MATTER_MAX_SHARE * total_words \
                 and not title.startswith("Project Gutenberg"):
             is_matter = False        # a "Dedication" heading in front of a heading-less novel
-        sections.append(_Section(title, text, bool(is_matter), word_count=words, start=start))
+        sections.append(_Section(title, text, bool(is_matter), word_count=words, start=start,
+                                 blocks=blocks[start:stop]))
 
     # ── 3. A heading with no text under it joins the chapter that follows ──
     merged: list[_Section] = []
@@ -548,6 +601,7 @@ def _plan_sections(blocks: list[_Block]) -> tuple[list[_Section], bool]:
                 section.text = carry.text + "\n\n" + section.text
                 section.word_count += carry.word_count
                 section.start = carry.start
+                section.blocks = carry.blocks + section.blocks
             carry = None
         if not section.probably_matter and len(section.text.strip()) < _MIN_SECTION_CHARS:
             carry = section
@@ -605,6 +659,7 @@ def _chapters_from_sections(
             num=section.num, title=section.title, text=text,
             sentences=smart_sentence_splitter(text),
             probably_matter=section.probably_matter,
+            narration_cues=_section_cues(section.blocks, text, normalizer),
         ))
         log(f"  ✓ Extracted chapter {section.num}: {section.title}")
     return results

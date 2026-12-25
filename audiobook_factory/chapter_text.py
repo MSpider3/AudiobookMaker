@@ -13,7 +13,7 @@ from typing import Any
 
 import regex  # third-party; unlike `re` it supports a match timeout
 
-from audiobook_factory import voice_palette
+from audiobook_factory import studio_sound, voice_palette
 from audiobook_factory.config import AudiobookConfig
 from audiobook_factory.credits import is_credit_entry
 from audiobook_factory import chunk_store
@@ -63,8 +63,9 @@ def _apply_pronunciation(text: str, pron_map: dict) -> str:
 
 def _narration_keys(config: AudiobookConfig, tasks: list) -> dict[int, str]:
     """Detect edits before completed chapter and single-file shortcuts."""
+    studio = studio_sound.enabled(config)
     if config.narration_script is None and not (
-            config.contextual_pronunciation or config.narration_dictionary or config.voice_palette):
+            config.contextual_pronunciation or config.narration_dictionary or config.voice_palette or studio):
         return {}
     voice = _chunk_cache_fingerprint(config, _review_settings(config))
     output = [config.output_format, config.bitrate_kbps, config.channels, config.sample_rate,
@@ -73,11 +74,14 @@ def _narration_keys(config: AudiobookConfig, tasks: list) -> dict[int, str]:
               config.series, config.series_index, config.year, config.description, config.single_file_mode]
     if config.cover_image and os.path.isfile(config.cover_image):
         output.append(hashlib.sha256(Path(config.cover_image).read_bytes()).hexdigest())
+    if studio:  # only when on: today's keys stay as they are
+        output += [config.audio_repair, config.room_tone, config.voice_polish]
     keys = {}
     for num, chapter in tasks:
         chunks = _plan_chapter_chunks(config, chapter)[2]
         if config.narration_script is not None and not (chunks and getattr(chunks[0], "row_id", None)) \
-                and not is_credit_entry(chapter.title, chapter.num, chapter.text) and not config.voice_palette:
+                and not is_credit_entry(chapter.title, chapter.num, chapter.text) \
+                and not (config.voice_palette or studio):
             continue  # a classic chapter of a partly reviewed book
         plan = [(c.text, c.pause_after, getattr(c, "row_id", None), getattr(c, "display", None),
                  getattr(c, "takes", 1), getattr(c, "take", None)) for c in chunks]

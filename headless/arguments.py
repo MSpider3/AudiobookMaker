@@ -256,6 +256,12 @@ def _build_parser(epilog: str | None = None) -> argparse.ArgumentParser:
                      help="Pauses that follow the text: paragraphs, scene breaks and dialogue.")
     nar.add_argument("--emotional-continuity", action=argparse.BooleanOptionalAction,
                      help="Carry a speaker's mood over their next lines.")
+    nar.add_argument("--audio-repair", action=argparse.BooleanOptionalAction,
+                     help="Fix clicks, shorten overlong silences and even out sudden loudness changes.")
+    nar.add_argument("--room-tone", choices=["off", "auto"], default=None,
+                     help="auto: fill pauses with the recording's own quiet background instead of dead silence.")
+    nar.add_argument("--voice-polish", choices=["off", "light"], default=None,
+                     help="light: remove low rumble, soften harsh s-sounds and gently even out the voice.")
     nar.add_argument("--output-preset", choices=list(OUTPUT_PRESETS), default=None,
                      help="Output format preset; your own flags win over it. "
                           + "; ".join(f"{n}: {d['description']}" for n, d in OUTPUT_PRESETS.items()))

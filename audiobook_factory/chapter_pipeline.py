@@ -265,7 +265,8 @@ def _concat_partial(
     out_path: str,
     config: AudiobookConfig,
     pauses: list[float] | None = None,
-) -> None:
+    neutral: list[bool] | None = None,
+) -> list[float] | None:
     """Concatenates chunk WAV files with pause padding into an intermediate partial WAV file without loudnorm.
 
     Args:
@@ -274,6 +275,11 @@ def _concat_partial(
         config: AudiobookConfig; ``config.pause`` is the default silence.
         pauses: Seconds of silence after each chunk, aligned with
             ``chunk_paths``. Defaults to ``config.pause`` for every chunk.
+        neutral: Which chunks are spoken plainly; only those are level matched.
+
+    Returns:
+        With a studio step on (``studio_sound``), each chunk's seconds in the
+        written audio; otherwise None.
 
     Raises:
         RuntimeError: If a chunk file is missing or unreadable. Skipping it
@@ -287,13 +293,19 @@ def _concat_partial(
     valid_paths, valid_pauses = list(chunk_paths), list(pauses)
     import numpy as np
     import soundfile as sf
+    from audiobook_factory import studio_sound
+
+    if studio_sound.enabled(config):
+        try:
+            return studio_sound.join(valid_paths, out_path, config, valid_pauses, neutral)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise RuntimeError(f"Failed to join the chunks: {exc}") from exc
 
     # The provider decides the rate of its chunks; config.sample_rate is the
     # *output* rate and is applied when the chapter is encoded. Stamping the
     # partial with config.sample_rate would change pitch and speed whenever
     # the two differ.
     sr = 0
-    fade_len = 0
 
     segments = []
     for i, p in enumerate(valid_paths):
@@ -304,21 +316,21 @@ def _concat_partial(
             if len(data) > 0:
                 if sr == 0:
                     sr = int(chunk_sr)
-                    fade_len = min(int(0.005 * sr), 120)  # 5ms micro-fade to eliminate digital clicks/pops
-                # Apply 5ms micro fade-in and fade-out to prevent boundary clicks/pops
-                if len(data) > 2 * fade_len and fade_len > 0:
-                    fade_in = np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
-                    fade_out = np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
-                    data = data.copy()
-                    data[:fade_len] *= fade_in
-                    data[-fade_len:] *= fade_out
-                segments.append(data)
+                segments.append(studio_sound.micro_fade(data, sr))
                 segments.append(np.zeros(int(max(0.0, valid_pauses[i]) * sr), dtype=np.float32))
         except Exception as exc:
             raise RuntimeError(f"Failed to read chunk {p} during partial concat: {exc}") from exc
     if segments:
         raw = np.concatenate(segments)
         sf.write(out_path, raw, sr)
+    return None
+
+
+def _spoken_plainly(style: Direction | None, voice: tuple[str, str, bytes] | None) -> bool:
+    """False for a line directed or recorded as soft, tense, angry or projected."""
+    from audiobook_factory.review_report import _neutral
+
+    return _neutral(style) and (voice is None or Path(voice[0]).stem == "neutral")
 
 
 def _master_final(partial_paths: list[str], out_path: str, config: AudiobookConfig) -> bool:
@@ -972,7 +984,11 @@ def run_chapter_pipeline(
         work_share.takes = {i: chunk_takes[owner] for i, owner in enumerate(owners)
                             if chunk_takes[owner][0] > 1}
 
+    from audiobook_factory import studio_sound
+
     durations_res: list[float] = [0.0] * total_chunks
+    # Studio steps look at the whole chapter, so it is joined in one piece at the end.
+    studio = studio_sound.enabled(config)
     stage_c_exception: BaseException | None = None
 
     try:
@@ -1028,9 +1044,11 @@ def run_chapter_pipeline(
 
             def _flush_partial() -> None:
                 p_path = os.path.join(out_dir, f"partial_{chapter_index}_{len(partial_files)}.wav")
+                neutral = [_spoken_plainly(work_share.styles.get(i), voices.get(i))
+                           for i in range(total_chunks)] if studio else None
                 future = _disk_io_executor.submit(
                     _concat_partial, list(accumulated_audio_paths), p_path, config,
-                    list(accumulated_pauses),
+                    list(accumulated_pauses), neutral,
                 )
                 pending_flushes.append(future)
                 partial_files.append(p_path)
@@ -1053,11 +1071,11 @@ def run_chapter_pipeline(
                             gap = remaining_gap(accumulated_pauses[-1], previous_tail, leading)
                             accumulated_pauses[-1] = pauses[res.chunk_index - 1] = gap
                         previous_tail = trailing
-                        if len(accumulated_audio_paths) >= _PARTIAL_FLUSH_CHUNK_COUNT:
+                        if not studio and len(accumulated_audio_paths) >= _PARTIAL_FLUSH_CHUNK_COUNT:
                             _flush_partial()
                     accumulated_audio_paths.append(res.audio)
                     accumulated_pauses.append(pauses[res.chunk_index])
-                    if not paced and len(accumulated_audio_paths) >= _PARTIAL_FLUSH_CHUNK_COUNT:
+                    if not paced and not studio and len(accumulated_audio_paths) >= _PARTIAL_FLUSH_CHUNK_COUNT:
                         _flush_partial()
                     next_expected_index += 1
 
@@ -1102,7 +1120,9 @@ def run_chapter_pipeline(
                 # Await all async partial WAV writes before final mastering pass
                 for f in pending_flushes:
                     try:
-                        f.result(timeout=60.0)
+                        joined = f.result(timeout=None if studio else 60.0)
+                        if studio:
+                            durations_res[:] = joined  # shortened silences change chunk lengths
                     except Exception as exc:
                         raise RuntimeError(f"Async partial WAV write failed: {exc}") from exc
 

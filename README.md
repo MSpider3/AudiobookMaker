@@ -474,6 +474,7 @@ python cli.py generation_progress.json --force-reprocess
 | `--book-credits` / `--retail-check` | Spoken opening and closing credits / write the ACX-style retail report. |
 | `--review-report` | Write `<Book> - review.html`: failures, places to listen to and final file levels. |
 | `--narration-mode` | [Reading style](docs/narration-preview.md#reading-styles): `classic`, `natural`, `expressive` or `studio`. Your own flags win. |
+| `--audio-repair`, `--room-tone auto`, `--voice-polish light` | [Studio sound](docs/narration-preview.md#studio-sound) while chunks are joined: fix clicks and overlong silences, fill pauses with quiet room tone, gently polish the voice. Off by default. |
 | `--narration-pacing`, `--emotional-continuity` | Pauses that follow the text / carry a speaker's mood over their next lines (`--no-…` turns a saved one off). |
 | `--output-preset` | Ready-made output settings: `phone`, `natural`, `archive` or `retail`. Your own flags win. |
 | `--abs-library-dir` | Also place the finished book in this Audiobookshelf library as `Author/Series/Title`. |
@@ -685,7 +686,7 @@ The page is also written when you stop a run, so it covers what is finished. Tim
 
 ### 📖 Reading styles
 
-Pick **Reading style** on the Advanced tab, or use `--narration-mode`: `classic` (plain, the default behaviour), `natural` (pacing and pronunciation), `expressive` (adds mood and dialogue delivery) or `studio` (adds the Whisper check and review report). See the [table of what each one turns on](docs/narration-preview.md#reading-styles).
+Pick **Reading style** on the Advanced tab, or use `--narration-mode`: `classic` (plain, the default behaviour), `natural` (pacing and pronunciation), `expressive` (adds mood and dialogue delivery) or `studio` (adds the Whisper check, review report, audio repair and voice polish). See the [table of what each one turns on](docs/narration-preview.md#reading-styles).
 
 ### 🎛️ Output presets
 
