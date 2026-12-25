@@ -13,6 +13,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -405,6 +406,40 @@ def test_export_config_keeps_progress_and_restores_into_the_ui(book, tmp_path):
     assert [book_text._strip_label(v) for v in rescanned["selected_chapters"]["value"]] == [
         "Chapter 1: The Salt Road", "Chapter 2: Plan B",
     ]
+
+
+def test_export_keeps_the_voice_styles_in_the_book_folder(book, tmp_path):
+    neutral = tmp_path / "neutral.wav"
+    shutil.copyfile(_VOICE, neutral)
+
+    status, *_ = generate.on_export_config(
+        None, _EPUB, book["scan_state"], "", False, None, book["all_choices"], _TOKEN,
+        *_values(book, tts_provider_name="mock", voice_palette=[str(neutral)]),
+    )
+
+    assert status.startswith("✅"), status
+    stored = _progress()["settings"]["voice_palette"]
+    assert stored == os.path.join(os.path.dirname(shared._progress_path("UI Book")), "voice", "palette")
+    assert os.path.isfile(os.path.join(stored, "neutral.wav"))
+
+
+def test_export_of_an_incomplete_upload_keeps_the_stored_voice_styles(book, tmp_path):
+    neutral, soft = tmp_path / "neutral.wav", tmp_path / "soft.wav"
+    shutil.copyfile(_VOICE, neutral)
+    shutil.copyfile(_VOICE, soft)
+
+    def export(path):
+        return generate.on_export_config(
+            None, _EPUB, book["scan_state"], "", False, None, book["all_choices"], _TOKEN,
+            *_values(book, tts_provider_name="mock", voice_palette=[str(path)]),
+        )[0]
+
+    export(neutral)
+    stored = _progress()["settings"]["voice_palette"]
+    status = export(soft)
+
+    assert "neutral.wav" in status and not status.startswith("✅"), status
+    assert os.listdir(stored) == ["neutral.wav"]
 
 
 def test_export_extracts_with_the_chosen_footnotes_and_pdf_cleanup(book, monkeypatch):

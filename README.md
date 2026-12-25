@@ -456,6 +456,7 @@ python cli.py generation_progress.json --force-reprocess
 | `--voice-file` | Narrator reference clip to clone. |
 | `--voice-transcript` / `--voice-transcript-file` | What is said in the reference clip, as text or as a file. |
 | `--voice-preset` | Saved voice preset of the engine, used instead of a clip. |
+| `--voice-palette DIR` | [Voice styles](docs/narration-preview.md#voice-styles-of-one-narrator): recordings of one narrator in several styles. `--voice-palette ""` clears a saved one. |
 | `--single-file` | Combine all chapters into one file with chapter markers. |
 | `--speed`, `--pause`, `--para-pause`, `--max-len` | Narration pacing and chunk length. |
 | `--verify` | Check each chunk: `off`, `duration` (default) or `asr` (Whisper transcript). |
@@ -581,7 +582,7 @@ Upload your raw voice WAV and run any combination of these steps:
 Click **▶ Preview Processed Audio** to hear the result, then **💾 Use as narrator voice** to pass it to the next tab.
 
 ### 3. 🎙️ Voice Studio Tab
-1. Upload or carry over the processed voice WAV.
+1. Upload or carry over the processed voice WAV. Optionally, under **Voice styles (optional)**, upload recordings of the same narrator in other styles ([how to record them](docs/narration-preview.md#voice-styles-of-one-narrator)).
 2. Select a **TTS Model Variant** (Base for cloning, CustomVoice/VoiceDesign for prompting).
 3. Choose a **Premium Timbre** (if using CustomVoice). Choices are prefixed with their native language (e.g., `[English] ryan`, `[Japanese] ono_anna`) for the best quality match.
 4. Adjust TTS tuning parameters (speed, temperature, top-p, sentence/paragraph pauses).

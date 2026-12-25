@@ -677,6 +677,9 @@ def _build_parser() -> argparse.ArgumentParser:
                             help="Text file holding the reference clip's transcript.")
     voice.add_argument("--voice-preset", metavar="PATH", default=None,
                        help="Saved voice preset file of the engine; used instead of --voice-file.")
+    voice.add_argument("--voice-palette", metavar="DIR", default=None,
+                       help="Folder of one narrator's recordings (neutral.wav, optional soft/tense/angry/projected) "
+                            "with transcripts; an empty value clears a saved one.")
 
     nar = p.add_argument_group("narration")
     script = nar.add_mutually_exclusive_group()
@@ -1116,6 +1119,17 @@ def _apply_cli_overrides(meta: dict, settings: dict, args: Any) -> None:
         meta["voice_file"] = settings["voice_file"] = _existing_file_arg(args.voice_file, "--voice-file")
     if getattr(args, "voice_preset", None):
         settings["voice_preset"] = _existing_file_arg(args.voice_preset, "--voice-preset")
+    palette = getattr(args, "voice_palette", None)
+    if palette is not None:
+        folder = os.path.abspath(os.path.expanduser(palette)) if palette else ""
+        if folder and not os.path.isdir(folder):
+            raise _CliError(f"--voice-palette: folder not found: {folder}")
+        settings["voice_palette"] = folder
+    if getattr(args, "voice_file", None) and settings.get("voice_palette"):
+        raise _CliError(
+            "--voice-file is not used while a voice palette is active. "
+            'Add --voice-palette "" to switch the palette off.'
+        )
     if getattr(args, "cover_image", None):
         settings["cover_image"] = _existing_file_arg(args.cover_image, "--cover-image")
         # An explicit cover wins over the one embedded in the JSON.
@@ -1507,7 +1521,7 @@ def _build_audiobook_config(meta: dict, settings: dict, write_cover: bool = True
     else:
         cfg.output_dir = _default_output_dir(cfg.book_title)
 
-    for name in ("voice_preset",):
+    for name in ("voice_preset", "voice_palette"):
         value = getattr(cfg, name, "")
         if value:
             setattr(cfg, name, os.path.abspath(os.path.expanduser(str(value))))
@@ -2340,7 +2354,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     print(f"  {_h('Chapters:')} {total} requested  ({done} completed, {total - done} remaining)"
           + (f"  — redo: {', '.join(str(n) for n in redo)}" if redo else ""))
     print(f"  {_h('Engine:')}   {cfg.tts_provider_name}  ({cfg.tts_model_name})")
-    print(f"  {_h('Voice:')}    {cfg.voice_preset or cfg.voice_file or '(built-in voice / style prompt)'}")
+    print(f"  {_h('Voice:')}    {cfg.voice_palette or cfg.voice_preset or cfg.voice_file or '(built-in voice / style prompt)'}")
     print(f"  {_h('Output:')}   {cfg.output_dir}")
     print(f"  {_h('Format:')}   {cfg.output_format}" + ("  (single file)" if cfg.single_file_mode else ""))
     print(f"  {_h('CoverImg:')} {cfg.cover_image or meta.get('_cover_source') or '(none found)'}")
@@ -2354,7 +2368,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         return _EXIT_OK
 
     # ── Checks that need no model ─────────────────────────────────────────────
-    if cfg.voice_file and not os.path.isfile(cfg.voice_file):
+    if cfg.voice_file and not cfg.voice_palette and not os.path.isfile(cfg.voice_file):
         raise _CliError(
             f"Voice file not found: {cfg.voice_file}\n"
             "   (a path saved on another machine?) Pass --voice-file /path/to/narrator.wav"
@@ -2368,6 +2382,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         or getattr(args, "no_narration_script", False)
         or cfg.contextual_pronunciation
         or cfg.narration_dictionary
+        or cfg.voice_palette
         or any(entry.get("narration_key") for entry in previous)
     )
     if not needs_pipeline_check and _all_outputs_present(cfg, numbered, saved):

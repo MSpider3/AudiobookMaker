@@ -245,6 +245,14 @@ def _stash_copy(path: str, folder: str) -> str:
     return target
 
 
+def _stash_upload(value: Any, folder: str) -> Any:
+    """Copies one upload, or each of a multi-file upload."""
+    if isinstance(value, list):
+        return [_stash_upload(item, folder) for item in value]
+    path = str(getattr(value, "name", value) or "")
+    return _stash_copy(path, folder) or value
+
+
 def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str | None = None) -> bool:
     """Builds the "Book queue" tab inside the open ``gr.Tabs``; False when hidden.
 
@@ -344,6 +352,7 @@ def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str |
         for key in ("voice_file", "cover_image", "pronunciation_file", "narration_file"):
             path = app_mod._file_path(ui.get(key))
             values[key] = _stash_copy(path, folder) or ui.get(key)
+        values["voice_palette"] = _stash_upload(ui.get("voice_palette"), folder)
         payload = {
             "folder": folder,
             "session": app_mod._get_session_id(None, token),

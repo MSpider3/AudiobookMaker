@@ -8,6 +8,7 @@ from typing import Any
 
 import gradio as gr  # type: ignore
 
+from audiobook_factory import voice_palette
 from audiobook_factory.config import OUTPUT_PRESETS, QUALITY_PRESETS
 from ui import engines, form, handlers, results, shared, voice_clip
 
@@ -224,6 +225,17 @@ def voice_studio_tab(C: dict[str, Any], d: SimpleNamespace, w: SimpleNamespace, 
                     w.transcribe_status = gr.Markdown(
                         "<small>Runs Whisper on the clip (the model is downloaded on first use).</small>"
                     )
+            C["voice_palette"] = gr.File(
+                label="Voice styles (optional)", file_types=[".wav", ".txt"], file_count="multiple",
+            )
+            palette_note = gr.Markdown(
+                "<small>The same narrator: neutral.wav, and optionally soft, tense, angry, projected, "
+                "each with a .txt transcript. They replace the clip above; dialogue lines then use the matching recording.</small>"
+            )
+            C["voice_palette"].upload(
+                lambda files: voice_palette.upload_note([shared._file_path(f) for f in files or []]),
+                inputs=[C["voice_palette"]], outputs=[palette_note],
+            )
         C["clip_group"] = clip_group
 
         with gr.Accordion("💾 Voice preset", open=False, visible=d.voice0.show_preset) as preset_group:

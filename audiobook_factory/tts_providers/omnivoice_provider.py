@@ -131,7 +131,7 @@ _GENERATION_OPTION_KEYS: tuple[str, ...] = (
 _VOICE_CACHE_DIR_NAME: str = ".omnivoice_voices"
 _VOICE_CACHE_FALLBACK_DIR_NAME: str = "abm_omnivoice_voices"
 _PROMPT_FILE_SUFFIXES: tuple[str, ...] = (".pt", ".pth")
-_PROMPT_CACHE_MAX: int = 4
+_PROMPT_CACHE_MAX: int = 5
 # Layout written by upstream's VoiceClonePrompt.save():
 # {"format_version": 1, "ref_audio_tokens": LongTensor(C, T), "ref_text": str, "ref_rms": float}
 _PROMPT_FORMAT_VERSION: int = 1

@@ -13,6 +13,7 @@ pin down that
 from __future__ import annotations
 
 import dataclasses
+import shutil
 import json
 import os
 import sys
@@ -37,7 +38,7 @@ _QWEN_CUSTOM_SMALL = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
 _QWEN_DESIGN = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
 
 # Fields that hold a path of this machine or session; a JSON never restores them.
-_PATH_FIELDS = {"voice_file", "voice_preset", "cover_image", "book_path", "output_dir"}
+_PATH_FIELDS = {"voice_file", "voice_preset", "voice_palette", "cover_image", "book_path", "output_dir"}
 
 
 @pytest.fixture(autouse=True)
@@ -56,6 +57,8 @@ def _non_default_ui(tmp_path, **overrides) -> dict:
     cover.write_bytes(b"\x89PNG\r\n\x1a\n")
     fixes = tmp_path / "fixes.txt"
     fixes.write_text("# comment\nSaltmarsh == Salt-marsh\n", encoding="utf-8")
+    neutral = tmp_path / "neutral.wav"
+    shutil.copyfile(_VOICE, neutral)
     ui = {
         "book_title": "My Book", "author": "Ann Author", "language": "German",
         "cover_image": str(cover), "output_format": "m4b", "lufs": -20,
@@ -65,6 +68,7 @@ def _non_default_ui(tmp_path, **overrides) -> dict:
         "tts_provider_name": "qwen", "tts_model_name": _QWEN_BASE,
         "tts_timbre": "Ryan", "tts_instruct": "calm and warm",
         "voice_file": _VOICE, "voice_transcript": "hello there", "voice_preset": str(preset),
+        "voice_palette": [str(neutral)],
         "tts_options": {"qwen": {"x_vector_only_mode": True, "subtalker_top_k": 40}},
         "temperature": 0.7, "top_p": 0.9, "top_k": 30, "repetition_penalty": 1.2, "seed": 7,
         "speed": 1.25, "pause": 0.3, "para_pause": 0.9,
@@ -347,7 +351,7 @@ class TestVoiceCheck:
         assert "not available" in form._voice_problem(self._cfg(tts_provider_name="vibevoice"))
 
     def test_test_voice_and_generate_refuse_with_the_same_message(self, tmp_path):
-        ui = _non_default_ui(tmp_path, voice_file=None, voice_preset=None)
+        ui = _non_default_ui(tmp_path, voice_file=None, voice_preset=None, voice_palette=None)
         values = tuple(ui[k] for k in form._UI_KEYS)
         _audio, message = preview.on_test_voice("Hello.", *values)
         book = tmp_path / "book.txt"
@@ -415,7 +419,7 @@ class TestRestore:
 
         restored = _restored(tmp_path, settings)
         assert "Loaded Successfully" in restored["restore_status"]
-        files = {k: ui[k] for k in ("voice_file", "voice_preset", "cover_image", "pronunciation_file")}
+        files = {k: ui[k] for k in ("voice_file", "voice_preset", "voice_palette", "cover_image", "pronunciation_file")}
         files["pronunciation_file"] = None            # the fixes come back in the table
         rebuilt = form._build_config(_ui_from_restore(restored, files), book_path="/books/b.epub")
 

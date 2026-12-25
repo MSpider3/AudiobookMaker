@@ -13,6 +13,7 @@ from .config import AudiobookConfig, validate
 from .narration_delivery import delivery_scope, with_emphasis
 from .narration_rules import STYLES
 from .narration_plan import plan_file
+from .voice_palette import palette_file, sidecar_words
 
 _INVALID = {"analysis_unavailable", "missing_audio", "unreadable_audio", "empty_audio", "nonfinite_audio", "silent"}
 
@@ -53,6 +54,7 @@ def validate_rows(rows: list[dict], edits: list[dict]) -> list[dict]:
 
 
 def _voice(base: AudiobookConfig, palette: Path | None, style: str) -> AudiobookConfig:
+    palette = palette or (Path(base.voice_palette) if base.voice_palette else None)
     if palette is not None:
         if base.tts_provider_name == "qwen" and not base.tts_model_name.lower().endswith("-base"):
             raise ValueError("Use Qwen Base for a reference palette")
@@ -60,26 +62,19 @@ def _voice(base: AudiobookConfig, palette: Path | None, style: str) -> Audiobook
             raise ValueError("Missing neutral.wav in palette")
         if style not in STYLES:
             raise ValueError("Unknown palette style")
-        wav = palette / f"{style}.wav"
-        if style == "angry" and not wav.is_file():
-            wav = palette / "tense.wav"
-        if not wav.is_file():
-            wav = palette / "neutral.wav"
-        base = replace(base, voice_preset="", voice_file=str(wav), voice_transcript="")
-    if base.voice_file and not base.voice_transcript:
-        wav = Path(base.voice_file)
-        for sidecar in (Path(str(wav) + ".txt"), wav.with_suffix(".txt")):
-            if sidecar.is_file():
-                words = sidecar.read_text(encoding="utf-8-sig").strip()
-                if words:
-                    return replace(base, voice_transcript=words)
+        wav = palette_file(palette, style)
+        base = replace(base, voice_preset="", voice_palette="", voice_file=str(wav), voice_transcript="")
+    if base.voice_file and not base.voice_transcript and (words := sidecar_words(Path(base.voice_file))):
+        return replace(base, voice_transcript=words)
     return base
 
 
 def _fingerprint(config: AudiobookConfig) -> str:
     # The key already contains the final spoken text of this paragraph.
     voice = replace(config, narration_script=None, narration_dictionary=[], contextual_pronunciation=False)
-    digest = sha256(json.dumps(asdict(voice), sort_keys=True).encode())
+    settings = asdict(voice)
+    settings.pop("voice_palette")  # its recording is voice_file by now; old take keys stay valid
+    digest = sha256(json.dumps(settings, sort_keys=True).encode())
     for name in (config.voice_file, config.voice_preset, config.tts_options.get("emo_audio_prompt")):
         if name and Path(name).is_file():
             with Path(name).open("rb") as handle:

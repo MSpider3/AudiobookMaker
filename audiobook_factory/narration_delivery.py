@@ -68,16 +68,21 @@ _QWEN_DIRECTIONS = {
 }
 
 
+def line_style(style: str | None, text: str) -> str:
+    """A known *style* as given; otherwise the one the rules read from dialogue in *text*."""
+    if style == "neutral" or style in _EMOTIONS:
+        return style
+    role, style = classify(text)
+    return style if role == "dialogue" else "neutral"
+
+
 def _direction(text: str) -> tuple[str, list[str]]:
     """Return the style of one line and the words to stress in it."""
     scoped = _DIRECTIONS.get()
     if isinstance(scoped, dict):
         scoped = scoped.get(text)
     style, words = (scoped, []) if scoped is None or isinstance(scoped, str) else scoped
-    if style != "neutral" and style not in _EMOTIONS:
-        role, style = classify(text)
-        style = style if role == "dialogue" else "neutral"
-    return style, [word for word in words if word in text]
+    return line_style(style, text), [word for word in words if word in text]
 
 
 def index_emotion(text: str) -> list[float] | None:

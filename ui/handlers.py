@@ -542,6 +542,8 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
         need = ["your book file (Book tab)"]
         if voice.show_clip:
             need.append("the narrator voice clip or a voice preset (Voice Studio)")
+        if settings.get("voice_palette"):
+            need.append("the voice styles (Voice Studio)")
         message = (
             "### ✅ Progress File Loaded Successfully!\n"
             f"- **Book:** {title}\n"

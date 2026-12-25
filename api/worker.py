@@ -13,6 +13,7 @@ import asyncio
 import logging
 import os
 import queue
+import tempfile
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
@@ -100,6 +101,22 @@ def _require_regular_file(value: Any, field_name: str) -> None:
         )
 
 
+def _require_palette_folder(value: Any) -> None:
+    """Allows only palette folders the server or its web UI made: a client must not pick any folder."""
+    if value is None or value == "":
+        return
+    if isinstance(value, str) and "\x00" not in value and os.path.isdir(value):
+        folder = os.path.realpath(value)
+        temp = os.path.realpath(tempfile.gettempdir())
+        in_ui_temp = _is_inside(folder, temp) and os.path.relpath(folder, temp).startswith("abm_ui_")
+        if in_ui_temp or _is_inside(folder, get_output_base()):
+            return
+    raise ConfigError(
+        "invalid_path", "voice_palette must be a folder uploaded in the web UI or kept in the output folder.",
+        "voice_palette",
+    )
+
+
 def prepare_chapters(raw: list[dict]) -> list[ExtractedChapter]:
     """Deserialize extraction metadata without accepting pre-planned synthesis jobs."""
     chapters = []
@@ -131,6 +148,7 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
       files elsewhere.
     * ``voice_file``, ``cover_image``, ``voice_preset`` and every provider
       option of kind ``"file"`` must be empty or an existing regular file.
+    * ``voice_palette`` must be empty or a folder of the web UI or the output base.
     * ``tts_options`` must be a flat ``{str: scalar}`` mapping.
     * ``preset`` (optional) names a ``QUALITY_PRESETS`` entry; it fills only
       the keys the request did not send.
@@ -228,6 +246,7 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
 
     for name in _PATH_FIELDS:
         _require_regular_file(getattr(cfg, name, None), name)
+    _require_palette_folder(cfg.voice_palette)
     if cfg.cover_image and not looks_like_image(cfg.cover_image):
         raise ConfigError("invalid_cover", "cover_image is not a JPEG, PNG, GIF or WebP image.", "cover_image")
 

@@ -89,6 +89,36 @@ Here volume 2 knows from its first chapter that the Captain is Ada and starts he
 
 A volume gets three things from earlier volumes: aliases, approved preferences and the names of speakers already seen. Where two volumes disagree, the later one wins. Aliases that point at each other in a circle are reported as an error. Story notes and scene summaries stay in their own volume. Nothing from later volumes is used, so running volume 1 again after volume 3 gives away no spoilers. A run rewrites only its own volume's section.
 
+## Voice styles of one narrator
+
+You can give the app several recordings of the same narrator, one for each way of speaking. Dialogue lines are then read with the matching recording. This works in full books. It has been tested with a mock engine only, never on a GPU, so listen to one chapter before you make a whole book.
+
+Put the files in one folder:
+
+| File | When it is used |
+|---|---|
+| `neutral.wav`, `neutral.txt` | Needed. Narration and every line without its own recording. Voice checks compare with this file. |
+| `soft.wav`, `soft.txt` | Optional. Whispered or gentle lines. |
+| `tense.wav`, `tense.txt` | Optional. Nervous or strained lines. |
+| `angry.wav`, `angry.txt` | Optional. Angry lines. Without it, `tense.wav` is used. |
+| `projected.wav`, `projected.txt` | Optional. Shouted or called lines. |
+
+Each `.txt` file holds the exact words spoken in its recording. Some engines need it; without it the app stops and names the file. Other files in the folder are ignored.
+
+How to record:
+
+- Use one narrator for all files. Different people give a voice that changes from line to line.
+- Use the same room and microphone, with 5 to 15 seconds of clean speech in each file.
+- Record the narrator really speaking that way. A real recording works better than an imitation or a generated sample.
+
+Use it with `--voice-palette DIR`, or with **Voice styles (optional)** in the Voice Studio tab. `--voice-palette ""` turns it off. No voice file is needed: `neutral.wav` takes its place. The command line refuses `--voice-file` while voice styles are on. The app keeps a copy of the files in the book folder.
+
+The engine must clone voices from a recording. For Qwen, choose a Base model. A voice preset cannot be used together with voice styles.
+
+Styles come from your reviewed rows. Chapters without reviewed rows use the built-in rules. This is separate from **Dialogue delivery**: voice styles change the recording, and dialogue delivery adds an instruction. You can use both.
+
+In a reviewed book, changing one recording or transcript remakes only the lines that use it. In other books, a chapter that uses the changed file is remade in full. Turning voice styles on or off remakes finished chapters. With **Voice consistency check** on, a warning names any recording that sounds like a different speaker than `neutral.wav`. It does not stop the run.
+
 ## Pronunciation settings
 
 Enable `--contextual-pronunciation` on the CLI or set `"contextual_pronunciation": true` in the settings JSON to use conservative English rules for contexts such as “lead pipe” and “they will lead”. A nonempty `narration_dictionary` also invokes the resolver. Keep the entries in a JSON list and pass it with `--narration-dictionary series.json`. Use the same file for every volume of a series, and repeat the option to add a book's own list: `--narration-dictionary series.json --narration-dictionary book.json`. The files replace the dictionary saved with the book. You can also add entries to the progress JSON's `settings` object or the generation API's `config` object.

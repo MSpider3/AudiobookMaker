@@ -12,7 +12,7 @@ from typing import Any, Callable, Iterator
 
 import gradio as gr  # type: ignore
 
-from audiobook_factory import chunk_store
+from audiobook_factory import chunk_store, voice_palette
 from audiobook_factory.pipeline import AudiobookConfig
 from audiobook_factory.progress_io import write_progress_file
 from audiobook_factory.text_extractor import extract, ExtractedChapter
@@ -175,6 +175,8 @@ def on_export_config(
             # Rows restored from a saved book may cover only some chapters.
             validate_book(_narration_tasks(chapters), cfg.narration_script, cfg.language,
                           partial=not shared._file_path(ui.get("narration_file")))
+        if cfg.voice_palette:
+            voice_palette.check(cfg)  # before the stored recordings are replaced
         os.makedirs(book_out, exist_ok=True)
         settings = dataclasses.asdict(cfg)
         # One-off instructions are not part of a saved config: a file that
@@ -182,6 +184,9 @@ def on_export_config(
         default = AudiobookConfig()
         for one_shot in _ONE_SHOT_SETTINGS:
             settings[one_shot] = getattr(default, one_shot)
+        if cfg.voice_palette:  # the uploaded folder is removed when the UI stops
+            settings["voice_palette"] = voice_palette.stash(
+                dataclasses.replace(cfg, output_dir=book_out), logger.warning).voice_palette
 
         # The cover is embedded once, at the top level.
         cover_bytes: bytes | None = None

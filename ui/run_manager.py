@@ -443,7 +443,7 @@ def _remake_chunks(book_dir: str, redo_map: dict[int, list[int]], request: Any) 
     # Re-mastering kept chunks needs neither the clip nor the model.
     rebuild_only = bool(redo_map) and not any(redo_map.values())
     if not rebuild_only:
-        if cfg.voice_file and not cfg.voice_preset and not os.path.isfile(cfg.voice_file):
+        if cfg.voice_file and not (cfg.voice_preset or cfg.voice_palette) and not os.path.isfile(cfg.voice_file):
             return (
                 "⚠️ The narrator clip saved with this book is gone "
                 f"({cfg.voice_file}). Put the file back at that path, or use Rebuild chapter, which needs no clip."

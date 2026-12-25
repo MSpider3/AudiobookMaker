@@ -156,6 +156,8 @@ class _WorkShare:
         styles: Directions keyed by physical chunk index.
         takes: Alternate take plans keyed by physical chunk index.
         reuse_takes: Whether to read previously cached candidates.
+        voices: ``(recording, transcript, WAV bytes)`` keyed by physical chunk
+            index, when lines are spoken from a voice palette.
         batches: Batches each device has finished.
         busy_seconds: Time each device spent synthesizing.
         _busy: Workers currently synthesizing a batch.
@@ -166,6 +168,7 @@ class _WorkShare:
     styles: dict[int, Direction] = field(default_factory=dict)
     takes: dict[int, tuple[int, int | None]] = field(default_factory=dict)
     reuse_takes: bool = True
+    voices: dict[int, tuple[str, str, bytes]] = field(default_factory=dict)
     batches: dict[str, int] = field(default_factory=dict, init=False)
     busy_seconds: dict[str, float] = field(default_factory=dict, init=False)
     _busy: int = field(default=0, init=False)
@@ -185,8 +188,10 @@ class _WorkShare:
             free_workers = max(1, self.workers - self._busy)
             with work_queue.mutex:
                 queued = list(work_queue.queue)
-                wanted = max(1, min(int(batch_size), -(-len(queued) // free_workers)))
-                batch = queued[::free_workers][:wanted]
+                # One engine call has one reference recording.
+                alike = [item for item in queued if self.voices.get(item[0]) == self.voices.get(queued[0][0])]
+                wanted = max(1, min(int(batch_size), -(-len(alike) // free_workers)))
+                batch = alike[::free_workers][:wanted]
                 # A batch is directed by text, so the same words said two ways cannot share one.
                 spoken: dict[str, Direction | None] = {}
                 batch = [item for item in batch if spoken.setdefault(item[1], self.styles.get(item[0]))
@@ -742,13 +747,18 @@ def _stage_b_device_worker(
 
             batch_started = time.monotonic()
             try:
+                batch_config, batch_ref = config, voice_ref
+                if share.voices:
+                    recording, words, batch_ref = share.voices[batch[0][0]]
+                    batch_config = dataclasses.replace(config, voice_file=recording, voice_transcript=words)
+                    provider.config = batch_config
                 # One line is directed whatever the engine does to its text; a batch by text.
                 directions = {text: share.styles[index] for index, text in batch if index in share.styles}
                 if len(batch) == 1:
                     directions = share.styles.get(batch[0][0])
                 with delivery_scope(directions or None):
                     _synthesize_batch(
-                        batch, provider, voice_ref, config, out_dir, master_queue,
+                        batch, provider, batch_ref, batch_config, out_dir, master_queue,
                         cancel_token, progress_state, chapter_index, verifier,
                         chunk_completed_cb, _note_written, chunk_flagged_cb, device=device,
                         **({"takes": share.takes, "reuse_takes": share.reuse_takes} if share.takes else {}),
@@ -806,6 +816,7 @@ def run_chapter_pipeline(
     chunk_styles: list[Direction | None] | None = None,
     keep_edited_styles: bool = False,
     chunk_takes: list[tuple[int, int | None]] | None = None,
+    chunk_voices: list[tuple[str, str, bytes]] | None = None,
     verifier: "ChunkVerifier | None" = None,
     chunks_completed_cb: Callable[[list[int]], None] | None = None,
     chunk_flagged_cb: Callable[[int, str], None] | None = None,
@@ -849,6 +860,8 @@ def run_chapter_pipeline(
             verification, receiving (chunk_index, reason).
         master_info: Optional dict; ``master_info["normalized"]`` is set to
             whether the written WAV is loudness-normalised.
+        chunk_voices: ``(recording, transcript, WAV bytes)`` per entry of
+            *sentences*; it replaces *voice_ref* for that entry's chunks.
         chunk_text_overrides: ``{chunk index: text}`` spoken instead of the
             planned text (the chunk editor). Applied after the plan, so the
             cache key is unaffected.
@@ -881,7 +894,7 @@ def run_chapter_pipeline(
 
     # ── Stage A: plan chunks ──────────────────────────────────────────────────
     paced = bool(getattr(config, "narration_pacing", False))
-    owners = [] if chunk_styles or chunk_takes or paced else None
+    owners = [] if chunk_styles or chunk_takes or chunk_voices or paced else None
     all_chunks, pauses = _expand_chunks(sentences, config.max_len, float(config.pause), chunk_pauses, owners=owners)
     overrides = chunk_text_overrides or {}
     all_chunks = [overrides.get(i, text) for i, text in enumerate(all_chunks)]
@@ -921,7 +934,11 @@ def run_chapter_pipeline(
     # padding, no short chunk waiting on a long one), and the heaviest batch
     # runs first so an out-of-memory condition shows up immediately.
     work_queue: queue.Queue[tuple[int, str]] = queue.Queue()
-    for item in sorted(pending_items, key=lambda entry: len(entry[1]), reverse=True):
+    voices = {i: chunk_voices[owner] for i, owner in enumerate(owners)} if chunk_voices else {}
+    ordered = sorted(pending_items, key=lambda entry: len(entry[1]), reverse=True)
+    if voices:  # lines of one recording stay together, so batches stay full
+        ordered.sort(key=lambda entry: voices[entry[0]][0])
+    for item in ordered:
         work_queue.put(item)
 
     # ── Take the GPUs ─────────────────────────────────────────────────────────
@@ -947,7 +964,7 @@ def run_chapter_pipeline(
     stage_b_threads: list[threading.Thread] = []
     worker_errors: list[BaseException] = []
     device_stats: dict[str, int] = {device: 0 for device in active_devices}
-    work_share = _WorkShare(workers=max(1, stage_b_thread_count), reuse_takes=resume)
+    work_share = _WorkShare(workers=max(1, stage_b_thread_count), reuse_takes=resume, voices=voices)
     if owners and chunk_styles:
         work_share.styles = {i: style for i, owner in enumerate(owners)
                              if (keep_edited_styles or i not in overrides) and (style := chunk_styles[owner])}

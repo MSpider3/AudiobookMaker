@@ -242,7 +242,7 @@ _LOCK_STALE_S: float = 3600.0             # marker-file fallback only: holder pr
 _LOCK_POLL_S: float = 0.2
 _MAX_JSON_BYTES: int = 4 * 1024 * 1024
 
-_MAX_PROMPT_CACHE: int = 4
+_MAX_PROMPT_CACHE: int = 5
 _MAX_VOICE_REF_CACHE: int = 8
 _VOICE_REF_CACHE: dict[str, str] = {}
 _VOICE_REF_LOCK = threading.Lock()

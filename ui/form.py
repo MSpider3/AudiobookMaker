@@ -10,6 +10,7 @@ from typing import Any
 from audiobook_factory.config import validate
 from audiobook_factory.pipeline import AudiobookConfig
 from audiobook_factory.utils import is_inside as _is_inside
+from audiobook_factory import voice_palette
 from ui import engines, sessions, shared
 
 logger = logging.getLogger(__name__)
@@ -83,7 +84,7 @@ _UI_KEYS: tuple[str, ...] = (
     "selected_chapters", *_BOOK_TAG_KEYS,
     # Voice
     "tts_provider_name", "tts_model_name", "tts_timbre", "tts_instruct",
-    "voice_file", "voice_transcript", "voice_preset", "tts_options",
+    "voice_file", "voice_transcript", "voice_preset", "voice_palette", "tts_options",
     "temperature", "top_p", "top_k", "repetition_penalty", "seed",
     "speed", "pause", "para_pause",
     # Narration and pipeline
@@ -201,6 +202,7 @@ def _build_config(
     # checkpoint actually use goes into the config.
     voice_preset = shared._file_path(ui.get("voice_preset")) if voice.show_preset else ""
     voice_file = shared._file_path(ui.get("voice_file")) if voice.show_clip else ""
+    uploads = [shared._file_path(f) for f in ui.get("voice_palette") or []] if voice.show_clip else []
     transcript = str(ui.get("voice_transcript") or "").strip() if voice.show_transcript else ""
     timbre = str(ui.get("tts_timbre") or "").strip() if voice.show_speaker else ""
     instruct = str(ui.get("tts_instruct") or "").strip() if voice.show_instruct else ""
@@ -243,6 +245,7 @@ def _build_config(
         tts_instruct=instruct,
         tts_timbre=timbre,
         voice_preset=voice_preset,
+        voice_palette=voice_palette.from_uploads(uploads, shared._ui_temp_dir()),
         tts_options=tts_options,
         export_text=bool(get("export_text")),
         export_lrc=bool(get("export_lrc")),
@@ -312,6 +315,12 @@ def _voice_problem(cfg: AudiobookConfig) -> str | None:
         return problem
     info = engines._provider_info(cfg.tts_provider_name)
     voice = engines._voice_ui(cfg.tts_provider_name, cfg.tts_model_name)
+    if cfg.voice_palette:  # it replaces the clip, and its check covers files and transcripts
+        try:
+            voice_palette.check(cfg)
+        except ValueError as exc:
+            return f"⚠️ {exc}"
+        return None
     if cfg.voice_preset:
         if not os.path.isfile(cfg.voice_preset):
             return "⚠️ The voice preset file is no longer available. Upload it again in Voice Studio."

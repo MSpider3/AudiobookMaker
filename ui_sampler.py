@@ -24,7 +24,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from audiobook_factory import auto_tune
+from audiobook_factory import auto_tune, voice_palette
 from audiobook_factory.utils import md_escape
 from audiobook_factory.engine_trial import TrialRefused, TrialResult, TrialVariant, gpu_exclusive, try_engines
 
@@ -233,6 +233,8 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
         """The config, or a message why a trial cannot run."""
         try:
             cfg = app._build_config(app._ui_values(vals))
+            if cfg.voice_palette:  # takes and voice scores use the neutral recording
+                cfg = voice_palette.reference(cfg)
         except ValueError as exc:
             return None, f"⚠️ {md_escape(exc)}"
         active = app._active_local_run()

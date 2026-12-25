@@ -211,6 +211,7 @@ class AudiobookConfig:
     tts_instruct:        str   = ""       # Natural-language style / voice-design prompt
     tts_timbre:          str   = ""       # Built-in preset speaker (providers with preset voices)
     voice_preset:        str   = ""       # Saved provider voice preset file; replaces voice_file when set
+    voice_palette:       str   = ""       # Folder of the narrator's recorded styles (neutral.wav, soft.wav, ...)
     # Provider-specific settings, keyed by ProviderOption.key (see tts_providers/).
     tts_options:         dict  = field(default_factory=dict)
 

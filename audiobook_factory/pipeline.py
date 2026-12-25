@@ -37,6 +37,8 @@ from typing import Callable, Any, TYPE_CHECKING
 import regex  # third-party; unlike `re` it supports a match timeout
 import soundfile as sf
 
+from audiobook_factory import voice_palette
+
 if TYPE_CHECKING:
     from audiobook_factory.tts_providers.base_tts_provider import BaseTTSProvider
 
@@ -608,14 +610,18 @@ def _run_pipeline(
         numbered = [(num, dataclasses.replace(chapter, num=num, narration_chunks=planned.get(num)))
                     for num, chapter in numbered]
 
+    rebuild_only = _is_rebuild_only(config)  # re-mastering kept chunks: no clip, no model
+    if config.voice_palette and not rebuild_only:
+        voice_palette.check(config)
+
     from audiobook_factory.preflight import run_preflight_checks, PreflightError
 
     recommended_dtype = "float16"
-    rebuild_only = _is_rebuild_only(config)  # re-mastering kept chunks: no clip, no model
+    check_clip = bool(config.voice_file) and not rebuild_only and not config.voice_palette
     try:
         preflight = run_preflight_checks(
-            voice_ref=config.voice_file if config.voice_file and not rebuild_only else None,
-            check_voice_ref=bool(config.voice_file) and not rebuild_only,
+            voice_ref=config.voice_file if check_clip else None,
+            check_voice_ref=check_clip,
             cpu_only=_wants_cpu(config),
         )
         recommended_dtype = preflight.recommended_dtype
@@ -656,6 +662,14 @@ def _run_pipeline(
     if not rebuild_only:
         config = _stash_voice_clip(config, log)
         config = _stash_cover_image(config, log)
+    saved_voice: dict[str, str] = {}  # what the user chose, when the palette takes its place for this run
+    if config.voice_palette:
+        if not rebuild_only:
+            config = voice_palette.stash(config, log)
+            if config.verify_voice:
+                voice_palette.compare(config, log)
+        saved_voice = {"voice_file": config.voice_file, "voice_transcript": config.voice_transcript}
+        config = voice_palette.reference(config)  # neutral.wav is also the identity for voice checks
 
     log(f"[Pipeline] Starting — {total} chapter(s)")
     log(f"[Pipeline] Output  : {config.output_dir}")
@@ -702,7 +716,8 @@ def _run_pipeline(
         settings_dict = dict(asdict(config))
         # One-shot instructions describe this run, not the book: saved back
         # they would wipe or redo finished chapters on every later resume.
-        settings_dict.update(force_reprocess=False, redo_chapters=[], redo_flagged=False, redo_chunks={}, preview_mode=False)
+        settings_dict.update(force_reprocess=False, redo_chapters=[], redo_flagged=False, redo_chunks={},
+                             preview_mode=False, **saved_voice)
     except Exception as e:
         logger.warning("Error serializing config: %s", e)
 
@@ -714,7 +729,7 @@ def _run_pipeline(
     progress_data = dict(previous)
     progress_data["book_title"] = previous.get("book_title") or config.book_title
     progress_data["book_path"] = previous.get("book_path") or getattr(config, "book_path", "")
-    progress_data["voice_file"] = previous.get("voice_file") or getattr(config, "voice_file", "")
+    progress_data["voice_file"] = previous.get("voice_file") or saved_voice.get("voice_file", config.voice_file)
     # The settings of the latest run win, so a later CLI resume uses them.
     progress_data["settings"] = settings_dict or previous.get("settings") or {}
     if settings_dict and previous.get("book_title") == config.book_title:
@@ -1292,7 +1307,8 @@ def _title_key(title: str) -> str:
 
 def _narration_keys(config: AudiobookConfig, tasks: list) -> dict[int, str]:
     """Detect edits before completed chapter and single-file shortcuts."""
-    if config.narration_script is None and not (config.contextual_pronunciation or config.narration_dictionary):
+    if config.narration_script is None and not (
+            config.contextual_pronunciation or config.narration_dictionary or config.voice_palette):
         return {}
     voice = _chunk_cache_fingerprint(config, _review_settings(config))
     output = [config.output_format, config.bitrate_kbps, config.channels, config.sample_rate,
@@ -1305,11 +1321,11 @@ def _narration_keys(config: AudiobookConfig, tasks: list) -> dict[int, str]:
     for num, chapter in tasks:
         chunks = _plan_chapter_chunks(config, chapter)[2]
         if config.narration_script is not None and not (chunks and getattr(chunks[0], "row_id", None)) \
-                and not is_credit_entry(chapter.title, chapter.num, chapter.text):
+                and not is_credit_entry(chapter.title, chapter.num, chapter.text) and not config.voice_palette:
             continue  # a classic chapter of a partly reviewed book
         plan = [(c.text, c.pause_after, getattr(c, "row_id", None), getattr(c, "display", None),
                  getattr(c, "takes", 1), getattr(c, "take", None)) for c in chunks]
-        payload = [voice, output, num, chapter.title, plan, _directed_styles(config, chunks)]
+        payload = [voice, output, num, chapter.title, plan, _line_keys(config, chunks)]
         keys[num] = hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
     return keys
 
@@ -1929,6 +1945,17 @@ def _directed_styles(config: AudiobookConfig, chunks: list) -> list[Direction | 
     return styles if any(styles) else None
 
 
+def _line_keys(config: AudiobookConfig, chunks: list) -> list | None:
+    """Per-chunk cache parts: the direction and, with a palette, the recording that speaks the line."""
+    styles = _directed_styles(config, chunks)
+    if not config.voice_palette or (_is_rebuild_only(config) and _voice_gone(config)):
+        return styles
+    voices = voice_palette.line_references(config, chunks)
+    # Hash each recording once, not once per line.
+    digests = {path: voice_palette.digest(voice) for path, voice in {v[0]: v for v in voices}.items()}
+    return [[styles[i] if styles else None, digests[voice[0]]] for i, voice in enumerate(voices)]
+
+
 def _review_settings(config: AudiobookConfig) -> list[str]:
     """Changes that affect physical splits or which takes pass verification."""
     return [json.dumps(["reviewed", config.max_len, config.sample_rate, config.verify_chunks,
@@ -1955,7 +1982,9 @@ def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str], with_
     and the TTS settings are all unchanged.
     """
     voice_digest = ""
-    for source in (getattr(config, "voice_preset", ""), config.voice_file):
+    # With a palette each line carries its own recording (_line_keys), so one change keeps the rest.
+    clip, words = ("", "") if config.voice_palette else (config.voice_file, config.voice_transcript)
+    for source in (getattr(config, "voice_preset", ""), clip):
         if with_voice and source and os.path.exists(source):
             try:
                 with open(source, "rb") as vf:
@@ -1964,7 +1993,7 @@ def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str], with_
                 logger.debug("Could not hash voice source %s: %s", source, exc)
     payload = json.dumps(
         [
-            tts_jobs, voice_digest, config.voice_transcript,
+            tts_jobs, voice_digest, words,
             config.tts_provider_name, config.tts_model_name,
             config.tts_instruct, config.tts_timbre, config.language,
             config.temperature, config.top_p, config.top_k,
@@ -2120,7 +2149,7 @@ def _flagged_redo_problem(
     # The key hashes the planned text, never an edit (see chunk_store), so edits can't invalidate it.
     chunks = _plan_chapter_chunks(config, chapter)[2]
     tts_jobs = [c.text for c in chunks]
-    cache_inputs = _cache_inputs(config, chunks, _directed_styles(config, chunks))
+    cache_inputs = _cache_inputs(config, chunks, _line_keys(config, chunks))
     # Chunk files and flag indices are numbered after the chapter pipeline's own split.
     chunk_count = len(_expand_chunks(tts_jobs, config.max_len, float(config.pause))[0])
     if (redo_chunks == [] and _voice_gone(config)
@@ -2457,7 +2486,8 @@ def _process_chapter(
 
         # ── Validate the chunk cache against what is about to be synthesized ──
         styles = _directed_styles(config, chunks)
-        cache_inputs = _cache_inputs(config, chunks, styles)
+        line_keys = _line_keys(config, chunks)
+        cache_inputs = _cache_inputs(config, chunks, line_keys)
         cache_key = _chunk_cache_fingerprint(config, cache_inputs)
         cache_key_path = os.path.join(temp_dir, _CHUNK_CACHE_KEY_FILE)
         stored_key = ""
@@ -2472,7 +2502,7 @@ def _process_chapter(
         if not _voice_gone(config):
             try:
                 with open(os.path.join(temp_dir, _CHUNK_NOVOICE_KEY_FILE), "w", encoding="utf-8") as kf:
-                    kf.write(_chunk_cache_fingerprint(config, cache_inputs, with_voice=False))
+                    kf.write(_chunk_cache_fingerprint(config, _cache_inputs(config, chunks, styles), with_voice=False))
             except OSError as exc:
                 logger.debug("Could not write the voice-free cache key: %s", exc)
         takes = [(c.takes, c.take) for c in chunks] if getattr(chunks[0], "row_id", None) else []
@@ -2483,7 +2513,7 @@ def _process_chapter(
             # A valid manifest can narrow chapter invalidation to individual chunks.
             stale, moved = reconcile_cache(
                 Path(temp_dir) / _NARRATION_CACHE_FILE, idx, stored_key, cache_key,
-                _chunk_cache_fingerprint(config, _review_settings(config)), chunks, styles, config.max_len, redo_chunks,
+                _chunk_cache_fingerprint(config, _review_settings(config)), chunks, line_keys, config.max_len, redo_chunks,
                 key_file=Path(cache_key_path),
                 edited=chunk_store.edits_of(chunk_store._entry(prog_path_out, idx)),
             )
@@ -2566,6 +2596,7 @@ def _process_chapter(
             chunk_pauses=[c.pause_after for c in chunks],
             **({"chunk_styles": styles, "keep_edited_styles": getattr(chunks[0], "reviewed", False)} if styles else {}),
             **({"chunk_takes": takes} if any(count > 1 for count, _ in takes) else {}),
+            **({"chunk_voices": voice_palette.line_references(config, chunks)} if config.voice_palette and not _voice_gone(config) else {}),
             verifier=verifier,
             chunks_completed_cb=_chunks_done,
             chunk_flagged_cb=_chunk_flagged,
@@ -2829,6 +2860,9 @@ def preview_tts(text: str, config: AudiobookConfig) -> bytes | None:
     """
     if not text.strip():
         return None
+    if config.voice_palette:
+        voice_palette.check(config)
+        config = voice_palette.reference(config)
 
     with tempfile.TemporaryDirectory(dir=str(_TEMP_DIR)) as tmp:
         out_path = os.path.join(tmp, "preview.wav")
