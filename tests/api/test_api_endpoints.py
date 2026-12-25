@@ -735,3 +735,19 @@ def test_prepare_config_refuses_a_cover_that_is_not_an_image(tmp_path, monkeypat
     png = tmp_path / "c.png"
     png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 20)
     assert worker_mod.prepare_config({"tts_provider_name": "mock", "output_dir": "B", "cover_image": str(png)})
+
+
+def test_prepare_config_applies_a_reading_style_but_not_over_sent_values():
+    import api.worker as worker_mod
+
+    cfg = worker_mod.prepare_config({
+        "tts_provider_name": "fish", "narration_mode": "expressive", "emotional_continuity": False,
+        "tts_options": {"speaker_tag": False},
+    })
+    assert (cfg.narration_pacing, cfg.contextual_pronunciation, cfg.emotional_continuity) == (True, True, False)
+    assert cfg.tts_options == {"speaker_tag": False, "dialogue_delivery": "directed"}
+    own = worker_mod.prepare_config({
+        "tts_provider_name": "fish", "narration_mode": "studio", "tts_options": {"dialogue_delivery": "off"}})
+    assert own.tts_options == {"dialogue_delivery": "off"} and own.verify_chunks == "asr"
+    with pytest.raises(worker_mod.ConfigError, match="narration_mode"):
+        worker_mod.prepare_config({"tts_provider_name": "fish", "narration_mode": "loud"})

@@ -82,7 +82,7 @@ These apply with narration pacing on, or through a reviewed script.
 
 ## Letters, poems, quoted blocks and thoughts
 
-From HTML and EPUB books the app notes a `region` for each paragraph: `quote` (blockquote), `epigraph`, `poem` (marked as poem or verse, or a blockquote broken into three or more lines), `letter` (marked as letter), and `thought` (italics over a whole sentence or paragraph of more than three words, with nothing in quotation marks). Marking means a class or `epub:type` with that exact word; styling done only in CSS is not seen. A region changes pauses. Thoughts and letters are also read softly when dialogue delivery or voice styles are on, and then only with narration pacing on or through a script. A whole paragraph is read softly even if only one sentence of it is italic.
+From HTML and EPUB books the app notes a `region` for each paragraph: `quote` (blockquote), `epigraph`, `poem` (marked as poem or verse, or a blockquote broken into three or more lines), `letter` (marked as letter), and `thought` (italics over a whole sentence or paragraph of more than three words, with nothing in quotation marks). Marking means a class or `epub:type` with that exact word; styling done only in CSS is not seen. A region changes pauses. Thoughts and letters are also read softly when dialogue delivery or voice styles are on, and then only with narration pacing or contextual pronunciation on, or through a script. A whole paragraph is read softly even if only one sentence of it is italic.
 
 In a script, `region` is optional. Books extracted before this need fresh extraction.
 
@@ -92,7 +92,7 @@ A line with a clear name beside it gets that `speaker`. In a two-person exchange
 
 ## Mood that carries over (optional)
 
-`emotional_continuity` is off by default. When on, the same speaker’s next line without a cue of its own keeps a little of the mood: after angry or projected it is tense, after tense it is tense, after soft it is soft. The line after that is neutral again. A new cue, a scene break, a new chapter or two narration paragraphs in a row end it. Narration stays neutral. It needs a known speaker, so it does nothing where the app cannot tell who is talking. Scene breaks are seen with narration pacing on or off, from a `***` divider or one noted when the book was extracted. Reviewed script rows are never changed. It works through dialogue delivery or voice styles. A chapter already marked finished is not remade just by turning it on.
+`emotional_continuity` is off by default. When on, the same speaker’s next line without a cue of its own keeps a little of the mood: after angry or projected it is tense, after tense it is tense, after soft it is soft. The line after that is neutral again. A new cue, a scene break, a new chapter or two narration paragraphs in a row end it. Narration stays neutral. It needs a known speaker, so it does nothing where the app cannot tell who is talking. Scene breaks are seen with narration pacing on or off, from a `***` divider or one noted when the book was extracted. Reviewed script rows are never changed. It works through dialogue delivery or voice styles. With contextual pronunciation (part of `natural`, `expressive` and `studio`), a dictionary, voice styles or studio sound on, a finished chapter whose lines change mood is spoken again. Otherwise finished chapters stay as they are.
 
 ## Markup preview
 
@@ -111,7 +111,11 @@ One choice sets how the book is read. In the web page, pick **Reading style** on
 
 The engine's own delivery is **Emotion source → directed** on IndexTTS, and **Dialogue delivery → directed** on the other engines that have it (see [Delivery for each engine](#delivery-for-each-engine)). It works for English books, and for some engines in [other languages](#other-languages). With another engine, model or language, the rest of the style still applies and you are told so. An emotion source you set yourself (for example IndexTTS `script`, or your own emotion vector) is kept. `classic` and `natural` turn delivery off only if it was `directed`.
 
+Through the API, send `narration_mode`; settings you send yourself win over it.
+
 Your own command-line flags win over the style, and the style wins over the saved settings file. The style itself is not saved, only the settings it changed, so a restored progress file shows **Custom**. Only `studio` changes the chunk check, the review report, audio repair and voice polish (not room tone); picking another style afterwards leaves them as they are.
+
+A finished chapter is made again when a change of style, or an update of the app's reading rules, changes how its lines are read or paused. Kept speech is reused where it still fits, and the log names the chapters.
 
 The expressive parts have not been judged by ear as a whole on a real engine. Listen to one chapter first.
 
@@ -169,9 +173,9 @@ python cli.py --book book.epub --voice-file narrator.wav \
 
 - The model runs in its own process and is closed before the voice engine loads. On a CPU a whole book can take hours. If you stop it, run the same command again and it continues.
 - The notes are saved as `director_script.jsonl` in the output folder. You can edit it like any [reviewed script](narration-local.md#edit-and-rerun). Keep each row's `chapter`, `id`, `text`, `role` and order.
-- A later run uses the saved notes without loading the model. A chapter is read again only if its text, the model file, `--genre` or a switch to or from a VoiceDesign model changes it. What you edited in a line is kept, and a line marked `"locked": true` is kept whole. Rows you edited in the progress JSON instead stop the run; `--no-narration-script` drops them. If an edited line is no longer in the book, the old script is first copied to `director_script.jsonl.1.bak`. Delete `director_script.state.json` only if you want every saved line treated as your own.
+- A later run uses the saved notes without loading the model. A chapter is read again only if its text, the model file, `--genre` or a switch to or from a VoiceDesign model changes it. What you edited in a line is kept, and a line marked `"locked": true` is kept whole. Rows you edited in the progress JSON instead stop the run; `--no-narration-script` drops them. If an edited line is no longer in the book, the old script is first copied to `director_script.jsonl.1.bak`. Delete `director_script.state.json` only if you want every saved line treated as your own; the model then reads every chapter again.
 - The director's styles and stressed words are heard only with the engine's [dialogue delivery](#delivery-for-each-engine) on, for example with `--narration-mode expressive`. It is never switched on for you. Its pauses and extra takes apply either way, as with any reviewed script. Stressed words are only spoken differently by engines that can stress a word.
-- Besides style, the director may note one or two words to stress, mark a thought, letter, poem or quotation, and ask for two takes at a turning point (at most about 2 lines in 100, never with VoiceDesign). Stress and regions already set by the book are kept. Anything it writes that does not fit is ignored.
+- Besides style, the director may note one or two words to stress and ask for two takes at a turning point (at most about 2 lines in 100, never with VoiceDesign). Stress already set by the book is kept. Anything it writes that does not fit is ignored.
 - `--genre` is a short hint such as `romance` or `nonfiction`. Only the director reads it.
 - If `llama-cpp-python` or the model file is missing or broken, the model stops, or it fails to answer more than half of the requests, the run ends before any speech.
 - `--dry-run` says whether the model would run, without loading it. `--preview-passages` works too: the chosen chapters are read by the director first, and the notes are reused by the full run.

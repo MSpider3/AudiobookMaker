@@ -87,7 +87,7 @@ class ChatterboxProvider(BaseTTSProvider):
         supports_seed=True,
         options=(
             replace(DIALOGUE_DELIVERY_OPTION,
-                    help="Experimental, English only: angry, tense, soft or shouted dialogue is read with a little "
+                    help="Experimental, for English, Spanish, French, German, Italian and Portuguese: angry, tense, soft or shouted dialogue is read with a little "
                          "more or less of the engine's own exaggeration setting."),
         ),
         pip_requirements=("chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@ab55923c27757c90cfcc407baa57dc25a7d25217",),

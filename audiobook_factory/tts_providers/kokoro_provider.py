@@ -100,7 +100,7 @@ class KokoroProvider(BaseTTSProvider):
         preset_voices=_PRESETS,
         options=(
             replace(DIALOGUE_DELIVERY_OPTION,
-                    help="Experimental, English only: soft dialogue is read very slightly slower, tense "
+                    help="Experimental, for English, Spanish, French, Italian and Portuguese: soft dialogue is read very slightly slower, tense "
                          "and angry dialogue very slightly faster. Nothing else changes."),
         ),
         pip_requirements=("kokoro==0.9.4", "misaki[zh]==0.9.4"),

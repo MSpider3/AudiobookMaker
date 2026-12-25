@@ -255,7 +255,7 @@ class ExtraNotesTests(unittest.TestCase):
         self.assertEqual([r["style"] for r in directed], ["neutral", "tense", "neutral", "neutral"])
         self.assertEqual(directed[0]["emphasis"], [[11, 14]])
         self.assertEqual(directed[1]["emphasis"], [[10, 15]])
-        self.assertEqual([r.get("region") for r in directed], ["poem", None, "letter", None])
+        self.assertEqual([r.get("region") for r in directed], [None, None, "letter", None])
         self.assertEqual(directed[2]["emphasis"], [[3, 10]])
         self.assertFalse(any("takes" in r for r in directed))
 

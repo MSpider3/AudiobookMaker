@@ -4,9 +4,16 @@ Combined architecture, implementation roadmap and developer handover for Audiobo
 
 **Project owner:** Mehul Golecha (MSpider3)  
 **Development branch:** `feature/narration-preview` · [Draft PR #11](https://github.com/MSpider3/AudiobookMaker/pull/11)  
-**Implementation checkpoint** — [a1eb269](https://github.com/MSpider3/AudiobookMaker/commit/a1eb2699431743a1995fa7dedf336e82ce8d4212) added reviewed full-book generation. Follow-up `e14e536` fixes remastering when a reference clip has disappeared.
-**Full local CPU suite** — On 25 December 2026, all 3,311 tests that ran at `e1e0793` passed and 13 were skipped (Python 3.10, no GPU, no optional Rust extension). CI runs only the narration tests.
-**Focused CI** — [Python 3.10 run 51086540344](https://github.com/MSpider3/AudiobookMaker/actions/runs/51086540344) passed at `a1eb269`. The earlier [101-test checkpoint](https://github.com/MSpider3/AudiobookMaker/actions/runs/50755985623) was `8e7938b`. Check the live branch before relying on either result.
+**Implementation checkpoint** — 26 December 2026. Every phase below is built and tested without a GPU, except the points listed under *What remains*.
+**Full local CPU suite** — SUITE_RESULT (Python 3.10, no GPU, no optional Rust extension). CI runs only the narration tests; check the live branch before relying on any result.
+
+**What remains**
+
+- Listening. Pauses, moods, studio sound and five engines' delivery have never been heard on a real engine.
+- Fish Audio produced unusable speech on Kaggle at `13091b9`. A six-way test to find the cause is ready to run.
+- The AI director has never run with a real model file.
+- Speaking short preview chapters together needs a change in the guarded scheduler, so it waits for the owner.
+- Merging is the owner's decision.
 
 This document consolidates the Claude Opus proposal (incremental delivery, preservation of author cues, same-narrator reference styles and blind listening), the Gemini Carbon proposals (structured manuscript extraction, provider capabilities, prosody, pronunciation and studio production), and the expanded ChatGPT/Codex plan (narrative intelligence, character/story memory, context-aware direction, selective regeneration, notebook operation and verification). It supersedes the earlier conversational roadmaps as the implementation reference. Actual behavior is documented separately in [narration-preview.md](narration-preview.md) and [narration-local.md](narration-local.md). Future interfaces and ranges here are design targets. Consult current code before implementing them.
 
@@ -73,23 +80,23 @@ Status legend: **Built** means the scope below exists with automated checks, and
 
 | Phase | Scope | Checkpoint |
 |---|---|---|
-| 0 | Audit, test foundation, proof by ear | Partial (full CPU suite and Qwen GPU audition) |
-| 1 | Structure-preserving extraction | Partial |
-| 2 | Universal editable script | Partial (full-book JSONL integration) |
-| 3 | CPU rule director | Partial |
-| 4 | Adaptive chunking and pacing | Partial |
-| 5 | Capability-based provider delivery | Partial |
-| 6 | Same-narrator voice palette | Partial (chapter renderer and full books) |
-| 7 | Character/story/series memory | Partial (chapter history, aliases, scene notes, series) |
-| 8 | Local LLM director | Partial (offline rules or local GGUF) |
-| 9 | Contextual pronunciation | Partial (dictionary and English cues) |
-| 10 | Quality verification and retakes | Partial (verified full-book take selection) |
-| 11 | Studio audio production | Partial |
-| 12 | Mastering and publishing | Partial (presets, measured report, tags without re-speaking) |
-| 13 | Smart cache and selective regeneration | Partial (chapter and physical chunk fingerprints) |
-| 14 | Representative previews and blind comparison | Partial (automatic passages, blind files, human review pending) |
-| 15 | CLI, API, UI and notebooks | Partial (CLI, API, Gradio and audition notebook) |
-| 16 | Optimization, robustness and final review | Partial (CPU regression and planning measurements) |
+| 0 | Audit, test foundation, proof by ear | Built (listening pending) |
+| 1 | Structure-preserving extraction | Built |
+| 2 | Universal editable script | Built |
+| 3 | CPU rule director | Built (English; explicit cues in Spanish, French, German, Italian and Portuguese) |
+| 4 | Adaptive chunking and pacing | Built (values need a listener) |
+| 5 | Capability-based provider delivery | Built (Fish unusable until its cause is found) |
+| 6 | Same-narrator voice palette | Built (needs real recordings and a listener) |
+| 7 | Character/story/series memory | Built |
+| 8 | Local LLM director | Built (no real model run yet) |
+| 9 | Contextual pronunciation | Built (respellings not heard yet) |
+| 10 | Quality verification and retakes | Built (limits not calibrated on real audio) |
+| 11 | Studio audio production | Built (not heard yet) |
+| 12 | Mastering and publishing | Built |
+| 13 | Smart cache and selective regeneration | Built |
+| 14 | Representative previews and blind comparison | Built (long listening study pending) |
+| 15 | CLI, API, UI and notebooks | Built |
+| 16 | Optimization, robustness and final review | Partial (long books on real GPUs pending) |
 
 ### Phase 0 — Audit and validate the idea
 
@@ -115,7 +122,7 @@ Store original text/markup and source coordinates, display/subtitle text and spe
 
 Do not automatically interpret every italic span as internal thought or every capitalized word as shouting. Avoid converting interruptions to ordinary commas before their function is recorded. Preserve chapter/spine reading order and exact coverage. Add fixtures for EPUB, HTML/XHTML, Markdown, PDF and other supported formats, front matter, chapter breaks, repeated paragraphs, nested markup and punctuation. Test Python/Rust parity when applicable.
 
-**Checkpoint:** EPUB, HTML, Markdown, plain text, Word, ODT and PDF books keep scene breaks, emphasis, block quotations, letters, poems and whole-line thoughts as cues beside the spoken text. PDF cues come from fonts and indentation, so they are the least certain. Alignment through speech normalisation stays conservative: where a cue cannot be placed, it is dropped. MOBI follows the HTML path. CSS class names are not interpreted. Books extracted before this change need a fresh extraction. Text inside pictures and scanned pages is read from EPUB and PDF books in reading order; both known sentences were read correctly with real EasyOCR on Kaggle at `13091b9`.
+**Checkpoint:** EPUB, HTML, Markdown, plain text, Word, ODT and PDF books keep scene breaks, emphasis and whole-line thoughts as cues beside the spoken text. Block quotations are kept in all but plain text and PDF; letters and poems only where EPUB or HTML markup names them. PDF emphasis comes from the fonts, so it is the least certain. Alignment through speech normalisation stays conservative: where a cue cannot be placed, it is dropped. MOBI follows the HTML path. CSS class names are not interpreted. Books extracted before this change need a fresh extraction. Text inside pictures and scanned pages is read from EPUB and PDF books in reading order; both known sentences were read correctly with real EasyOCR on Kaggle at `13091b9`.
 
 ### Phase 2 — Universal narration script
 
@@ -150,15 +157,15 @@ Current IDs combine trimmed text digest with occurrence count. Edits preserve ID
 
 Extend toward chapter/scene/source anchors, explicit original/display/speech mappings, schema versions, confidence, resumable analysis, separately persisted overrides and deterministic IDs that survive unrelated edits. Pay special attention to duplicate paragraphs and chapter boundaries.
 
-**Checkpoint** — Source-bound, chapter-numbered JSONL now drives full-book generation. Credits stay separate. Script order and source text are checked before synthesis. A book may have reviewed only some chapters: chapters without rows are narrated without a script, and a run on some chapters keeps the saved rows of the others. A script supplied for a run must still cover every selected chapter in the CLI and API. Finer performance spans and richer source anchors remain.
+**Checkpoint** — Source-bound, chapter-numbered JSONL drives full-book generation. Rows carry role, style, speaker, region, pause, emphasis, spoken text and takes. Credits stay separate. Script order and source text are checked before synthesis. A book may have reviewed only some chapters: chapters without rows are narrated without a script, and a run on some chapters keeps the saved rows of the others. A script supplied for a run must still cover every selected chapter in the CLI and API. The richer contract above (intent, secondary emotion, numeric pace) was left out on purpose: no supported engine can act on it.
 
 ### Phase 3 — Deterministic CPU rule director
 
 Detect dialogue and attribution, questions, exclamations, narration/title/scene roles, thought candidates, speaking verbs, interrupted speech, hesitation, explicit emotions, and conversational turns. Use bounded linguistic rules and neutral fallback for negation, ambiguous or conflicting cues. Emotion inside a quotation is not, by itself, a delivery instruction. Preserve the author's text. Start with English and extend after tests.
 
-Current styles are `neutral`, `soft`, `tense`, `projected`. Whispered/murmured/muttered, snapped/hissed/growled, and shouted/yelled/cried are examples of current mappings. Future styles may include hushed, intimate, hesitant, weary and playful. Avoid over-performing ordinary narration. Add explicit-speaker tracking and confidence; conservative neutral is preferable to guessing.
+Current styles are `neutral`, `soft`, `tense`, `angry` and `projected`. Avoid over-performing ordinary narration; conservative neutral is preferable to guessing.
 
-**Checkpoint:** CPU rules and split-quote continuity are implemented for explicit cues. Broad dialogue attribution, thoughts, irony, complex punctuation and multilingual rules are pending.
+**Checkpoint:** the rules read speaking verbs, manner words, split quotes, interruptions and hesitation, name the speaker of alternating lines in exported scripts, and can carry a speaker's mood over the next lines. Spanish, French, German, Italian and Portuguese have their own verbs, quotation marks and dash dialogue; speakers and mood stay English only. The word lists were written and tested by the same tool, and no speaker of those languages has checked them. Irony and subtext are left to the AI director or a person.
 
 ### Phase 4 — Performance-aware chunking and timing
 
@@ -221,7 +228,7 @@ narrator/
 
 Single-reference use remains supported. Prefer real same-speaker recordings, then native emotion controls on one identity, then carefully evaluated generated expressive reference samples. Preserve the original reference as the identity baseline. Check exact transcripts, reference quality, speaker embeddings, accents and perceived drift. Cache voice embeddings and prompts when safe. Check applicable voice consent and model licensing before any commercial use. Character variation should come primarily from rhythm, pace, energy, formality, emphasis and articulation. Avoid caricature or broad pitch shifting.
 
-**Checkpoint:** standalone renderer accepts `--palette`, supports neutral fallback and sidecar text. Qwen requires Base for this option. Palette reference/transcript changes invalidate dependent caches. Full books take the same folder with `--voice-palette` or an upload in Voice Studio: dialogue uses the matching recording, narration stays neutral, and only lines whose recording changed are spoken again. Same-narrator verification, automatic style calibration, generated reference experiments and a GPU run with real recordings remain.
+**Checkpoint:** full books take the folder with `--voice-palette` or an upload in Voice Studio: dialogue uses the matching recording, narration stays neutral, and only lines whose recording changed are spoken again. Recordings are compared with `neutral.wav` when the speaker model is already on the machine, and a probable different speaker is a warning, never a stop. The limit of 0.35 has not been tested on real narrators. At `13091b9` a palette chapter ran on a Kaggle T4 with recordings made by a preset voice. Generated reference recordings were left out: they would add a second source of drift.
 
 ### Phase 7 — Character, story and series memory
 
@@ -233,7 +240,7 @@ Distinguish emotion, intention and delivery: anger may be quiet intimidation, gr
 
 Spoiler prevention is a hard requirement. Separate global identity/pronunciation facts from the reader's current narrative knowledge. Store as-of chapter or scene versions and snapshots. Never expose a later revelation through earlier tone, alias merges or retrospective analysis. When rerunning an earlier chapter, restore its prior memory and keep later data out of the prompt. Test hidden identities, aliases, multiple narrators in source perspective (performed by one voice), and cross-volume continuity.
 
-**Checkpoint** — Chapter-tagged scripts support reviewed aliases and preferences effective from a specified chapter, chapter and scene notes, manual locks and historical speaker observations. The director filters future chapters and resets scene history. Legacy flat scripts lack those boundaries. Titles such as “Mr.” stay with the name, sentence openers do not, and “the Captain” is attributed only when that character is already known. `--series` carries characters between volumes and ignores later volumes. Gradual emotional state remains open.
+**Checkpoint** — Chapter-tagged scripts support reviewed aliases and preferences effective from a specified chapter, chapter and scene notes, manual locks and historical speaker observations. The director filters future chapters and resets scene history, sees each speaker's previous style, and accepts a short genre. Titles such as “Mr.” stay with the name, sentence openers do not, and “the Captain” is attributed only when that character is already known. `--series` on the standalone director carries characters between volumes and ignores later volumes; the main command does not offer it.
 
 ### Phase 8 — Optional local LLM director
 
@@ -241,7 +248,7 @@ Use rules as a baseline and analyze ambiguity, subtext, sarcasm, intention, emot
 
 Prefer bounded scene windows with previous scene summary, as-of profiles, recent paragraphs and only safe local context. Ask for annotations on numbered rows/spans and only permitted fields. Validate schema, count, IDs, value ranges and confidence. Reject ambiguous/invalid completions and fall back to rules. Treat book content as untrusted text. Never let it change instructions, paths or tools. Checkpoint analysis and release model resources before TTS.
 
-**Checkpoint:** optional `narration_director` command lazily loads a local GGUF via llama-cpp-python on CPU, validates style and speaker tags, keeps source text and stores speaker preferences. It closes the model in a separate process. It directs up to eight rows of a scene per request, halves a window when a reply is unusable, and passes on a short summary of the previous scene. Rows with an explicit cue in the text are not changed. Richer annotations and tests with a real GGUF model are pending. An interrupted model pass resumes from its saved replies, and failed replies are counted and reported.
+**Checkpoint:** `cli.py … --director-model FILE.gguf` directs the chosen chapters in a separate process before the TTS model loads, saves an editable script in the book folder and speaks from it. A rerun reuses finished chapters, keeps edited and locked rows, and resumes an interrupted pass. A missing or broken model stops the run before any speech. Notes can hold a style, a speaker, up to two stressed words and, for about 2 percent of lines, a second take; invalid notes are dropped one at a time and the book's text is never changed. English only. Every test used a stand-in model, so the quality of a real 4B or 8B model and its time per book are unknown.
 
 ### Phase 9 — Intelligent pronunciation
 
@@ -258,7 +265,7 @@ Pronunciation priority:
 
 Store term, locale, context/sense, chosen rendering, source, confidence and lock status. Generated fantasy-name pronunciations remain suggestions until approved. Preview difficult words and verify pronunciation selectively. Invalidate only dependent speech.
 
-**Checkpoint** — Both renderers support manual speech overrides, approved locale and context dictionaries, and conservative English rules for lead, read and wind. Unapproved entries are ignored. Conflicting equal-priority entries preserve the source. The CLI combines one or more dictionary files, so volumes of a series can share one. Automatic discovery of series dictionaries, more languages and selective transcription checks remain.
+**Checkpoint** — Both renderers support manual speech overrides, approved locale and context dictionaries, and conservative English rules for lead, read and wind. `--extended-pronunciation` adds tear, bow, live, close, minute, wound, row, sow, dove, bass, desert and the noun refuse. Object, present, record and content differ only in stress, which no respelling moves reliably, so they are left alone. A file named after the series is found beside the book or in the folder that holds the book folders. Unapproved entries are ignored. Conflicting equal-priority entries preserve the source. `--verify difficult` sends only risky chunks to Whisper: 14 percent of the chunks of a made-up novel, 24 percent with directed dialogue.
 
 ### Phase 10 — Technical, performance and narrative QC
 
@@ -274,7 +281,7 @@ Condition continuity checks on intended direction. A planned emotional outburst 
 
 Default one take for ordinary narration/dialogue. Use two for significant dialogue; up to three for major revelations or climaxes. Bound retries and costs. Reject technical failures first, then rank valid candidates by reading accuracy, narrator consistency, delivery, acoustic continuity and naturalness where metrics are validated. Allow manual selection, particularly when scores are close. Keep reports and reasons.
 
-**Checkpoint** — Full-book rendering accepts one to three candidates per physical chunk. Multiple takes use waveform screening and the configured verifier, then rank by flags and verifier score unless the reviewer selects a take. A valid cached manual choice avoids synthesis. An interrupted redo never resumes with takes from before the redo. A hand-edited chunk keeps the reviewed style. Fixed seeds use offsets. VoiceDesign rejects multiple takes. `--review-report` writes one HTML page per book: failed chapters, places to listen to, and measurements of the final files. Calibrated performance and identity metrics and transition repair remain.
+**Checkpoint** — Full books accept one to three candidates per physical chunk, rank them by waveform flags and verifier score unless a person selects one, and never speak again for a cached choice. Every engine now gives each take a seed of its own; before, two Higgs takes could be identical. Directed lines and lines spoken from another recording get 15 percent more room on length and 0.07 on the voice check, because they are meant to differ. The report shows words, silence, clipping, level, pitch and mixed model versions. VoiceDesign rejects multiple takes. The limits are first guesses: they have not been calibrated on real narration, and no measurement here judges acting.
 
 ### Phase 11 — Studio audio production
 
@@ -325,7 +332,7 @@ book_workspace/
 
 For series, retain narrator profile, approved pronunciation, versioned character profiles and production preferences in a shared series directory with separate volume workspaces.
 
-**Checkpoint** — Full-book generation fingerprints effective speech, direction, take choices and publishing settings. A per-chapter manifest allows reuse of unchanged speech, including after an edit changes how a line is split. Pause edits and cached take selections can avoid synthesis. Interrupted speech resumes from kept chunks. Verification flags follow reused speech and survive an interrupted chapter. Model revision tracking remains open.
+**Checkpoint** — Full-book generation fingerprints effective speech, direction, take choices and publishing settings. A per-chapter manifest allows reuse of unchanged speech, including after an edit changes how a line is split. Pause edits, sound options and cached take selections avoid synthesis. Interrupted speech resumes from kept chunks. Verification flags follow reused speech and survive an interrupted chapter. Each chapter records which version of the voice model spoke it, and continuing with another version prints a warning; nothing is discarded because of it.
 
 ### Phase 14 — Representative preview and blind audition
 
@@ -345,21 +352,24 @@ Profile CPU, RAM, VRAM, disk, latency and batch efficiency using realistic short
 
 Test cold/warm resume, interruption, long book, multichapter parallelism and dual T4 GPU ordering, model switching, CPU-only preview, dependency versions, all supported providers' fallback and old settings. Complete full project tests, independent review, documentation and real hardware acceptance before release.
 
-## 4. Actual implementation inventory at the verified checkpoint
+## 4. Implementation inventory
 
 The PR deliberately uses flat modules in the existing package. Earlier proposals suggested subpackages `narration/`, `performance/` and `production/`. Treat those as conceptual boundaries. Reorganize only when warranted, with compatibility and tests.
 
 | File(s) | Shipped behavior |
 |---|---|
 | `audiobook_factory/narration_plan.py`, `narration_html.py` | CPU JSONL preview for text/HTML/EPUB, basic stable IDs and emphasis |
-| `narration_rules.py`, `narration_timing.py` | English explicit dialogue cues and initial target gaps |
+| `narration_rules.py`, `narration_languages.py`, `narration_timing.py` | Explicit dialogue cues in English and five more languages, and target gaps |
 | `extractor_engine.py`, `text_extractor.py`, `narration_source.py`, `narration_alignment.py` | Preserve scene/emphasis cues, map to cleaned speech paragraphs/tokens. Ambiguous or duplicate paragraphs and large changed spans can lose emphasis. |
 | `cli.py`, `headless/` | The command line: one run from start to exit code, with flags, settings, engines, chapters, API client and dry run apart |
 | `chapter_text.py`, `voice_inputs.py`, `model_load.py`, `chapter_files.py`, `book_assembly.py`, `tts_preview.py` | Helpers of `pipeline.py`: chapter text and cache keys, narrator clip, engine reuse, encoding, joining, preview button |
 | `voice_palette.py`, `preview_passages.py`, `retag.py` | Voice styles for full books, automatic preview passages, tags and cover without speaking |
 | `config.py`, `chunk_planner.py`, `pipeline.py`, `chapter_pipeline.py` | Schema 8 migration, pacing disabled by default, chunk metadata, order and cache-aware direction, adjusted timeline |
-| `narration_delivery.py`, `narration_continuity.py` | Scoped style override (including explicit neutral), split-quote attribution handling and neutral fallback |
+| `narration_delivery.py`, `narration_continuity.py` | Reading styles, the table of what each engine can do, split quotes, mood carried over lines and neutral fallback |
 | `tts_providers/indextts_provider.py`, `tts_providers/qwen_provider.py` | Experimental directed controls with existing voice identity and retry paths |
+| `studio_sound.py` | Optional audio repair, room tone and light voice polish |
+| `chunk_store.py`, `ui_chunk_editor.py` | Kept chunks and takes, and the Chunks tab that plays, remakes and chooses them |
+| `headless/director.py` | Runs the AI director before speech and keeps its script and a person's edits |
 | `narration_edges.py` | Existing silence credit and timeline helper |
 | `review_report.py` | One HTML review page per book, also as a separate command |
 | `ui/`, `app.py` | The web page, split by tab, event and run handling |
@@ -376,7 +386,7 @@ The PR deliberately uses flat modules in the existing package. Earlier proposals
 | `docs/narration-preview.md`, `docs/narration-local.md` | Current behavior, commands, laptop validation plan |
 | `.github/workflows/narration-preview.yml`, `tests/test_narration_*.py` | Focused Python 3.10 CI, synthetic waveforms, mock provider/LLM contracts, EPUB/HTML, chunk delivery and cache tests |
 
-The previous cloud stages added these incrementally. Independent reviewers checked extraction/continuity and chapter rendering. The most recent stage corrected explicit neutral handling, retake seeding, transcript/cache handling and protected reference files against accidental output overwrite. The PR remains draft. The GPU scheduler and progress locking were not redesigned.
+The PR remains a draft. The GPU scheduler and progress locking were not redesigned.
 
 **Validation and remaining limits**
 
@@ -392,19 +402,23 @@ The previous cloud stages added these incrementally. Independent reviewers check
 - A two-pass audit then removed 588 net source lines with no intended behaviour change: 22 copies of one provider property, 15 copies of the GPU memory release, four file digest caches, a superseded PDF noise step and several wrappers used only by tests. `app.py` became the `ui/` package, text extraction was split by book format, speech rules by topic, and voice cleaning into filters and measurements. Syntax-tree comparison showed no changed function. An inert OCR repair placeholder stays until the owner decides.
 - Start-up on the Fedora laptop, median of three runs: `cli.py --help` went from 2.36 s and 174 MB to 0.47 s and 56 MB by loading NLTK only when text is split. Planning a 372,000-character book took 0.7 s, and joining, mastering and encoding 14.7 minutes of synthetic audio took about 10 s, so neither was tuned further.
 - `pipeline.py` went from 2,890 to 1,609 lines, `cli.py` from 2,503 to 762 and `qwen_provider.py` from 2,498 to 1,968 by moving code unchanged. Syntax-tree comparison found no changed function apart from the two that pass the help text. The help, engine list and two error cases print the same bytes as before. The full CPU suite afterwards gave 3,517 passed, 0 failed, 13 skipped. Tests now use a temp folder of their own (`ABM_TEMP_DIR`); before, any test that ran the pipeline in a checkout overwrote its `temp/generation_progress.json`, a copy the app writes but never reads. The other engine files and `run_chapter_pipeline` stay whole: each is one tightly linked unit.
-- Voice styles in full books, preview passages, image text in mixed PDF and EPUB files and a real GGUF director have only been tested with stand-in engines or models. Short acoustic checks cannot establish narrator identity, word accuracy or long-listening comfort. Keep the PR in draft.
+- Kaggle checks at `13091b9`, 90 clips and four larger runs. Qwen: 15 clips with no wrong word; the Chinese wording gave the highest pitch. IndexTTS: the angry line's median pitch rose from 144 to 226–248 Hz on one sentence, long pauses inside it were shortened, and three takes had single samples at full scale. Higgs: a pitch rise on one of two angry lines, and takes 1 and 2 were byte-identical, which is now fixed. Kitten 1.7B: a modest change, and the stressed word lasted about half a second longer. Fish: garbled speech in every setting. The test used Qwen's sampling values for Fish, Higgs and IndexTTS instead of their own, because it called the pipeline directly; the direct API had the same gap, which is fixed. Whether that explains Fish is unproven.
+- At the same commit a two-GPU smoke run, a palette chapter, preview passages (178 s estimated, 197.8 s spoken) and real EasyOCR on mixed PDF and EPUB files passed. One palette chunk scored 0.42 on speaker similarity and needs a listener.
+- The web page was clicked through in Chrome with the test engine at `bbeab4a`: reading styles set their boxes, a two-chapter book was made with the expressive style and room tone, two takes of a chunk were made and one was put in the book. The browser console showed no errors.
+- English rules gave identical results before and after the other languages were added, over 248,742 lines.
+- Real recordings are missing for: the reading styles, studio sound, mood carried over lines, letters and thoughts, delivery on Breeze, Chatterbox, VoxCPM2, F5-TTS and Kokoro, the extra pronunciations, and the AI director. Short acoustic checks cannot establish narrator identity, word accuracy or long-listening comfort. Keep the PR in draft.
 
 ## 5. Next coding milestones (implementation priority)
 
-The full roadmap above remains the scope. Resume from the first unfinished dependency, not from Phase 0.
+The code for the roadmap exists. What is left is evidence, in this order:
 
-1. Recheck the live PR, focused CI and local changes. Keep neutral output as a fallback and collect blind scores for the sample.
-2. **Harden reviewed book generation.** Keep the existing integration and tests. Expand interrupted resume and publishing checks across long books, mixed scripts, changed split boundaries and notebook restarts. Verify actual encoded audio and subtitle timing.
-3. Expand extraction format and cue fidelity, speaker attribution, typed direction schema, persistent book/scene/character memory, chapter snapshots and spoiler regression tests. Expand provider capability declarations. Improve LLM context, validation, checkpoints, diagnostics and CPU efficiency.
-4. Add palette identity validation. Persist independent edits.
-5. Calibrate the existing verifier and candidate ranking against real audio. Add style-aware performance checks, acoustic diagnostics, conservative transition repair, configurable mastering and final encoded-output verification.
-6. Speak preview passages with full book delivery from the web page and notebooks (the Sampler tab reads them as plain text).
-7. Benchmark and optimize on local hardware, single/dual T4s and long chapters/books. Verify all classic paths, fallback and recovery, collect blind evaluations, update docs and perform final independent review before making the PR ready for merge.
+1. Find the cause of the Fish speech with the six-way test, then fix it or mark the engine as not recommended for directed delivery.
+2. Speak the two-chapter listening story in the four reading styles with Qwen, then with the other engines, and let the listener choose. Change pause values, tags or defaults only after that.
+3. Hear studio sound one step at a time against the same chapter without it.
+4. Run the AI director with a small real model on one chapter: share of usable replies, time per scene, and whether the notes improve the reading.
+5. Calibrate the voice check, the palette warning and the difficult-line check on real recordings, including a stretch of at least an hour for drift and fatigue.
+6. With the owner's approval, let the scheduler speak short chapters of a preview together.
+7. Repeat the full test suite and an independent review, then ask the owner about merging.
 
 Likely integration points: `speech_text.py`, `chunk_planner.py`, `base_tts_provider.py`, `chapter_pipeline.py`, `chunk_verifier.py`, `voice_similarity.py`, `config.py`, `pipeline.py`, `loudness.py`, `retail_check.py`, `cli.py`, existing API/UI and notebook code. Inspect these paths and existing interfaces before editing. Never modify a file just because it was named in an earlier proposal.
 

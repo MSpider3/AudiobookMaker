@@ -100,3 +100,12 @@ def test_only_expressive_lines_are_marked_for_the_checks():
         assert chapter_pipeline._check_hints(config, "A line.") == {"expressive": True}
     palette = AudiobookConfig(voice_palette="p", voice_file="p/soft.wav")
     assert chapter_pipeline._check_hints(palette, "A line.") == {"expressive": True}
+
+
+def test_a_finished_chapter_that_is_made_again_is_named(tmp_path, calls):  # noqa: F811
+    style = {"contextual_pronunciation": True}
+    assert "are made again" not in _run(tmp_path, **style)
+    assert "are made again" not in _run(tmp_path, **style)
+
+    assert "Chapter(s) 1 are made again" in _run(tmp_path, audio_repair=True, **style)
+    assert "are made again" not in _run(tmp_path, audio_repair=True, redo_chapters=[1], **style)

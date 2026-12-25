@@ -353,7 +353,7 @@ def advanced_tab(C: dict[str, Any], d: SimpleNamespace) -> None:
             choices=[(f"{n}: {p['description']}", n) for n, p in NARRATION_MODES.items()]
             + [("Custom", handlers._PRESET_CUSTOM)],
             value=handlers._PRESET_CUSTOM,
-            info="Sets the three boxes below and the engine's dialogue delivery. Studio also turns on the "
+            info="Sets pacing, contextual pronunciation, mood continuity and the engine's dialogue delivery. Studio also turns on the "
                  "Whisper check, the review report, audio repair and voice polish; other styles leave those "
                  "as they are.",
         )

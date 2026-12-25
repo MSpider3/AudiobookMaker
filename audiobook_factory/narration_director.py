@@ -26,7 +26,6 @@ _MAX_SUMMARY: int = 240
 _ROW_TOKENS: int = 96
 _SUMMARY_TOKENS: int = 96
 _MAX_GENRE: int = 60
-_NOTE_REGIONS: tuple[str, ...] = ("thought", "letter", "poem", "quote")
 _MAX_STRESS_WORDS: int = 2
 _TAKE_SHARE: float = 0.02  # of all rows read so far
 _MIN_CONFIDENCE: float = 0.5
@@ -46,8 +45,7 @@ scene_so_far summarise what came before. You may also return "summary": the
 current scene so far in one short sentence. Return only this JSON."""
 _NOTES: str = """
 An entry may also have "stress": one or two words copied exactly from the row, only
-when the meaning needs them, and "region": thought, letter, poem or quote. Change a
-speaker's style gradually from last_styles unless the text says otherwise."""
+when the meaning needs them. Change a speaker's style gradually from last_styles unless the text says otherwise."""
 _TAKES: str = """
 Add "takes": 2 only at a rare turning point of the story."""
 _GENRE: str = """
@@ -233,11 +231,9 @@ def _stress_spans(text: str, stress: object) -> list[list[int]]:
 def _add_notes(
     row: dict[str, object], entry: dict[str, object], tally: Counter[str], takes_allowed: bool,
 ) -> None:
-    """Add stress, region and takes to *row*. What the book or a person already set wins."""
+    """Add stress and takes to *row*. What the book or a person already set wins."""
     if not row.get("emphasis") and (spans := _stress_spans(str(row["text"]), entry.get("stress"))):
         row["emphasis"] = spans
-    if "region" not in row and entry.get("region") in _NOTE_REGIONS:
-        row["region"] = entry["region"]
     takes = entry.get("takes")
     if takes_allowed and type(takes) is int and takes == 2 and "takes" not in row:
         if tally["takes"] + 1 <= tally["rows"] * _TAKE_SHARE + 0.5:
@@ -377,7 +373,7 @@ def direct_rows(
     Book rows use reviewed as-of memory, and one completion covers up to
     `batch_size` rows of one scene. Pass `None` as the model to apply rules
     only. Legacy model runs retain flat speaker memory and may batch adjacent
-    rows in one completion. `extra_notes` also asks for stressed words, a region
+    rows in one completion. `extra_notes` also asks for stressed words
     and (with `takes`) rare second takes; `genre` is a hint. Both need book rows.
     """
     if not 1 <= batch_size <= _MAX_BATCH:
@@ -549,7 +545,7 @@ def _parse_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
     parser.add_argument("--window", type=int, choices=range(1, _MAX_BATCH + 1),
                         help=f"rows per model request (book rows: {_MAX_BATCH}, legacy scripts: 1)")
     parser.add_argument("--extra-notes", action="store_true",
-                        help="also ask the model for stressed words, regions and rare second takes (book rows)")
+                        help="also ask the model for stressed words and rare second takes (book rows)")
     parser.add_argument("--no-takes", action="store_true", help="never mark second takes")
     parser.add_argument("--genre", default="", help="kind of book, such as thriller or nonfiction (book rows)")
     parser.add_argument("--require-answers", action="store_true",

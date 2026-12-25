@@ -589,6 +589,13 @@ def _run_pipeline(
             settings_dict.get("narration_script"), {num for num, _ in numbered},
         )
     progress_data["chapters"] = _reconcile_chapter_entries(previous.get("chapters", []), tasks, narration_keys)
+    finished = {str(e.get("num")) for e in previous.get("chapters", [])
+                if isinstance(e, dict) and e.get("status") == "completed"}
+    again = [e["num"] for e in progress_data["chapters"]
+             if e.get("status") == "pending" and str(e["num"]) in finished and e["num"] not in redo]
+    if again and not rebuild_only:
+        log(f"[Pipeline] Chapter(s) {', '.join(map(str, again))} are made again: their text, settings or the "
+            "app's reading rules changed since they were finished. Kept speech is reused where it still fits.")
     if rebuild_only and narration_keys:
         # A lost reference or a new pause changes the publication key. The
         # speech-only key still has to match before we touch saved progress.

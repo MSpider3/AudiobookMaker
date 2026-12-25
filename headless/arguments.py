@@ -224,7 +224,7 @@ def _build_parser(epilog: str | None = None) -> argparse.ArgumentParser:
                           "minute, wound, row, sow, dove, bass, desert and refuse the right way.")
     nar.add_argument("--no-series-dictionary", action="store_true", default=False,
                      help="Do not use the '<series name>.dictionary.json' file found next to the book or in "
-                          "the output folder.")
+                          "the folder that holds your book folders (normally audiobook_output).")
     nar.add_argument("--narration-dictionary", metavar="PATH", action="append",
                      help="JSON list of approved pronunciations, replacing the saved one. Repeat it to "
                           "combine a series dictionary with a book's own.")

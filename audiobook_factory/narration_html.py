@@ -39,8 +39,8 @@ def _is_thought(text: str, spans: list[tuple[int, int]]) -> bool:
         words = text[start:end].split()
         rest = text[end:].lstrip(".!?… ")
         if (len(words) > 3 and not all(word[0].isupper() for word in words)
-                and _SENTENCE_START.search(text[:start])
-                and (not rest or _SENTENCE_END.search(text[:len(text) - len(rest)].rstrip()))):
+                and _SENTENCE_START.search(text[max(0, start - 4):start])
+                and (not rest or _SENTENCE_END.search(text[start:len(text) - len(rest)].rstrip()))):
             return True
     return False
 

@@ -18,10 +18,13 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from audiobook_factory.config import QUALITY_PRESETS, apply_preset, validate
+from audiobook_factory.config import (
+    DIRECTED_NARRATION_MODES, NARRATION_MODES, QUALITY_PRESETS, apply_preset, validate,
+)
 from audiobook_factory.pipeline import AudiobookConfig, CancelToken, run_pipeline
 from audiobook_factory.book_metadata import looks_like_image
 from audiobook_factory.utils import is_inside as _is_inside
+from audiobook_factory.narration_delivery import mode_tts_options
 from audiobook_factory.narration_rules import REGIONS
 from audiobook_factory.text_extractor import ExtractedChapter
 
@@ -154,7 +157,8 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
     * ``tts_options`` must be a flat ``{str: scalar}`` mapping.
     * Sampling values the request leaves out are the engine's recommended ones.
     * ``preset`` (optional) names a ``QUALITY_PRESETS`` entry; it fills only
-      the keys the request did not send.
+      the keys the request did not send. ``narration_mode`` (optional) does the
+      same for a reading style of ``NARRATION_MODES``.
     * Everything else passes ``audiobook_factory.config.validate`` (choice
       fields and numeric ranges), the same check the UI and the CLI apply.
 
@@ -203,6 +207,17 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
                 "invalid_preset", f"Unknown preset {preset!r}. Supported options: {sorted(QUALITY_PRESETS)}", "preset",
             )
         config_dict = apply_preset(preset, dict(config_dict), explicit=set(config_dict))
+
+    mode = config_dict.get("narration_mode")
+    if mode is not None:
+        # The reading style, also filling only what the request did not set itself.
+        if not isinstance(mode, str) or mode not in NARRATION_MODES:
+            raise ConfigError(
+                "invalid_narration_mode",
+                f"Unknown narration_mode {mode!r}. Supported options: {sorted(NARRATION_MODES)}", "narration_mode",
+            )
+        config_dict = apply_preset(mode, dict(config_dict), set(config_dict), NARRATION_MODES)
+        raw_options = {**mode_tts_options(config_dict, mode in DIRECTED_NARRATION_MODES)[0], **raw_options}
 
     # Like the CLI and the web page: the engine's own sampling values, not Qwen's, where the request sent none.
     config_dict = apply_recommended_settings(
