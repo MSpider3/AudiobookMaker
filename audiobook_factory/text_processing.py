@@ -1,7 +1,5 @@
 import re
 import threading
-import nltk
-from nltk.tokenize import sent_tokenize
 
 _PUNKT_CHECKED: bool = False
 _PUNKT_LOCK = threading.Lock()
@@ -13,6 +11,7 @@ def _ensure_punkt() -> None:
     global _PUNKT_CHECKED
     if _PUNKT_CHECKED:
         return
+    import nltk  # here, not at the top: it pulls in scipy (over a second)
     with _PUNKT_LOCK:
         if _PUNKT_CHECKED:
             return
@@ -158,6 +157,8 @@ def smart_sentence_splitter(text, max_len=399):
 
 
 def _python_split_sentences(text, max_len):
+    from nltk.tokenize import sent_tokenize
+
     paragraphs = text.split('\n\n')
     final_chunks = []
 
