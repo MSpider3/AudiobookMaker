@@ -493,19 +493,13 @@ _started: dict[str, AudiobookConfig] = {}
 
 def _blocking_started(cfg: AudiobookConfig, task_id: str) -> list[str]:
     """Engines of started tasks whose model this task cannot share (other engine or load key)."""
-    from audiobook_factory.pipeline import _load_key_matches
+    from audiobook_factory.pipeline import _load_key_matches, _pool_load_key
 
     return [
         other.tts_provider_name for tid, other in list(_started.items())
         if tid != task_id and not other.preview_mode
-        and (other.tts_provider_name != cfg.tts_provider_name or not _load_key_matches(_pool_load_key_of(other), cfg))
+        and (other.tts_provider_name != cfg.tts_provider_name or not _load_key_matches(_pool_load_key(other, ""), cfg))
     ]
-
-
-def _pool_load_key_of(cfg: AudiobookConfig) -> tuple:
-    from audiobook_factory.pipeline import _pool_load_key
-
-    return _pool_load_key(cfg, "")
 
 
 def _blocking_providers(manager: GPUPoolManager, cfg: AudiobookConfig) -> list[str]:
@@ -572,25 +566,8 @@ async def _wait_for_other_providers_idle(
         await asyncio.sleep(1.0)
 
 
-async def _process_single_task(task_id: str, sem: Any | None = None) -> None:
-    """Runs one task to a terminal state.
-
-    Parameters
-    ----------
-    task_id : str
-        Key of the task in ``tasks``.
-    sem : Any | None
-        Optional async context manager held for the duration of the run.
-        ``worker_loop`` limits concurrency itself and passes nothing.
-    """
-    if sem is None:
-        await _execute_task(task_id)
-        return
-    async with sem:
-        await _execute_task(task_id)
-
-
-async def _execute_task(task_id: str) -> None:
+async def _process_single_task(task_id: str) -> None:
+    """Runs one task to a terminal state."""
     task = tasks.get(task_id)
     if not task:
         _queue_task_done()

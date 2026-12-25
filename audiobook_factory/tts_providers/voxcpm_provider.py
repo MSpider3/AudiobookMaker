@@ -107,10 +107,6 @@ class VoxCPMProvider(BaseTTSProvider):
         self._model_dir: str | None = None   # patched snapshot, removed in cleanup()
         self._lock = threading.RLock()
 
-    @property
-    def device(self) -> str:
-        return self._device
-
     def _dtype_name(self) -> str:
         # Not dtype_override: that is the pipeline's device-wide hint (float16 on a T4), and
         # upstream warns that half precision drifts; the user's dtype option decides.
@@ -170,14 +166,7 @@ class VoxCPMProvider(BaseTTSProvider):
             folder, self._model_dir = self._model_dir, None
             if folder:
                 shutil.rmtree(folder, ignore_errors=True)
-        import gc
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("Could not empty the CUDA cache: %s", exc)
+        self._release_cuda_memory()
 
     def synthesize(
         self,

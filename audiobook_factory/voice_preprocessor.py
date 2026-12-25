@@ -55,6 +55,8 @@ from typing import Callable
 import numpy as np
 import soundfile as sf
 
+from audiobook_factory.loudness import true_peak
+
 logger = logging.getLogger(__name__)
 
 _LogFn = Callable[[str], None]
@@ -132,7 +134,6 @@ _LOUDNESS_BLOCK_OVERLAP: float = 0.75
 _LOUDNESS_ABSOLUTE_GATE_LUFS: float = -70.0
 _LOUDNESS_RELATIVE_GATE_LU: float = -10.0
 _LOUDNESS_OFFSET: float = -0.691
-_TRUE_PEAK_CHUNK: int = 1 << 20
 _TRUE_PEAK_OVERLAP: int = 256
 _SAFE_PEAK: float = 10.0 ** (-0.1 / 20.0)
 _NORMALIZE_MODES: tuple[str, ...] = ("loudness", "peak")
@@ -692,15 +693,6 @@ def _cache_store(cache_path: str | None, result: _PipelineResult) -> None:
 # Pipeline
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _run_preprocessing_pipeline(
-    input_bytes: bytes,
-    config: PreprocessConfig,
-    log_fn: _LogFn | None = None,
-) -> bytes:
-    """Run file bytes through the pipeline and return WAV bytes (no cache)."""
-    return _run_pipeline(input_bytes, config, log_fn).wav_bytes
-
-
 def _run_pipeline(
     input_bytes: bytes,
     config: PreprocessConfig,
@@ -1160,7 +1152,7 @@ def _measure(audio: np.ndarray, sr: int, channels: int, clipped_ratio: float) ->
         sample_rate=int(sr),
         channels=int(channels),
         peak_dbfs=_db(float(np.max(np.abs(audio))) if audio.size else 0.0),
-        true_peak_dbfs=_db(_true_peak(audio, sr)),
+        true_peak_dbfs=_db(true_peak(audio, sr, overlap=_TRUE_PEAK_OVERLAP)),
         loudness_lufs=max(_SILENCE_DB, loudness) if math.isfinite(loudness) else _SILENCE_DB,
         noise_floor_dbfs=stats.noise_floor_db,
         snr_db=stats.snr_db,
@@ -1646,24 +1638,6 @@ def _integrated_loudness(audio: np.ndarray, sr: int) -> float:
     return _loudness_numpy(audio, sr)
 
 
-def _true_peak(audio: np.ndarray, sr: int) -> float:
-    """Inter-sample peak from 4x oversampling (sample peak without scipy)."""
-    if audio.size == 0:
-        return 0.0
-    peak = float(np.max(np.abs(audio)))
-    if peak <= 0.0 or audio.size < 8:
-        return peak
-    try:
-        from scipy.signal import resample_poly
-    except ImportError:
-        return peak
-    factor = 4 if sr < 88200 else 2
-    for start in range(0, len(audio), _TRUE_PEAK_CHUNK):
-        chunk = audio[max(0, start - _TRUE_PEAK_OVERLAP):start + _TRUE_PEAK_CHUNK + _TRUE_PEAK_OVERLAP]
-        peak = max(peak, float(np.max(np.abs(resample_poly(chunk, factor, 1)))))
-    return peak
-
-
 def _normalize_loudness(
     audio: np.ndarray, sr: int, target_lufs: float, ceiling_dbfs: float
 ) -> tuple[np.ndarray, float | None, bool]:
@@ -1682,7 +1656,7 @@ def _normalize_loudness(
     if not math.isfinite(loudness):
         return audio, None, False
     gain_db = float(target_lufs) - loudness
-    headroom_db = float(ceiling_dbfs) - _db(_true_peak(audio, sr))
+    headroom_db = float(ceiling_dbfs) - _db(true_peak(audio, sr, overlap=_TRUE_PEAK_OVERLAP))
     limited = gain_db > headroom_db
     if limited:
         gain_db = headroom_db

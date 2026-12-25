@@ -367,6 +367,7 @@ class _Env:
 
     def provider(self, *, device: str = "cpu", dtype_override: str | None = None, **config) -> QwenTTSProvider:
         config.setdefault("tts_model_name", _BASE)
+        config.setdefault("output_dir", "")  # never write designed voices into the real output folder
         return QwenTTSProvider(AudiobookConfig(**config), device=device, dtype_override=dtype_override)
 
 

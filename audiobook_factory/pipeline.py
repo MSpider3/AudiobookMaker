@@ -1222,11 +1222,6 @@ def _write_book_subtitles(
         return []
 
 
-def _chapter_files_on_disk(config: AudiobookConfig, tasks: list[tuple[int, ExtractedChapter]]) -> bool:
-    """True when any per-chapter output file of *tasks* still exists (a partial single-file run left it)."""
-    return _newest_chapter_file_mtime(config, tasks) is not None
-
-
 def _newest_chapter_file_mtime(
     config: AudiobookConfig, tasks: list[tuple[int, ExtractedChapter]],
 ) -> float | None:
@@ -2079,15 +2074,6 @@ def _plan_chapter_chunks(config: AudiobookConfig, chapter: ExtractedChapter) -> 
     return text, sentences, chunks
 
 
-def _progress_entry(prog_path: str, idx: int) -> dict[str, Any]:
-    """One chapter's entry of the progress file ({} when missing)."""
-    try:
-        chapters = read_progress_file(prog_path).get("chapters", [])
-    except (FileNotFoundError, ValueError):
-        return {}
-    return next((c for c in chapters if isinstance(c, dict) and str(c.get("num")) == str(idx)), {})
-
-
 def _flagged_chunk_indices(entry: Any) -> list[int]:
     """Chunk indices listed in a progress entry's ``flagged_chunks``."""
     if not isinstance(entry, dict):
@@ -2495,7 +2481,7 @@ def _process_chapter(
                 Path(temp_dir) / _NARRATION_CACHE_FILE, idx, stored_key, cache_key,
                 _chunk_cache_fingerprint(config, _review_settings(config)), chunks, styles, config.max_len, redo_chunks,
                 key_file=Path(cache_key_path),
-                edited=chunk_store.edits_of(_progress_entry(prog_path_out, idx)),
+                edited=chunk_store.edits_of(chunk_store._entry(prog_path_out, idx)),
             )
         if stale:
             removed = _clear_chunk_cache()
@@ -2539,7 +2525,7 @@ def _process_chapter(
         chunk_texts = _expand_chunks(tts_jobs, config.max_len, float(config.pause))[0]
         # Edits from the chunk editor apply after planning: the cache key above hashed the plan only.
         overrides, stale = chunk_store.resolve_overrides(
-            chunk_store.edits_of(_progress_entry(prog_path_out, idx), config.max_len), chunk_texts,
+            chunk_store.edits_of(chunk_store._entry(prog_path_out, idx), config.max_len), chunk_texts,
         )
         if stale:
             log(f"  [Ch{idx}] Dropping edit(s) of chunk(s) {stale}: the chapter text changed since they were made.")

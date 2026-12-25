@@ -242,14 +242,14 @@ class TestChapterPlanning:
             '<aside epub:type="footnote" id="n1"><p>1. At sea level.</p></aside>'
             '<div epub:type="endnotes"><p>2. Celsius.</p></div><script>var x = "SCRIPTED";</script>'
         )
-        text = DocumentIngestor()._bs_fallback(markup)
+        text = DocumentIngestor._soup_to_text(*DocumentIngestor._preprocess_soup(markup))
         assert text == "Water boils at 100 degrees, and E = mc2 is famous."
 
     def test_table_rows_are_read_as_lines_and_layout_tables_are_left_alone(self):
         data = "<table><tr><th>Day</th><th>High</th></tr><tr><td>Monday</td><td>6:10</td></tr></table>"
-        assert DocumentIngestor()._bs_fallback(data) == "Day, High\n\nMonday, 6:10"
+        assert DocumentIngestor._soup_to_text(*DocumentIngestor._preprocess_soup(data)) == "Day, High\n\nMonday, 6:10"
         layout = "<table><tr><td><p>First paragraph.</p><p>Second paragraph.</p></td><td><p>Side.</p></td></tr></table>"
-        assert DocumentIngestor()._bs_fallback(layout) == "First paragraph.\n\nSecond paragraph.\n\nSide."
+        assert DocumentIngestor._soup_to_text(*DocumentIngestor._preprocess_soup(layout)) == "First paragraph.\n\nSecond paragraph.\n\nSide."
 
 
 class TestSkipList:
@@ -540,9 +540,9 @@ class TestDoclingGlue:
         placed = DocumentIngestor._place_ocr_text("Only prose.", {"OCRIMGTOKEN00000X": "OCR_IMG_TEXT: LOST"})
         assert placed.startswith("Only prose.") and placed.rstrip().endswith("OCR_IMG_TEXT: LOST")
 
-    def test_preprocess_html_keeps_its_contract(self):
-        html, texts = DocumentIngestor._preprocess_html('<p><span class="dropcap">T</span>he tide.</p>')
-        assert "The tide." in html and texts == []
+    def test_preprocess_soup_unwraps_drop_caps(self):
+        soup, tokens = DocumentIngestor._preprocess_soup('<p><span class="dropcap">T</span>he tide.</p>')
+        assert "The tide." in str(soup) and tokens == {}
 
     def test_markdown_prepass(self):
         normalizer = TextNormalizer()

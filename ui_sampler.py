@@ -282,8 +282,7 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
         if problem:
             return [problem, None, *players([])]
         out = _fresh_dir("abm_tune_")
-        base = {"temperature": cfg.temperature, "top_p": cfg.top_p, "speed": cfg.speed,
-                "tts_options": dict(cfg.tts_options or {})}
+        base = _current_variant(cfg).overrides
         try:
             report = auto_tune.run_auto_tune(
                 text, cfg.tts_provider_name, base, cfg.voice_file, cfg.voice_transcript, out,

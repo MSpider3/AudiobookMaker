@@ -145,10 +145,6 @@ class DotsTTSProvider(BaseTTSProvider):
         self._clip_only: bool | None = None   # decided once, at the first load, for the whole run
         self._lock = threading.RLock()
 
-    @property
-    def device(self) -> str:
-        return self._device
-
     def _precision(self) -> str:
         # Not dtype_override: that is the pipeline's device-wide hint (float16 on a T4), and
         # half precision is untested here; the user's precision option decides.
@@ -233,14 +229,7 @@ class DotsTTSProvider(BaseTTSProvider):
     def cleanup(self) -> None:
         with self._lock:
             self._runtime, self._loaded_key = None, None
-        import gc
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("Could not empty the CUDA cache: %s", exc)
+        self._release_cuda_memory()
 
     def _ensure_initialised_again(self) -> None:
         self.cleanup()

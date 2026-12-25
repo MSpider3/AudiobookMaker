@@ -68,19 +68,6 @@ class F5TTSProvider(BaseTTSProvider):
         self._model: Any = None
         self._lock = threading.Lock()
 
-    @property
-    def device(self) -> str:
-        return self._device
-
-    @classmethod
-    def create_for_device(
-        cls,
-        device: str,
-        config: "AudiobookConfig",
-        dtype_override: str | None = None,
-    ) -> "F5TTSProvider":
-        return cls(config=config, device=device, dtype_override=dtype_override)
-
     def _ensure_initialised(self) -> None:
         with self._lock:
             if self._model is not None:
@@ -167,26 +154,6 @@ class F5TTSProvider(BaseTTSProvider):
             sf.write(buf, audio_data, sample_rate, format="WAV")
             buf.seek(0)
             return buf.read(), duration
-
-    def synthesize_batch(
-        self,
-        texts: list[str],
-        voice_ref: bytes,
-        *,
-        return_bytes: bool = True,
-    ) -> list[tuple[bytes | str, float]]:
-        self.ensure_ready()
-        results = []
-        for t in texts:
-            res = self.synthesize(t, voice_ref, return_bytes=True)
-            results.append(res)
-        return results
-
-    def estimate_cost(self, total_chars: int) -> float:
-        return 0.0
-
-    def get_name(self) -> str:
-        return "F5-TTS"
 
     def cleanup(self) -> None:
         with self._lock:

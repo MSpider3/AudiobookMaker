@@ -74,7 +74,6 @@ bitsandbytes build of this model could not be validated.
 from __future__ import annotations
 
 import copy
-import gc
 import hashlib
 import json
 import logging
@@ -91,7 +90,6 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     ProviderInfo,
     ProviderOption,
     is_cuda_oom,
-    sha256_of_file,
 )
 
 if TYPE_CHECKING:
@@ -759,32 +757,14 @@ class HiggsAudioProvider(BaseTTSProvider):
         self._frame_rate: float = 25.0
 
         self._references: dict[str, _Reference] = {}
-        self._file_digests: dict[tuple[str, int, int], str] = {}
         self._warned: set[str] = set()
 
     # ── Identity ──────────────────────────────────────────────────────────────
 
     @property
-    def device(self) -> str:
-        """The torch device string this provider is bound to."""
-        return self._device
-
-    @property
     def is_ready(self) -> bool:
         """True once the backbone, the codec and the tokenizer are loaded."""
         return self._model is not None and self._codec is not None and self._tokenizer is not None
-
-    def ensure_ready(self) -> None:
-        """Loads the model on this instance's device if it is not loaded yet.
-
-        Raises
-        ------
-        RuntimeError
-            If a dependency is missing or too old (the message names the
-            install command), if the device plainly lacks free VRAM, or if the
-            checkpoint cannot be loaded.
-        """
-        self._ensure_initialised()
 
     # ── Loading ───────────────────────────────────────────────────────────────
 
@@ -1146,22 +1126,12 @@ class HiggsAudioProvider(BaseTTSProvider):
         if had_model:
             self._release_cuda_memory()
 
-    def _release_cuda_memory(self) -> None:
-        """Collects garbage and empties torch's CUDA cache."""
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("[Higgs] Could not empty the CUDA cache: %s", exc)
-
     def cleanup(self) -> None:
         """Releases the backbone, the codec, cached references and their VRAM."""
         with self._lock:
             self._unload()
             self._references.clear()
-            self._file_digests.clear()
+            self.__dict__.get("_digest_memo", {}).clear()
             self._release_cuda_memory()
 
     # ── Settings ──────────────────────────────────────────────────────────────
@@ -1281,16 +1251,6 @@ class HiggsAudioProvider(BaseTTSProvider):
         while len(self._references) > _REFERENCE_CACHE_SIZE:
             self._references.pop(next(iter(self._references)))
         return reference
-
-    def _file_digest(self, path: str) -> str:
-        """SHA-256 of a file's content, memoized on (path, mtime, size)."""
-        stat = os.stat(path)
-        memo_key = (os.path.abspath(path), int(stat.st_mtime_ns), int(stat.st_size))
-        digest = self._file_digests.get(memo_key)
-        if digest is None:
-            digest = sha256_of_file(path)
-            self._file_digests[memo_key] = digest
-        return digest
 
     def _transcript_for(self, path: str | None) -> str:
         """Transcript of the reference clip, stripped of any ``<|...|>`` token."""

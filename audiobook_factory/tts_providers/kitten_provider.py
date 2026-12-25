@@ -166,10 +166,6 @@ class KittenTTSProvider(BaseTTSProvider):
         self._model_id: str = ""
         self._lock = threading.RLock()
 
-    @property
-    def device(self) -> str:
-        return self._device
-
     def _is_large(self) -> bool:
         return self._model_id == _LARGE_MODEL
 
@@ -199,14 +195,7 @@ class KittenTTSProvider(BaseTTSProvider):
     def cleanup(self) -> None:
         with self._lock:
             self._model, self._model_id = None, ""
-        import gc
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("Could not empty the CUDA cache: %s", exc)
+        self._release_cuda_memory()
 
     def _book_language(self) -> tuple[str, str]:
         language = str(getattr(self.config, "language", "") or "English").strip().lower()

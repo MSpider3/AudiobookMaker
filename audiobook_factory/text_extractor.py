@@ -19,6 +19,7 @@ and unselected chapters are never converted.
 """
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 import re
@@ -39,6 +40,8 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
+
+from audiobook_factory.speech_text import _roman_value
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Public data structures
@@ -287,7 +290,6 @@ _KW_HEADING = re.compile(
     re.I,
 )
 _NUMWORD_FULL = re.compile(rf"^{_NUMWORD}(?:[-\s]{_NUMWORD})?$", re.I)
-_ROMAN = re.compile(r"^M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$", re.I)
 _HEADING_SEP = re.compile(r"^\s*[:.\-–—|]+\s*")
 _SMALL_WORDS: frozenset[str] = frozenset({
     "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "nor",
@@ -355,18 +357,6 @@ def _collapse_ws(text: str) -> str:
     return " ".join((text or "").split())
 
 
-def _roman_value(token: str) -> int | None:
-    token = token.upper()
-    if not token or not _ROMAN.match(token):
-        return None
-    values = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
-    total = 0
-    for i, ch in enumerate(token):
-        val = values[ch]
-        total += -val if i + 1 < len(token) and values[token[i + 1]] > val else val
-    return total
-
-
 def _is_title_case(words: list[str]) -> bool:
     """True when every word is capitalised, a number, or a small joining word."""
     for word in words:
@@ -386,7 +376,7 @@ def _keyword_heading(line: str) -> bool:
     if not match:
         return False
     token = match.group("num").split()[-1]
-    if not (token.isdigit() or _NUMWORD_FULL.match(token) or _roman_value(token) is not None):
+    if not (token.isdigit() or _NUMWORD_FULL.match(token) or _roman_value(token.upper()) is not None):
         return False
     rest = match.group("rest")
     if not rest.strip(" .:"):
@@ -437,7 +427,7 @@ def _line_candidate(block: _Block, index: int, skip_title: re.Pattern, matter_ma
     number = _BARE_NUMBER.match(first)
     if number:
         token = number.group(1)
-        value = int(token) if token.isdigit() else _roman_value(token)
+        value = int(token) if token.isdigit() else _roman_value(token.upper())
         if value:
             return _Candidate(index, first.rstrip("."), "num", value=value)
         return None
@@ -835,9 +825,9 @@ def scan(path: str, *, include_matter: bool = False, pdf_cleanup: bool = False) 
     elif ftype == "pdf":
         return _scan_pdf(path, include_matter=include_matter, pdf_cleanup=pdf_cleanup)
     elif ftype == "docx":
-        return _scan_docx(path, include_matter=include_matter)
+        return _scan_flowed(path, ftype, include_matter=include_matter)
     elif ftype == "odt":
-        return _scan_odt(path, include_matter=include_matter)
+        return _scan_flowed(path, ftype, include_matter=include_matter)
     elif ftype == "txt":
         return _scan_txt(path, include_matter=include_matter)
     elif ftype in ("html", "markdown"):
@@ -880,7 +870,7 @@ def _scan_pdf(path: str, *, include_matter: bool = False, pdf_cleanup: bool = Fa
     result = ScanResult(file_type="pdf", has_toc=False, supports_page_ranges=True)
     doc = None
     try:
-        doc = _open_pdf(path)
+        doc = _import_fitz().open(path)
         result.page_count = doc.page_count
         meta = doc.metadata or {}
         result.title = (meta.get("title") or "").strip()
@@ -904,30 +894,16 @@ def _scan_pdf(path: str, *, include_matter: bool = False, pdf_cleanup: bool = Fa
     return result
 
 
-def _scan_docx(path: str, *, include_matter: bool = False) -> ScanResult:
-    # DOCX has no fixed pages, so page_count stays 0 and page ranges are not offered.
-    result = ScanResult(file_type="docx", has_toc=False)
+def _scan_flowed(path: str, ftype: str, *, include_matter: bool = False) -> ScanResult:
+    # DOCX and ODT have no fixed pages, so page_count stays 0 and page ranges are not offered.
+    result = ScanResult(file_type=ftype, has_toc=False)
     try:
         _assert_zip_safe(path)
-        blocks, result.title, result.author = _docx_blocks(path)
+        blocks, result.title, result.author = _FLOWED[ftype][0](path)
         sections, result.has_toc = _plan_sections(blocks)
         result.chapters = _scanned_from_sections(sections, include_matter)
     except Exception as e:
-        logger.warning("DOCX scan failed for %s: %s", path, e)
-        result.warning = str(e)
-    return result
-
-
-def _scan_odt(path: str, *, include_matter: bool = False) -> ScanResult:
-    # ODT has no fixed pages either.
-    result = ScanResult(file_type="odt", has_toc=False)
-    try:
-        _assert_zip_safe(path)
-        blocks, result.title, result.author = _odt_blocks(path)
-        sections, result.has_toc = _plan_sections(blocks)
-        result.chapters = _scanned_from_sections(sections, include_matter)
-    except Exception as e:
-        logger.warning("ODT scan failed for %s: %s", path, e)
+        logger.warning("%s scan failed for %s: %s", ftype.upper(), path, e)
         result.warning = str(e)
     return result
 
@@ -1609,9 +1585,9 @@ def _extract_paged(
                                    selections=selections, enable_ocr=enable_ocr, language=language,
                                    pdf_cleanup=pdf_cleanup)
     elif ftype == "docx":
-        return _extract_docx(path, page_ranges, normalizer, log, selections=selections)
+        return _extract_flowed(path, ftype, normalizer, log, selections=selections)
     elif ftype == "odt":
-        return _extract_odt(path, page_ranges, normalizer, log, selections=selections)
+        return _extract_flowed(path, ftype, normalizer, log, selections=selections)
     return []
 
 
@@ -1672,10 +1648,6 @@ def _import_fitz():
     except ImportError:
         import fitz  # type: ignore
         return fitz
-
-
-def _open_pdf(path: str):
-    return _import_fitz().open(path)
 
 
 def _pdf_text_flags() -> int:
@@ -1898,7 +1870,7 @@ def _pdf_blocks(
         Receives warnings.
     budget : list[int] | None
         One-element list with the characters that may still be extracted; it
-        is decremented in place (``MAX_EXTRACT_CHARS`` across all ranges).
+        is decremented in place (``_PDF_MAX_EXTRACT_CHARS`` across all ranges).
     context_indices : iterable of int
         Extra pages used only to recognise running headers in short ranges.
 
@@ -2060,11 +2032,6 @@ def _extract_pdf_ranges(
     from audiobook_factory.pdf_cleanup import clean_blocks
     from audiobook_factory.text_processing import smart_sentence_splitter
 
-    # ── Resource-safety caps (pre-auth anonymous surface) ──────────────────
-    MAX_RANGES        = _PDF_MAX_RANGES
-    MAX_PAGES         = _PDF_MAX_PAGES
-    MAX_EXTRACT_CHARS = _PDF_MAX_EXTRACT_CHARS
-
     try:
         fitz = _import_fitz()
     except ImportError:
@@ -2074,8 +2041,9 @@ def _extract_pdf_ranges(
     doc = fitz.open(path)
     try:
         results = []
-        pages_left = MAX_PAGES
-        budget = [MAX_EXTRACT_CHARS]
+        # Resource-safety caps (pre-auth anonymous surface)
+        pages_left = _PDF_MAX_PAGES
+        budget = [_PDF_MAX_EXTRACT_CHARS]
 
         def _read(pages, context=()) -> list[_Block]:
             blocks, _truncated = _pdf_blocks(doc, pages, log, budget=budget, context_indices=context)
@@ -2095,7 +2063,7 @@ def _extract_pdf_ranges(
         seen: set[tuple[int, int]] = set()
         idx = 0
         for start, end in page_ranges:
-            if idx >= MAX_RANGES or pages_left <= 0 or budget[0] <= 0:
+            if idx >= _PDF_MAX_RANGES or pages_left <= 0 or budget[0] <= 0:
                 log("[WARN] Page-range limits reached — stopping extraction.")
                 break
             if (start, end) in seen:   # identical ranges are pure duplicates
@@ -2288,23 +2256,6 @@ def _docx_blocks(path: str) -> tuple[list[_Block], str, str]:
     return blocks, title, author
 
 
-def _extract_docx(path, page_ranges, normalizer, log, *, selections=None):
-    # ``page_ranges`` is accepted for compatibility; a DOCX has no fixed pages.
-    try:
-        _assert_zip_safe(path)
-    except Exception as e:
-        log(f"[ERROR] Rejected unsafe DOCX archive: {e}")
-        return []
-    try:
-        import docx  # type: ignore  # noqa: F401
-    except ImportError:
-        log("[ERROR] python-docx not installed.")
-        return []
-    blocks, _title, _author = _docx_blocks(path)
-    sections, _detected = _plan_sections(blocks)
-    return _chapters_from_sections(sections, selections, normalizer, log)
-
-
 # ── ODT ───────────────────────────────────────────────────────────────────────
 
 _ODF_TEXT_NS: str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
@@ -2429,18 +2380,25 @@ def _odt_blocks(path: str) -> tuple[list[_Block], str, str]:
     return blocks, title, author
 
 
-def _extract_odt(path, page_ranges, normalizer, log, *, selections=None):
-    # ``page_ranges`` is accepted for compatibility; an ODT has no fixed pages.
+# reader, module probed for availability, package name for the error message
+_FLOWED: dict[str, tuple[Callable[[str], tuple[list[_Block], str, str]], str, str]] = {
+    "docx": (_docx_blocks, "docx", "python-docx"),
+    "odt":  (_odt_blocks, "odf.opendocument", "odfpy"),
+}
+
+
+def _extract_flowed(path, ftype, normalizer, log, *, selections=None):
+    reader, probe, package = _FLOWED[ftype]
     try:
         _assert_zip_safe(path)
     except Exception as e:
-        log(f"[ERROR] Rejected unsafe ODT archive: {e}")
+        log(f"[ERROR] Rejected unsafe {ftype.upper()} archive: {e}")
         return []
     try:
-        import odf.opendocument  # type: ignore  # noqa: F401
+        importlib.import_module(probe)
     except ImportError:
-        log("[ERROR] odfpy not installed.")
+        log(f"[ERROR] {package} not installed.")
         return []
-    blocks, _title, _author = _odt_blocks(path)
+    blocks, _title, _author = reader(path)
     sections, _detected = _plan_sections(blocks)
     return _chapters_from_sections(sections, selections, normalizer, log)

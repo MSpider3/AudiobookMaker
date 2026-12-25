@@ -118,10 +118,6 @@ class KokoroProvider(BaseTTSProvider):
         self._pipelines: dict[str, Any] = {}
         self._lock = threading.RLock()
 
-    @property
-    def device(self) -> str:
-        return self._device
-
     def _book_codes(self) -> tuple[str, ...]:
         language = str(getattr(self.config, "language", "") or "English").strip().lower()
         if language not in _LANGUAGES:
@@ -163,14 +159,7 @@ class KokoroProvider(BaseTTSProvider):
     def cleanup(self) -> None:
         with self._lock:
             self._model, self._snapshot, self._pipelines = None, None, {}
-        import gc
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("Could not empty the CUDA cache: %s", exc)
+        self._release_cuda_memory()
 
     def synthesize(
         self,

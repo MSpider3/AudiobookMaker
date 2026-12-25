@@ -115,10 +115,6 @@ class PocketTTSProvider(BaseTTSProvider):
         self._states: dict[tuple[str, str], Any] = {}
         self._lock = threading.RLock()
 
-    @property
-    def device(self) -> str:
-        return self._device
-
     def _book_language(self) -> str:
         language = str(getattr(self.config, "language", "") or "English").strip().lower()
         if language not in _LANGUAGES:
@@ -155,14 +151,7 @@ class PocketTTSProvider(BaseTTSProvider):
     def cleanup(self) -> None:
         with self._lock:
             self._model, self._states = None, {}
-        import gc
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("Could not empty the CUDA cache: %s", exc)
+        self._release_cuda_memory()
 
     def _voice_state(self, voice_path: str | None) -> Any:
         """Conditioned state for the clip (cloning) or the chosen built-in voice; cached."""

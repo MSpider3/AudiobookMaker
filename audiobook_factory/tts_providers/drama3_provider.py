@@ -101,10 +101,6 @@ class Drama3Provider(BaseTTSProvider):
         self._device = "remote"
 
     @property
-    def device(self) -> str:
-        return self._device
-
-    @property
     def is_ready(self) -> bool:
         return True
 

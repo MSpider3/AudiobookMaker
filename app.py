@@ -1417,12 +1417,10 @@ def _release_preview_provider() -> None:
     """Frees the cached preview model."""
     import audiobook_factory.pipeline as pipeline_module
 
-    cleanup = getattr(pipeline_module, "_cleanup_preview_provider", None)
-    if callable(cleanup):
-        try:
-            cleanup()
-        except Exception as exc:
-            logger.debug("Could not release the preview model: %s", exc)
+    try:
+        pipeline_module._cleanup_preview_provider()
+    except Exception as exc:
+        logger.debug("Could not release the preview model: %s", exc)
 
 
 def _stretch_preview(wav_bytes: bytes, speed: float) -> bytes:
@@ -1451,13 +1449,9 @@ def _stretch_preview(wav_bytes: bytes, speed: float) -> bytes:
 
 def _spoken_text(text: str, cfg: AudiobookConfig) -> str:
     """The text the pipeline would hand to the engine for *text*."""
-    import audiobook_factory.pipeline as pipeline_module
+    from audiobook_factory.pipeline import _prepare_speech_text
 
-    prepare = getattr(pipeline_module, "_prepare_speech_text", None)
-    if callable(prepare):
-        return prepare(text, cfg)
-    apply = getattr(pipeline_module, "_apply_pronunciation", None)
-    return apply(text, cfg.pronunciation_map) if callable(apply) and cfg.pronunciation_map else text
+    return _prepare_speech_text(text, cfg)
 
 
 def _synthesize_preview(cfg: AudiobookConfig, text: str) -> bytes:
@@ -1979,15 +1973,9 @@ def _visible_runs(session_id: str) -> list[_Run]:
 
 def _chapter_numbers(chapters: list[ExtractedChapter]) -> list[int]:
     """The numbers the pipeline gives these chapters (files, tags, progress)."""
-    import audiobook_factory.pipeline as pipeline_module
+    from audiobook_factory.pipeline import _number_chapters
 
-    numberer = getattr(pipeline_module, "_number_chapters", None)
-    if callable(numberer):
-        try:
-            return [int(num) for num, _ in numberer(chapters)]
-        except Exception:
-            pass
-    return list(range(1, len(chapters) + 1))
+    return [num for num, _ in _number_chapters(chapters)]
 
 
 async def _listen_task_ws(run: _Run, task_id: str) -> None:
@@ -3771,7 +3759,6 @@ class _Prepared:
     load_chapters: Callable[[_Run], list[ExtractedChapter]] | None = None
     first: dict[str, Any] = dataclasses.field(default_factory=dict)  # one-off UI updates
     redo_nums: list[int] | None = None
-    redo_flagged: bool = False
 
 
 def _prepare_run(
@@ -3922,7 +3909,7 @@ def _prepare_run(
         return chapters
 
     uploaded = cfg.narration_script is not None and _file_path(ui.get("narration_file"))
-    return _Prepared(cfg=cfg, load_chapters=load_reviewed if uploaded else load_chapters, first=first, redo_nums=redo_nums, redo_flagged=redo_flagged)
+    return _Prepared(cfg=cfg, load_chapters=load_reviewed if uploaded else load_chapters, first=first, redo_nums=redo_nums)
 
 
 def _generate(

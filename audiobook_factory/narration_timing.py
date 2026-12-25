@@ -12,10 +12,3 @@ def target_gap_ms(role: str, next_role: str) -> int:
     if role == "dialogue" and next_role == "dialogue":
         return 300
     return 700
-
-
-def added_gap_ms(target: int, trailing: int, leading: int) -> int:
-    """Return additional silence needed after accounting for existing edges."""
-    if target < 0 or trailing < 0 or leading < 0:
-        raise ValueError("gap and silence durations must be non-negative")
-    return max(0, target - trailing - leading)

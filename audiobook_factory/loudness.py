@@ -102,7 +102,7 @@ def integrated_loudness(audio: np.ndarray, sr: int) -> float:
     return -math.inf if math.isnan(value) else value
 
 
-def true_peak(audio: np.ndarray, sr: int) -> float:
+def true_peak(audio: np.ndarray, sr: int, *, overlap: int = _TRUE_PEAK_OVERLAP) -> float:
     """Inter-sample peak (linear) from 4x oversampling; sample peak without scipy."""
     if audio.size == 0:
         return 0.0
@@ -115,7 +115,7 @@ def true_peak(audio: np.ndarray, sr: int) -> float:
         return peak
     factor = 4 if sr < 88200 else 2
     for start in range(0, len(audio), _TRUE_PEAK_CHUNK):
-        chunk = audio[max(0, start - _TRUE_PEAK_OVERLAP):start + _TRUE_PEAK_CHUNK + _TRUE_PEAK_OVERLAP]
+        chunk = audio[max(0, start - overlap):start + _TRUE_PEAK_CHUNK + overlap]
         peak = max(peak, float(np.max(np.abs(resample_poly(chunk, factor, 1)))))
     return peak
 

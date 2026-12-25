@@ -94,10 +94,6 @@ class BreezeTTSProvider(BaseTTSProvider):
         self._upstream: dict[str, Any] = {}
         self._lock = threading.RLock()
 
-    @property
-    def device(self) -> str:
-        return self._device
-
     # ── Loading ──────────────────────────────────────────────────────────────
 
     def _ensure_initialised(self) -> None:
@@ -134,14 +130,7 @@ class BreezeTTSProvider(BaseTTSProvider):
         with self._lock:
             self._model = self._tokenizer = self._audio_tokenizer = None
             self._upstream = {}
-        import gc
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("Could not empty the CUDA cache: %s", exc)
+        self._release_cuda_memory()
 
     # ── Synthesis ────────────────────────────────────────────────────────────
 

@@ -83,10 +83,6 @@ class MingTTSProvider(BaseTTSProvider):
         self._model: Any = None
         self._lock = threading.RLock()
 
-    @property
-    def device(self) -> str:
-        return self._device
-
     def _ensure_initialised(self) -> None:
         with self._lock:
             if self._model is not None:
@@ -119,14 +115,7 @@ class MingTTSProvider(BaseTTSProvider):
     def cleanup(self) -> None:
         with self._lock:
             self._model = None
-        import gc
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("Could not empty the CUDA cache: %s", exc)
+        self._release_cuda_memory()
 
     def _task(self) -> tuple[str, str | None]:
         """Upstream task name and language id for ``config.language``."""

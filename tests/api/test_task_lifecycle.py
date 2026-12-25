@@ -6,7 +6,6 @@ Tests for complete API task lifecycle through background worker dispatch.
 
 from __future__ import annotations
 
-import asyncio
 import os
 import sys
 import pytest
@@ -45,8 +44,7 @@ class TestTaskLifecycle:
             assert res.status_code == 200
             task_id = res.json()["task_id"]
 
-            sem = asyncio.Semaphore(1)
-            await _process_single_task(task_id, sem)
+            await _process_single_task(task_id)
 
             final_st = client.get(f"/api/v1/tasks/{task_id}").json()
             assert final_st["status"] == "completed"

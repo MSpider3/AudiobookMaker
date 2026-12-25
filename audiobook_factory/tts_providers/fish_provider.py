@@ -72,7 +72,6 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     ProviderInfo,
     ProviderOption,
     is_cuda_oom,
-    sha256_of_file,
 )
 
 if TYPE_CHECKING:
@@ -477,27 +476,10 @@ class FishSpeechProvider(BaseTTSProvider):
 
         self._references: OrderedDict[tuple[str, str], _ReferencePrompt] = OrderedDict()
         self._preset_meta: dict[str, dict[str, Any]] = {}
-        self._path_digests: dict[str, tuple[int, int, str]] = {}
         self._oom_memo: tuple[_LoadKey, int, str] | None = None
         self._warned: set[str] = set()
 
     # ── Contract ─────────────────────────────────────────────────────────────
-
-    @property
-    def device(self) -> str:
-        """The torch device string this provider is bound to."""
-        return self._device
-
-    def ensure_ready(self) -> None:
-        """Loads the model, or reloads it when the configuration changed.
-
-        Raises
-        ------
-        RuntimeError
-            If fish-speech is not installed, the weights cannot be fetched,
-            or the device plainly lacks the VRAM to hold the model.
-        """
-        self._ensure_initialised()
 
     def synthesize(
         self,
@@ -562,7 +544,7 @@ class FishSpeechProvider(BaseTTSProvider):
                     "[Fish] Out of memory on %s; emptying the cache and retrying the chunk.",
                     self._device,
                 )
-                self._empty_cuda_cache()
+                self._release_cuda_memory()
                 results.append(self.synthesize(text, voice_ref, return_bytes=True))
         return results
 
@@ -1010,30 +992,9 @@ class FishSpeechProvider(BaseTTSProvider):
         self._compile_warmed = False
         self._references.clear()
         self._preset_meta.clear()
-        gc.collect()
-        self._empty_cuda_cache()
-
-    @staticmethod
-    def _empty_cuda_cache() -> None:
-        try:
-            import torch
-
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("[Fish] empty_cache failed: %s", exc)
+        self._release_cuda_memory()
 
     # ── Reference clip ───────────────────────────────────────────────────────
-
-    def _file_digest(self, path: str) -> str:
-        """Content hash of a file, re-read only when its size or mtime changes."""
-        stat = os.stat(path)
-        cached = self._path_digests.get(path)
-        if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
-            return cached[2]
-        value = sha256_of_file(path)
-        self._path_digests[path] = (stat.st_mtime_ns, stat.st_size, value)
-        return value
 
     def _transcript_for(self, *paths: str | None) -> str:
         """Transcript from the config or a sidecar file of any of *paths*."""

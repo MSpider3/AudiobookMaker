@@ -107,10 +107,6 @@ class MagpieProvider(BaseTTSProvider):
         self._device = device or getattr(config, "device", None) or "cpu"
 
     @property
-    def device(self) -> str:
-        return self._device
-
-    @property
     def is_ready(self) -> bool:
         return self._binary() is not None
 

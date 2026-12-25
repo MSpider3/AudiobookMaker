@@ -1,7 +1,6 @@
 import unittest
 
 from audiobook_factory.narration_plan import plan
-from audiobook_factory.narration_timing import added_gap_ms
 
 
 class NarrationPlanTests(unittest.TestCase):
@@ -45,18 +44,6 @@ class NarrationPlanTests(unittest.TestCase):
         self.assertEqual([segment["role"] for segment in dialogue], ["dialogue"] * 3)
         self.assertEqual([segment["style"] for segment in dialogue], ["soft", "angry", "neutral"])
         self.assertEqual([segment["pause_after_ms"] for segment in dialogue[:2]], [300, 300])
-
-
-class NarrationTimingTests(unittest.TestCase):
-    def test_accounts_for_both_edges_without_adding_negative_silence(self):
-        self.assertEqual(added_gap_ms(300, 100, 50), 150)
-        self.assertEqual(added_gap_ms(300, 100, 200), 0)
-        self.assertEqual(added_gap_ms(300, 250, 200), 0)
-
-    def test_rejects_negative_inputs(self):
-        for inputs in ((-1, 0, 0), (0, -1, 0), (0, 0, -1)):
-            with self.subTest(inputs=inputs), self.assertRaises(ValueError):
-                added_gap_ms(*inputs)
 
 
 if __name__ == "__main__":

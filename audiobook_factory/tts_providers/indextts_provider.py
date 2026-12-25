@@ -38,7 +38,6 @@ that has neither torch nor ``indextts`` installed.
 """
 from __future__ import annotations
 
-import gc
 import hashlib
 import importlib
 import inspect
@@ -555,11 +554,6 @@ class IndexTTSProvider(BaseTTSProvider):
 
     # ── Identity ─────────────────────────────────────────────────────────────
 
-    @property
-    def device(self) -> str:
-        """The torch device string this provider is bound to."""
-        return self._device
-
     def get_name(self) -> str:
         """Display name of the model this instance will run."""
         return _DISPLAY_NAMES.get(self.resolve_model_id(), self.info().display_name)
@@ -807,18 +801,6 @@ class IndexTTSProvider(BaseTTSProvider):
             self._model = model
             self._load_spec = spec
             logger.info("[IndexTTS] %s ready on %s.", spec.model_id, self._device)
-
-    @staticmethod
-    def _release_cuda_memory() -> None:
-        gc.collect()
-        torch = sys.modules.get("torch")
-        if torch is None:
-            return
-        try:
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("[IndexTTS] torch.cuda.empty_cache() failed: %s", exc)
 
     def _unload(self) -> None:
         self._model = None

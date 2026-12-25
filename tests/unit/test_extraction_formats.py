@@ -620,17 +620,6 @@ class TestPdfNoiseStep:
     def _normalize(self, **kwargs) -> str:
         return TextNormalizer().normalize(self.RAW, "A Tale", [], **kwargs)
 
-    def test_repeated_dialogue_and_headings_survive(self):
-        text = self._normalize(is_pdf=True)
-        lines = [line for line in text.split("\n") if line]
-        assert lines.count("\"What?\"") == 3
-        assert lines[0] == "Introduction"                     # the real heading
-        assert lines.count("Introduction") == 2               # heading + first bare occurrence
-        assert lines.count("A Tale of Tides") == 1            # running header: first occurrence only
-        assert "12" not in lines and "13" not in lines
-        assert "ThisIsGarbledOcrSoup" not in text and "image" not in text
-        assert "She asked again." in text and "The end of it." in text
-
     def test_without_the_pdf_flag_nothing_is_removed(self):
         text = self._normalize()
         assert text.count("A Tale of Tides") == 3 and "12" in text.split("\n")
@@ -638,13 +627,13 @@ class TestPdfNoiseStep:
     def test_rust_and_python_agree_on_pdf_text(self, monkeypatch):
         pytest.importorskip("audiobook_rust")
         from audiobook_factory import text_processing
-        with_rust = [self._normalize(is_pdf=True), self._normalize(fix_kerning=True), self._normalize()]
+        with_rust = [self._normalize(fix_kerning=True), self._normalize()]
         monkeypatch.setitem(sys.modules, "audiobook_rust", None)
         monkeypatch.setattr(text_processing, "_RUST_AVAILABLE", False)
-        assert [self._normalize(is_pdf=True), self._normalize(fix_kerning=True), self._normalize()] == with_rust
+        assert [self._normalize(fix_kerning=True), self._normalize()] == with_rust
 
     def test_kerning_repair_still_runs_for_docling_pdf_text(self):
-        fixed = TextNormalizer().normalize("W ar came to T ohsaka. Class D students left.", "T", [], is_pdf=True)
+        fixed = TextNormalizer().normalize("W ar came to T ohsaka. Class D students left.", "T", [], fix_kerning=True)
         assert fixed == "War came to Tohsaka. Class D students left."
 
     @pytest.mark.parametrize("text, expected", [

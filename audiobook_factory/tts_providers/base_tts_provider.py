@@ -29,6 +29,7 @@ Rules every provider must follow
 """
 from __future__ import annotations
 
+import gc
 import hashlib
 import io
 import logging
@@ -222,10 +223,9 @@ class BaseTTSProvider(ABC):
         return ProviderInfo(name=cls.__name__.lower(), display_name=cls.__name__)
 
     @property
-    @abstractmethod
     def device(self) -> str:
         """The torch device string this provider is bound to (e.g. 'cuda:0')."""
-        ...
+        return self._device
 
     @abstractmethod
     def synthesize(
@@ -433,13 +433,14 @@ class BaseTTSProvider(ABC):
                 continue
         return ""
 
-    def seed_everything(self) -> None:
-        """Seeds torch's RNGs for this provider's device when ``config.seed >= 0``.
+    def seed_everything(self, seed: int | None = None) -> None:
+        """Seeds torch's RNGs for this provider's device when the seed (default ``config.seed``) is >= 0.
 
         Only this instance's GPU is reseeded: ``manual_seed_all`` would reset
         the generator of the other GPU while its worker is mid-generation.
         """
-        seed = getattr(self.config, "seed", -1)
+        if seed is None:
+            seed = getattr(self.config, "seed", -1)
         if seed is None or int(seed) < 0:
             return
         import torch
@@ -458,6 +459,29 @@ class BaseTTSProvider(ABC):
 
     def _cuda_index(self) -> int:
         return int(self.device.split(":")[1]) if ":" in self.device else 0
+
+    @staticmethod
+    def _release_cuda_memory() -> None:
+        """Collects garbage and empties torch's CUDA cache, if torch is loaded."""
+        gc.collect()
+        torch = sys.modules.get("torch")
+        if torch is None:
+            return
+        try:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception as exc:
+            logger.debug("Could not empty the CUDA cache: %s", exc)
+
+    def _file_digest(self, path: str) -> str:
+        """SHA-256 of a file's content, re-read only when its size or mtime changes."""
+        stat = os.stat(path)
+        key = (os.path.abspath(path), stat.st_size, stat.st_mtime_ns)
+        memo: dict[tuple[str, int, int], str] = self.__dict__.setdefault("_digest_memo", {})
+        digest = memo.get(key)
+        if digest is None:
+            digest = memo[key] = sha256_of_file(path)
+        return digest
 
     def _warn_once(self, key: str, message: str, *args: Any) -> None:
         """Logs a warning the first time *key* is seen on this instance."""

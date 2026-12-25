@@ -502,85 +502,7 @@ class TextNormalizer:
         """
         return text  # passthrough until model is plugged in
 
-    # Patterns for PDF header/footer noise
-    # Garbled OCR from images: no-spaces blobs that look like merged words.
-    # Heuristic: >=18 chars, no spaces, and at least three capitalised words
-    # run together ("ThisIsGarbledOcrSoup"). An ordinary long word such as
-    # "Introduction" or "Acknowledgments" is NOT garbled.
-    _GARBLED    = re.compile(r"[A-Z][a-z]+(?:[A-Z][a-z]+){2,}")
-    _GARBLED_MIN_LEN: int = 18
-    # Running page-header lines: short (≤60 chars) with no sentence-ending punctuation
-    _PAGE_NUM   = re.compile(r"^\s*\d{1,4}\s*$", re.MULTILINE)
-    # Docling image placeholder lines
-    _IMG_BLOCK  = re.compile(r"^<!-- image -->\s*$", re.MULTILINE)
-
-    # ── Individual normalisation steps ───────────────────────────────────────
-
     _MD_HEADING_PREFIX = re.compile(r"^#+\s*")
-    # Sentence-final punctuation, optionally inside closing quotes/brackets.
-    _SENTENCE_END = re.compile(r"[.!?:,;…][\"'”’)\]*_]*$")
-    _DIALOGUE_START = re.compile(r"^[\"'“‘—–\-«]")
-    _STRUCTURAL_LINE = re.compile(r"^(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|\||>)")
-
-    def _is_running_header_candidate(self, stripped: str) -> bool:
-        """A short bare line that could be a running header or footer.
-
-        Dialogue (``"What?"``), anything that ends a sentence and markdown
-        structure (headings, list items, table rows) never qualifies.
-        """
-        if not 3 <= len(stripped) <= 60:
-            return False
-        if self._SENTENCE_END.search(stripped) or self._DIALOGUE_START.match(stripped):
-            return False
-        return not self._STRUCTURAL_LINE.match(stripped)
-
-    def _strip_pdf_noise(self, text: str) -> str:
-        """
-        Removes PDF-specific extraction artefacts:
-        1. Standalone page numbers.
-        2. Docling <!-- image --> placeholder lines.
-        3. Garbled OCR from image blocks (CamelCase word-soup with no spaces).
-        4. Repeating short lines (running headers/footers): an identical bare
-           line of ≤60 chars that appears 3+ times is almost certainly a
-           header. The first occurrence is kept, because a one-word chapter
-           heading ("Introduction") is usually also the running header of the
-           pages that follow it; repeated dialogue is never touched.
-        """
-        # 1. Page numbers on their own line
-        text = self._PAGE_NUM.sub("", text)
-        # 2. Docling image placeholders
-        text = self._IMG_BLOCK.sub("", text)
-        # 3. Garbled OCR blobs — remove lines whose text content (after stripping
-        #    any markdown heading markers like ## or ###) is ONLY a CamelCase blob
-        lines = text.split("\n")
-        cleaned = []
-        for line in lines:
-            stripped = line.strip()
-            # Remove heading markers to get the bare text
-            bare = self._MD_HEADING_PREFIX.sub("", stripped).strip()
-            # A "garbled" line: bare text has no internal spaces AND matches CamelCase blob
-            if len(bare) >= self._GARBLED_MIN_LEN and " " not in bare and self._GARBLED.fullmatch(bare):
-                continue
-            cleaned.append(line)
-        # 4. Detect and remove repeating short header/footer lines
-        line_counts = Counter(
-            stripped for stripped in (ln.strip() for ln in cleaned)
-            if self._is_running_header_candidate(stripped)
-        )
-        repeating = {ln for ln, cnt in line_counts.items() if cnt >= 3}
-        if repeating:
-            seen: set[str] = set()
-            kept = []
-            for line in cleaned:
-                stripped = line.strip()
-                if stripped in repeating:
-                    if stripped in seen:
-                        continue
-                    seen.add(stripped)
-                kept.append(line)
-            cleaned = kept
-        return "\n".join(cleaned)
-
     # ── Markdown structure (Docling output only) ─────────────────────────────
 
     _MD_TABLE_RULE = re.compile(r"^[ \t]*\|?[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)+\|?[ \t]*$")
@@ -665,7 +587,7 @@ class TextNormalizer:
     _OCR_PREFIX    = re.compile(r"OCR_IMG_TEXT:\s*")
 
     def _strip_noise(self, text: str) -> str:
-        # Remove the OCR_IMG_TEXT: prefix we maliciously injected in _preprocess_html
+        # Remove the OCR_IMG_TEXT: prefix we maliciously injected in _preprocess_soup
         # MUST happen before _BOLD_EM to prevent _IMG_ from being stripped as an italic tag!
         text = self._OCR_PREFIX.sub("", text)
 
@@ -740,12 +662,6 @@ class TextNormalizer:
         text = self._KERN_MIXED.sub(_merge_unless_labelled, text)
         return self._KERN_CAPS.sub(_merge_unless_labelled, text)
 
-    def _fix_broken_lines(self, text: str, is_pdf: bool = False) -> str:
-        text = self._HYPHEN_WR.sub(r"\1", text)         # "conver-\nsion" → "conversion"
-        text = self._SOFT_WRAP.sub(" ", text)            # soft-wrap join
-        text = self._fix_isolated_capitals(text, aggressive=is_pdf)  # "T he" → "The"
-        return text
-
     def _remove_duplicate_title(self, title: str, text: str) -> str:
         """
         If the chapter title appears verbatim in the first 3 lines (Docling
@@ -775,16 +691,14 @@ class TextNormalizer:
     # ── Public API ────────────────────────────────────────────────────────────
 
     def normalize(self, raw_md: str, title: str, ocr_block_texts: list[str],
-                  is_pdf: bool = False, fix_kerning: bool = False) -> str:
+                  fix_kerning: bool = False) -> str:
         """
         Full normalization pipeline.
         ocr_block_texts: list of text strings extracted by OCR (from Docling IR).
-        is_pdf: if True, also run _strip_pdf_noise() to clean running headers/footers
-                and repair kerning-split words anywhere in a line.
-        fix_kerning: repair kerning-split words without the PDF noise stripping
-                (for PDF text that did not come through Docling).
+        fix_kerning: repair kerning-split words anywhere in a line (for PDF text
+                that did not come through Docling).
 
-        Both PDF steps run here in Python, before the shared pipeline, so the
+        The repair runs here in Python, before the shared pipeline, so the
         Rust and Python back ends see the same already-repaired text and
         return identical output.
         """
@@ -797,13 +711,10 @@ class TextNormalizer:
                 if repaired != ocr_txt:
                     text = text.replace(ocr_txt, repaired, 1)
 
-        # 2. PDF-specific noise (headers, footers, garbled OCR images). The
-        #    Rust clean_text() has its own copy of this step that deletes any
-        #    short line repeated 3+ times (dialogue, one-word headings), so it
-        #    is always done here and Rust is called with is_pdf=False.
-        if is_pdf:
-            text = self._strip_pdf_noise(text)
-        if is_pdf or fix_kerning:
+        # 2. Kerning repair. Rust is called with is_pdf=False below: its PDF
+        #    noise step deletes any short line repeated 3+ times (dialogue,
+        #    one-word headings).
+        if fix_kerning:
             text = self._fix_isolated_capitals(text, aggressive=True)
 
         # Try Rust compiled clean pipeline first for speed
@@ -818,7 +729,9 @@ class TextNormalizer:
         text = self._remove_duplicate_title(title, text)
 
         # 4. Fix broken lines before noise strip to avoid stripping mid-word
-        text = self._fix_broken_lines(text, is_pdf=False)
+        text = self._HYPHEN_WR.sub(r"\1", text)         # "conver-\nsion" → "conversion"
+        text = self._SOFT_WRAP.sub(" ", text)            # soft-wrap join
+        text = self._fix_isolated_capitals(text, aggressive=False)  # "T he" → "The"
 
         # 5. Markdown noise strip
         text = self._strip_noise(text)
@@ -1227,20 +1140,6 @@ class DocumentIngestor:
         return soup, tokens
 
     @staticmethod
-    def _preprocess_html(html_content: str, epub_book=None, epub_item_name: str = "") -> tuple[str, list[str]]:
-        """
-        Cleans EPUB HTML before Docling sees it:
-        1. Unwraps drop-cap <span>s.
-        2. Runs OCR on embedded images; the recognised text replaces each image in place.
-        Returns: (processed_html_string, list_of_extracted_ocr_texts)
-        """
-        soup, tokens = DocumentIngestor._preprocess_soup(html_content, epub_book, epub_item_name)
-        processed = str(soup)
-        for token, ocr_text in tokens.items():
-            processed = processed.replace(token, html_lib.escape(ocr_text, quote=False))
-        return processed, list(tokens.values())
-
-    @staticmethod
     def _place_ocr_text(text: str, tokens: dict[str, str]) -> str:
         """Swaps OCR placeholder tokens for their text; leftovers go to the end."""
         leftovers = []
@@ -1342,11 +1241,6 @@ class DocumentIngestor:
         soup.smooth()
         text = soup.get_text(separator="\n\n", strip=True)
         return cls._place_ocr_text(text, tokens or {})
-
-    def _bs_fallback(self, html_content: str, epub_book=None, epub_item_name: str = "") -> str:
-        """BeautifulSoup plain-text fallback."""
-        soup, tokens = self._preprocess_soup(html_content, epub_book, epub_item_name)
-        return self._soup_to_text(soup, tokens)
 
     # ── Chapter planning ──────────────────────────────────────────────────────
 

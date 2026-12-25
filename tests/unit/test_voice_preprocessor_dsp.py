@@ -686,7 +686,7 @@ class TestDefaultsAndCompatibility:
         assert abs(_lufs(y, sr) - cfg.loudness_target_lufs) < 1.0
 
     def test_private_entry_point_still_returns_wav_bytes(self):
-        out = vp._run_preprocessing_pipeline(_wav(_speech()), vp.PreprocessConfig())
+        out = vp._run_pipeline(_wav(_speech()), vp.PreprocessConfig()).wav_bytes
         assert out[:4] == b"RIFF"
 
 

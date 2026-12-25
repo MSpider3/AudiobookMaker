@@ -415,14 +415,10 @@ def run_preflight_checks(
     # bfloat16 check — returns 3 values
     try:
         if cpu_only:
-            bf16_passed, bf16_msg, recommended_dtype = True, "CPU only (device=cpu): using float32", "float32"
+            _, bf16_msg, recommended_dtype = True, "CPU only (device=cpu): using float32", "float32"
         else:
-            bf16_passed, bf16_msg, recommended_dtype = _check_bfloat16_support()
+            _, bf16_msg, recommended_dtype = _check_bfloat16_support()
         logger.info("[preflight] dtype: %s", bf16_msg)
-        if not bf16_passed:
-            errors.append(bf16_msg)
-        elif "float16" in bf16_msg and "bfloat16" not in bf16_msg.lower():
-            warnings.append(bf16_msg)
     except Exception as exc:
         warnings.append(f"bfloat16 check failed: {exc}")
         recommended_dtype = "float16"

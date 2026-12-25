@@ -988,30 +988,6 @@ class QwenTTSProvider(BaseTTSProvider):
             state.setdefault(name, {})
         state.setdefault("_warned", set())
 
-    @classmethod
-    def create_for_device(
-        cls,
-        device: str,
-        config: AudiobookConfig,
-        dtype_override: str | None = None,
-    ) -> QwenTTSProvider:
-        """Factory classmethod: constructs a QwenTTSProvider instance pinned to `device`.
-
-        Args:
-            device: Target torch device string (e.g. "cuda:0", "cuda:1", "cpu").
-            config: AudiobookConfig settings.
-            dtype_override: Optional torch_dtype string ("float16", "bfloat16", "float32").
-
-        Returns:
-            An instantiated QwenTTSProvider pinned to the device.
-        """
-        return cls(config, device=device, dtype_override=dtype_override)
-
-    @property
-    def device(self) -> str:
-        """The torch device string this provider is bound to."""
-        return self._device
-
     def get_name(self) -> str:
         """Return display name of the provider."""
         return f"Qwen3-TTS ({self._configured_model_id()}) [{self._device}]"
@@ -1430,7 +1406,7 @@ class QwenTTSProvider(BaseTTSProvider):
         if self._asr_pipe is None:
             return
         self._asr_pipe = None
-        self._free_memory()
+        self._release_cuda_memory()
 
     # ── Voice clone prompt ───────────────────────────────────────────────────
 
@@ -2139,7 +2115,7 @@ class QwenTTSProvider(BaseTTSProvider):
             # Drop the traceback: its frames pin the tensors of the failed pass.
             failure = exc.with_traceback(None)
         out_of_memory = is_cuda_oom(failure)
-        self._free_memory()
+        self._release_cuda_memory()
 
         if out_of_memory and len(texts) == 1:
             raise RuntimeError(
@@ -2179,7 +2155,7 @@ class QwenTTSProvider(BaseTTSProvider):
             raise
         except Exception as exc:
             if is_cuda_oom(exc):
-                self._free_memory()
+                self._release_cuda_memory()
             raise RuntimeError(f"Qwen3-TTS synthesis failed on {self._device}: {exc}") from exc
 
     def _generate(self, texts: list[str], voice_ref: str | bytes | None) -> tuple[list[Any], int]:
@@ -2305,16 +2281,6 @@ class QwenTTSProvider(BaseTTSProvider):
 
     # ── Model lifecycle ──────────────────────────────────────────────────────
 
-    def _free_memory(self) -> None:
-        import gc
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("Could not empty the CUDA cache: %s", exc)
-
     def _unload_model(self) -> None:
         """Drops the TTS model and everything computed with it."""
         self._ensure_state()
@@ -2325,7 +2291,7 @@ class QwenTTSProvider(BaseTTSProvider):
         self._loaded_signature = None
         self._voice_prompt_cache.clear()
         if had_model:
-            self._free_memory()
+            self._release_cuda_memory()
 
     def cleanup(self) -> None:
         """Frees the TTS model, the ASR pipeline and every per-instance cache."""

@@ -23,9 +23,9 @@ from audiobook_factory.pipeline import (
     _MAX_TRANSCRIPT_BYTES,
     _apply_pronunciation,
     _chapters_missing_output,
-    _chapter_files_on_disk,
     _combined_book_path,
     _get_chapter_parallelism,
+    _newest_chapter_file_mtime,
     _transcript_from_file,
 )
 
@@ -169,12 +169,12 @@ class TestAlreadyCompleteDecision:
 
     def test_no_chapter_files_means_book_is_complete(self, tmp_path):
         config, tasks, _names = self._setup(tmp_path)
-        assert _chapter_files_on_disk(config, tasks) is False
+        assert _newest_chapter_file_mtime(config, tasks) is None
 
     def test_leftover_chapter_file_blocks_the_early_return(self, tmp_path):
         config, tasks, names = self._setup(tmp_path)
         (tmp_path / names[1]).write_bytes(b"x")
-        assert _chapter_files_on_disk(config, tasks) is True
+        assert _newest_chapter_file_mtime(config, tasks) is not None
 
 
 class TestSingleFileWithFailedChapter:
