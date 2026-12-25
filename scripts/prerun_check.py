@@ -1,5 +1,5 @@
 """
-scripts/kaggle_prerun_check.py — Kaggle Pre-Run Verification & Diagnostics
+scripts/prerun_check.py — Colab and Kaggle Pre-Run Verification & Diagnostics
 
 Run this cell BEFORE your full audiobook generation to verify all core components,
 GPU allocation, Rust acceleration, and Multi-GPU pool dispatch.
@@ -17,13 +17,13 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 print("=" * 62)
-print("AudiobookMaker — Kaggle Pre-Run Verification")
+print("AudiobookMaker — Pre-Run Verification")
 print("=" * 62)
 
 # ── 1. Core Module Imports ──────────────────────────────────────────────────
 print("\n[1] Importing core modules …")
 try:
-    from audiobook_factory.gpu_pool import GPUPoolManager, GPUDetector, ProviderPool
+    from audiobook_factory.gpu_pool import GPUPoolManager, GPUDetector
     print("    audiobook_factory.gpu_pool     ✓")
 except Exception as e:
     print(f"    audiobook_factory.gpu_pool     ✗  {e}")
@@ -73,7 +73,7 @@ for dev in devices:
     if dev.startswith("cuda"):
         print(f"    {info['device']} — {info['name']} — {info['free_vram_gb']} GB free / {info['total_vram_gb']} GB total  ✓")
     else:
-        print("    CPU mode detected (GPU T4x2 hardware accelerator recommended on Kaggle)  ⚠")
+        print("    CPU mode detected (a GPU accelerator is recommended; on Kaggle choose GPU T4 x2)  ⚠")
 
 # ── 3. Rust Extension Status ─────────────────────────────────────────────────
 print("\n[3] Rust extension status (`audiobook_rust`) …")
@@ -117,13 +117,13 @@ try:
         def get_name(self): return "DummyTestProvider"
 
     mgr = GPUPoolManager.instance()
-    pool = mgr.get_pool("kaggle_diag_test", lambda dev: DummyProvider(cfg))
+    pool = mgr.get_pool("diag_test", lambda dev: DummyProvider(cfg))
     assert pool.is_healthy(), "Pool health check failed"
 
     cancel = CancelToken() if 'CancelToken' in locals() or 'CancelToken' in globals() else None
     with pool.acquire_context(cancel) as p:
         assert p.get_name() == "DummyTestProvider"
-    print(f"    ProviderPool['kaggle_diag_test'] created successfully ({pool.device_count} instance(s))  ✓")
+    print(f"    ProviderPool['diag_test'] created successfully ({pool.device_count} instance(s))  ✓")
 except Exception as e:
     print(f"    GPU pool verification warning: {e}  ⚠")
 
@@ -148,7 +148,7 @@ except ImportError:
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 print("\n" + "=" * 62)
-print("All Kaggle pre-run diagnostic checks passed!")
+print("All pre-run diagnostic checks passed!")
 if len(devices) > 1:
     print("Recommended Settings for Dual GPU: parallel_mode=chunks (or auto)")
 else:

@@ -48,7 +48,6 @@ import os
 import tempfile
 import threading
 import time
-import warnings
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -56,12 +55,20 @@ import numpy as np
 import soundfile as sf
 
 from audiobook_factory.loudness import true_peak
+from audiobook_factory.voice_filters import (
+    _NOISE_REDUCE_SKIP_SNR_DB, _best_window, _fade_edges, _highpass, _noise_fft_size, _noise_gate,
+    _noise_profile, _reduce_noise, _remove_silence, _resample,
+)
+from audiobook_factory.voice_levels import (
+    _DEFAULT_MIN_SEGMENT_MS, _DEFAULT_SILENCE_THRESHOLD_DB, _SILENCE_DB, _TRUE_PEAK_OVERLAP, _clipped_mask,
+    _db, _find_speech, _integrated_loudness, _level_stats, _min_segment_frames, _normalize_loudness,
+    _normalize_peak, _speech_segments,
+)
 
 logger = logging.getLogger(__name__)
 
 _LogFn = Callable[[str], None]
 
-# ── Cache ─────────────────────────────────────────────────────────────────────
 _CACHE_DIR_NAME: str = ".voice_cache"
 _CACHE_DIR_ENV: str = "ABM_VOICE_CACHE_DIR"
 _CACHE_ENTRY_SUFFIX: str = "_preprocessed.wav"
@@ -70,75 +77,17 @@ _CACHE_HASH_LENGTH: int = 16
 _CACHE_MAX_ENTRIES: int = 64
 _CACHE_MAX_BYTES: int = 256 * 1024 * 1024
 _CACHE_STALE_TMP_SECONDS: float = 3600.0
+
 # Bump whenever the DSP changes so results of an older pipeline are never served.
 _PIPELINE_VERSION: int = 2
 _CACHE_LOCK: threading.Lock = threading.Lock()
 
-# ── Input limits ──────────────────────────────────────────────────────────────
 # A reference clip is seconds long. Ten minutes leaves room for best-window
 # selection on a long recording while keeping a mistaken upload (a whole
 # audiobook) from exhausting memory.
 _MAX_INPUT_SECONDS: float = 600.0
-
-# ── Level analysis ────────────────────────────────────────────────────────────
-_FRAME_MS: float = 10.0
-_DEFAULT_SILENCE_THRESHOLD_DB: float = -40.0
-_DEFAULT_MIN_SEGMENT_MS: int = 100
-_SILENCE_DB: float = -120.0
-_MAX_SNR_DB: float = 99.0
-_ROBUST_PEAK_PERCENTILE: float = 99.0
-_NOISE_FLOOR_FRACTION: float = 0.05
-_NOISE_MARGIN_DB: float = 8.0
-_MAX_ADAPTIVE_THRESHOLD_DB: float = -25.0
-_MERGE_GAP_MS: float = 200.0
-_CLIP_RELATIVE_TOLERANCE: float = 2.0 ** -14
-_CLIP_ABSOLUTE_TOLERANCE: float = 1.0 / 32768.0
-_CLIP_MIN_RAIL_RATIO: float = 0.25
-_CLIP_MIN_RUN: int = 3
-
-# ── High-pass filter ──────────────────────────────────────────────────────────
-_HIGHPASS_ORDER: int = 5
-_HIGHPASS_PAD_SECONDS: float = 0.1
-
-# ── Noise reduction ───────────────────────────────────────────────────────────
-_NOISE_REDUCE_SKIP_SNR_DB: float = 45.0
-_NOISE_PROFILE_MIN_SECONDS: float = 0.3
-_NOISE_PROFILE_GUARD_FRAMES: int = 5
-_NOISE_PROFILE_MIN_RUN_FRAMES: int = 10
-_NOISE_FFT_SECONDS: float = 0.02
-_NOISE_FREQ_SMOOTH_HZ: float = 200.0
-
-# ── Noise gate ────────────────────────────────────────────────────────────────
-_GATE_CONTROL_MS: float = 1.0
-_GATE_DETECTOR_MS: float = 10.0
-_GATE_LOOKAHEAD_MS: float = 10.0
-_GATE_HOLD_MS: float = 80.0
-_GATE_ATTACK_MS: float = 3.0
-_GATE_RELEASE_MS: float = 150.0
-
-# ── Silence handling ──────────────────────────────────────────────────────────
-_MIN_PAUSE_KEPT_MS: float = 80.0
-_CROSSFADE_MS: float = 10.0
-_WINDOW_CUT_SEARCH_SECONDS: float = 2.0
-_WINDOW_CLIP_PENALTY: float = 50.0
-_WINDOW_LEVEL_WEIGHT: float = 0.005
-
-# ── Resampling (scipy fallback filter) ────────────────────────────────────────
-_RESAMPLE_HALF_TAPS: int = 64
-_RESAMPLE_PASSBAND: float = 0.95
-_RESAMPLE_KAISER_BETA: float = 12.0
-
-# ── Loudness ──────────────────────────────────────────────────────────────────
-_LOUDNESS_BLOCK_SECONDS: float = 0.4
-_LOUDNESS_BLOCK_OVERLAP: float = 0.75
-_LOUDNESS_ABSOLUTE_GATE_LUFS: float = -70.0
-_LOUDNESS_RELATIVE_GATE_LU: float = -10.0
-_LOUDNESS_OFFSET: float = -0.691
-_TRUE_PEAK_OVERLAP: int = 256
 _SAFE_PEAK: float = 10.0 ** (-0.1 / 20.0)
 _NORMALIZE_MODES: tuple[str, ...] = ("loudness", "peak")
-
-# ── Report thresholds ─────────────────────────────────────────────────────────
 _WARN_MIN_DURATION_S: float = 5.0
 _WARN_MAX_DURATION_S: float = 30.0
 _WARN_CLIPPED_RATIO: float = 1e-4
@@ -146,10 +95,6 @@ _WARN_LOW_SNR_DB: float = 20.0
 _WARN_MIN_SPEECH_RATIO: float = 0.5
 _WARN_QUIET_LUFS: float = -45.0
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Config and report dataclasses
-# ══════════════════════════════════════════════════════════════════════════════
 
 @dataclass
 class PreprocessConfig:
@@ -334,19 +279,6 @@ class VoiceReport:
 
 
 @dataclass
-class _LevelStats:
-    """Frame-level measurements shared by the detection steps."""
-
-    hop:            int
-    frame_rms:      np.ndarray
-    frame_db:       np.ndarray
-    noise_floor_db: float
-    speech_db:      float
-    snr_db:         float
-    voiced:         np.ndarray
-
-
-@dataclass
 class _PipelineResult:
     """Outcome of one pipeline run."""
 
@@ -354,10 +286,6 @@ class _PipelineResult:
     report:    VoiceReport
     degraded:  bool   # a requested step could not run; must not be cached
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Cache
-# ══════════════════════════════════════════════════════════════════════════════
 
 def _get_cache_dir() -> str:
     """Return the cache directory, creating it if needed.
@@ -528,10 +456,6 @@ def clear_cache() -> int:
     return removed
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-# Public API
-# ══════════════════════════════════════════════════════════════════════════════
-
 def preprocess(
     input_audio: bytes | str | os.PathLike,
     config: PreprocessConfig | None = None,
@@ -688,10 +612,6 @@ def _cache_store(cache_path: str | None, result: _PipelineResult) -> None:
         return
     _write_cache(cache_path, result.wav_bytes)
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Pipeline
-# ══════════════════════════════════════════════════════════════════════════════
 
 def _run_pipeline(
     input_bytes: bytes,
@@ -909,10 +829,6 @@ def _run_pipeline(
     return _PipelineResult(wav_bytes=buf.getvalue(), report=report, degraded=degraded)
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-# Decoding and measurement
-# ══════════════════════════════════════════════════════════════════════════════
-
 def _decode(input_bytes: bytes) -> tuple[np.ndarray, int]:
     """Decode file bytes to a ``(frames, channels)`` float64 array and its rate.
 
@@ -997,150 +913,6 @@ def _to_mono(data: np.ndarray) -> tuple[np.ndarray, str]:
     return mix, ""
 
 
-def _db(value: float) -> float:
-    """Amplitude to dB, floored at ``_SILENCE_DB``."""
-    if not value > 0.0:
-        return _SILENCE_DB
-    return max(_SILENCE_DB, 20.0 * math.log10(value))
-
-
-def _frame_levels(audio: np.ndarray, hop: int) -> tuple[np.ndarray, np.ndarray]:
-    """RMS and peak of consecutive ``hop``-sample frames (last one may be short)."""
-    n = len(audio)
-    n_frames = max(1, -(-n // hop))
-    padded = np.zeros(n_frames * hop, dtype=np.float64)
-    padded[:n] = audio
-    blocks = padded.reshape(n_frames, hop)
-    counts = np.full(n_frames, hop, dtype=np.float64)
-    counts[-1] = max(1, n - (n_frames - 1) * hop)
-    rms = np.sqrt((blocks ** 2).sum(axis=1) / counts)
-    return rms, np.abs(blocks).max(axis=1)
-
-
-def _frame_hop(sr: int) -> int:
-    """Samples per analysis frame."""
-    return max(1, int(round(sr * _FRAME_MS / 1000.0)))
-
-
-def _robust_peak(frame_peaks: np.ndarray) -> float:
-    """Peak level that ignores a stray click (99th percentile of frame peaks)."""
-    ref = float(np.percentile(frame_peaks, _ROBUST_PEAK_PERCENTILE))
-    return ref if ref > 0.0 else float(frame_peaks.max())
-
-
-def _level_stats(audio: np.ndarray, sr: int, threshold_db: float) -> _LevelStats:
-    """Frame levels, noise floor and a speech / silence decision per frame.
-
-    Levels are judged relative to a robust peak (99th percentile of the
-    per-frame peaks) so a single click cannot shift every threshold. The
-    speech threshold is ``threshold_db`` below that peak, raised to sit above
-    the noise floor when the recording is noisy, but never higher than
-    25 dB below the peak.
-    """
-    hop = _frame_hop(sr)
-    rms, peaks = _frame_levels(audio, hop)
-    ref = _robust_peak(peaks)
-    frame_db = 20.0 * np.log10(np.maximum(rms, 10.0 ** (_SILENCE_DB / 20.0)))
-
-    n_quiet = min(len(rms), max(3, int(len(rms) * _NOISE_FLOOR_FRACTION)))
-    quiet = np.sort(rms)[:n_quiet]
-    noise_floor_db = _db(float(np.sqrt(np.mean(quiet ** 2))))
-
-    ref_db = _db(ref)
-    threshold = max(
-        ref_db + threshold_db,
-        min(noise_floor_db + _NOISE_MARGIN_DB, ref_db + _MAX_ADAPTIVE_THRESHOLD_DB),
-    )
-    voiced = (frame_db > threshold) if ref > 0.0 else np.zeros(len(rms), dtype=bool)
-
-    if voiced.any():
-        speech_db = _db(float(np.sqrt(np.mean(rms[voiced] ** 2))))
-        snr_db = float(np.clip(speech_db - noise_floor_db, 0.0, _MAX_SNR_DB))
-    else:
-        speech_db, snr_db = _SILENCE_DB, 0.0
-
-    return _LevelStats(
-        hop=hop, frame_rms=rms, frame_db=frame_db, noise_floor_db=noise_floor_db,
-        speech_db=speech_db, snr_db=snr_db, voiced=voiced,
-    )
-
-
-def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
-    """``[start, end)`` index ranges of consecutive True values."""
-    if mask.size == 0:
-        return []
-    edges = np.diff(np.concatenate(([0], mask.astype(np.int8), [0])))
-    starts = np.flatnonzero(edges == 1)
-    ends = np.flatnonzero(edges == -1)
-    return list(zip(starts.tolist(), ends.tolist()))
-
-
-def _min_segment_frames(min_segment_ms: float) -> int:
-    """``min_segment_ms`` in analysis frames, at least one."""
-    return max(1, int(math.ceil(float(min_segment_ms) / _FRAME_MS)))
-
-
-def _speech_segments(voiced: np.ndarray, min_frames: int) -> list[tuple[int, int]]:
-    """Speech segments as ``[start, end)`` frame ranges.
-
-    Voiced runs separated by less than 200 ms belong to one phrase (stop
-    closures, short breaths). A phrase whose own span is shorter than
-    ``min_frames`` is a click, not speech, and is dropped. The span is
-    measured on the sound itself, never on the silence around it.
-    """
-    merge_gap = max(1, int(round(_MERGE_GAP_MS / _FRAME_MS)))
-    merged: list[list[int]] = []
-    for start, end in _runs(voiced):
-        if merged and start - merged[-1][1] < merge_gap:
-            merged[-1][1] = end
-        else:
-            merged.append([start, end])
-    return [(s, e) for s, e in merged if e - s >= min_frames]
-
-
-def _find_speech(
-    audio: np.ndarray, sr: int, threshold_db: float, min_segment_ms: float
-) -> list[tuple[int, int]]:
-    """Speech segments as ``[start, end)`` sample ranges."""
-    stats = _level_stats(audio, sr, threshold_db)
-    frames = _speech_segments(stats.voiced, _min_segment_frames(min_segment_ms))
-    return [(s * stats.hop, min(e * stats.hop, len(audio))) for s, e in frames]
-
-
-def _clipped_mask(data: np.ndarray) -> np.ndarray:
-    """Per-sample mask of flat-topped runs at either rail, any channel.
-
-    A run of three or more consecutive samples within one 16-bit step of the
-    channel's extreme is a clipped crest; a clean waveform touches its
-    extreme for a single sample. The two rails are judged separately because
-    converters, and DC removal after the fact, leave them at different
-    levels. A rail far below the other is not a rail at all (a one-sided
-    signal resting at zero) and is skipped.
-    """
-    if data.ndim == 1:
-        data = data[:, None]
-    mask = np.zeros(data.shape[0], dtype=bool)
-    for ch in range(data.shape[1]):
-        x = data[:, ch]
-        if x.size == 0:
-            continue
-        top, bottom = float(x.max()), float(x.min())
-        peak = max(abs(top), abs(bottom))
-        if peak <= 0.0:
-            continue
-        tolerance = max(peak * _CLIP_RELATIVE_TOLERANCE, _CLIP_ABSOLUTE_TOLERANCE)
-        rails = []
-        if top >= _CLIP_MIN_RAIL_RATIO * peak:
-            rails.append(x >= top - tolerance)
-        if -bottom >= _CLIP_MIN_RAIL_RATIO * peak:
-            rails.append(x <= bottom + tolerance)
-        for near in rails:
-            for start, end in _runs(near):
-                if end - start >= _CLIP_MIN_RUN:
-                    mask[start:end] = True
-    return mask
-
-
 def _measure(audio: np.ndarray, sr: int, channels: int, clipped_ratio: float) -> VoiceReport:
     """Measure a mono signal. Warnings are added by the caller."""
     stats = _level_stats(audio, sr, _DEFAULT_SILENCE_THRESHOLD_DB)
@@ -1204,468 +976,3 @@ def _quality_warnings(report: VoiceReport) -> list[str]:
             "long pauses make the clone slow and hesitant."
         )
     return out
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# DSP steps
-# ══════════════════════════════════════════════════════════════════════════════
-
-def _highpass(audio: np.ndarray, sr: int, cutoff_hz: float) -> np.ndarray:
-    """Zero-phase Butterworth high-pass.
-
-    Second-order sections keep the filter stable at high sample rates, where
-    the transfer-function form loses precision for an 80 Hz cutoff, and the
-    padding is sized to the filter's settling time rather than its tap count
-    so the first and last milliseconds are not disturbed.
-    """
-    from scipy.signal import butter, sosfiltfilt
-
-    sos = butter(_HIGHPASS_ORDER, cutoff_hz / (sr / 2.0), btype="high", output="sos")
-    padlen = min(len(audio) - 1, int(sr * _HIGHPASS_PAD_SECONDS))
-    return sosfiltfilt(sos, audio, padlen=padlen)
-
-
-def _noise_fft_size(sr: int) -> int:
-    """Power-of-two FFT size of about 20-40 ms at any sample rate."""
-    return 1 << max(8, int(math.ceil(math.log2(sr * _NOISE_FFT_SECONDS))))
-
-
-def _noise_profile(audio: np.ndarray, sr: int, stats: _LevelStats) -> np.ndarray | None:
-    """Collect the clip's noise-only samples, or None if there are too few.
-
-    Only stretches of at least 100 ms that sit at the noise floor count, and
-    50 ms next to speech is left out, so breaths, word tails and reverb do
-    not end up in the profile and get treated as noise.
-    """
-    near_speech = _dilate(stats.voiced, _NOISE_PROFILE_GUARD_FRAMES, _NOISE_PROFILE_GUARD_FRAMES)
-    at_floor = stats.frame_db <= stats.noise_floor_db + _NOISE_MARGIN_DB
-    hop = stats.hop
-    parts = [
-        audio[start * hop:min(end * hop, len(audio))]
-        for start, end in _runs(at_floor & ~near_speech)
-        if end - start >= _NOISE_PROFILE_MIN_RUN_FRAMES
-    ]
-    if not parts:
-        return None
-    noise = np.concatenate(parts)
-    if len(noise) < _NOISE_PROFILE_MIN_SECONDS * sr or not np.any(noise):
-        return None
-    return noise
-
-
-def _reduce_noise(
-    audio: np.ndarray, sr: int, noise: np.ndarray, strength: float, n_fft: int
-) -> np.ndarray:
-    """Stationary spectral gating against a measured noise profile.
-
-    Letting noisereduce estimate the noise from the whole clip (its default)
-    sets the threshold from the speech itself and attenuates quiet speech;
-    with a profile taken from the pauses only sound at the noise level is
-    touched. The mask is smoothed over 200 Hz rather than the library's
-    500 Hz: the wider smoothing averages each harmonic with the noise bins
-    next to it and turns the voice itself down by 0.5-1 dB, while 200 Hz
-    is still wide enough to keep the residue free of musical noise at the
-    strengths this pipeline uses.
-    """
-    import noisereduce as nr
-
-    # noisereduce rejects a smoothing width below one of its frequency steps.
-    smooth_hz = max(_NOISE_FREQ_SMOOTH_HZ, 2.0 * sr / n_fft)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        cleaned = nr.reduce_noise(
-            y=audio, sr=sr, y_noise=noise,
-            stationary=True, prop_decrease=strength, n_fft=n_fft,
-            freq_mask_smooth_hz=smooth_hz,
-        )
-    cleaned = np.asarray(cleaned, dtype=np.float64)
-    if cleaned.shape != audio.shape or not np.all(np.isfinite(cleaned)):
-        raise RuntimeError("noise reduction returned invalid audio")
-    return cleaned
-
-
-def _dilate(mask: np.ndarray, before: int, after: int) -> np.ndarray:
-    """Extend every True by ``before`` positions earlier and ``after`` later."""
-    n = len(mask)
-    cum = np.concatenate(([0], np.cumsum(mask.astype(np.int64))))
-    idx = np.arange(n)
-    lo = np.clip(idx - after, 0, n)
-    hi = np.clip(idx + before + 1, 0, n)
-    return (cum[hi] - cum[lo]) > 0
-
-
-def _noise_gate(
-    audio: np.ndarray, sr: int, threshold_db: float, range_db: float
-) -> np.ndarray:
-    """Downward expander with look-ahead, hold and attack / release smoothing.
-
-    The level detector is a 10 ms RMS measured relative to the clip's robust
-    peak, so a quiet take and a loud take of the same performance are gated
-    identically. Below the threshold the signal is turned down by at most
-    ``range_db``; it is never muted, so the room tone between words stays
-    continuous and soft consonants keep their place.
-    """
-    n = len(audio)
-    if n == 0 or range_db <= 0.0:
-        return audio
-    ref = _robust_peak(_frame_levels(audio, _frame_hop(sr))[1])
-    if ref <= 0.0:
-        return audio
-
-    hop = max(1, int(round(sr * _GATE_CONTROL_MS / 1000.0)))
-    win = max(hop, int(round(sr * _GATE_DETECTOR_MS / 1000.0)))
-    cum = np.concatenate(([0.0], np.cumsum(audio ** 2)))
-    centres = np.arange(0, n, hop)
-    lo = np.clip(centres - win // 2, 0, n)
-    hi = np.clip(centres + win // 2 + 1, 0, n)
-    power = (cum[hi] - cum[lo]) / np.maximum(hi - lo, 1)
-    level_db = 10.0 * np.log10(np.maximum(power, 1e-30) / (ref * ref))
-
-    per_ms = 1000.0 / sr * hop   # milliseconds per control step
-    is_open = _dilate(
-        level_db > threshold_db,
-        before=int(round(_GATE_LOOKAHEAD_MS / per_ms)),
-        after=int(round(_GATE_HOLD_MS / per_ms)),
-    )
-    target = np.where(is_open, 0.0, -abs(range_db))
-
-    attack = math.exp(-per_ms / _GATE_ATTACK_MS)
-    release = math.exp(-per_ms / _GATE_RELEASE_MS)
-    gain_db = np.empty(len(target))
-    current = float(target[0])
-    for i, goal in enumerate(target.tolist()):
-        coeff = attack if goal > current else release
-        current = goal + (current - goal) * coeff
-        gain_db[i] = current
-
-    gain = 10.0 ** (np.interp(np.arange(n), centres, gain_db) / 20.0)
-    return audio * gain
-
-
-def _fade_edges(audio: np.ndarray, fade: int) -> np.ndarray:
-    """Raised-cosine fade in and out so the clip starts and ends at zero."""
-    fade = min(fade, len(audio) // 2)
-    if fade < 1:
-        return audio
-    ramp = 0.5 - 0.5 * np.cos(np.pi * np.arange(fade) / fade)
-    out = audio.copy()
-    out[:fade] *= ramp
-    out[-fade:] *= ramp[::-1]
-    return out
-
-
-def _remove_silence(
-    audio: np.ndarray,
-    sr: int,
-    threshold_db: float,
-    min_segment_ms: int,
-    max_silence_kept_ms: int,
-    *,
-    trim_edges: bool = True,
-    shorten_pauses: bool = True,
-    edge_silence_ms: float | None = None,
-    segments: list[tuple[int, int]] | None = None,
-) -> np.ndarray:
-    """Trim the ends and / or shorten long pauses without touching speech.
-
-    Parameters
-    ----------
-    audio : np.ndarray
-        Mono signal.
-    sr : int
-        Sample rate in Hz.
-    threshold_db : float
-        Speech threshold in dB relative to the clip's peak.
-    min_segment_ms : int
-        Isolated bursts shorter than this are clicks and count as silence.
-    max_silence_kept_ms : int
-        Pauses longer than this are shortened to it (floor: 80 ms). The
-        first half is kept after the preceding word and the second half
-        before the next one, joined by a 10 ms crossfade inside the silence.
-    trim_edges : bool
-        Cut leading and trailing silence down to ``edge_silence_ms``.
-    shorten_pauses : bool
-        Shorten internal pauses.
-    edge_silence_ms : float, optional
-        Silence kept at each end; half of the kept pause when None.
-    segments : list[tuple[int, int]], optional
-        Speech sample ranges from ``_find_speech`` when already computed.
-
-    Returns
-    -------
-    np.ndarray
-        The edited signal; the input itself when no speech was found.
-    """
-    if segments is None:
-        segments = _find_speech(audio, sr, threshold_db, min_segment_ms)
-    if not segments:
-        return audio
-
-    n = len(audio)
-    keep = int(sr * max(float(max_silence_kept_ms), _MIN_PAUSE_KEPT_MS) / 1000.0)
-    if edge_silence_ms is None:
-        edge = keep // 2
-    else:
-        edge = int(sr * max(0.0, float(edge_silence_ms)) / 1000.0)
-    start = max(0, segments[0][0] - edge) if trim_edges else 0
-    end = min(n, segments[-1][1] + edge) if trim_edges else n
-
-    if not shorten_pauses or len(segments) < 2:
-        return audio[start:end]
-
-    xfade = min(int(sr * _CROSSFADE_MS / 1000.0), keep // 2)
-    pieces: list[np.ndarray] = []
-    overlaps: list[int] = []
-    cursor = start
-    for (_, prev_end), (next_start, _) in zip(segments[:-1], segments[1:]):
-        gap = next_start - prev_end
-        if gap <= keep:
-            continue
-        # Keep ``keep`` samples of the pause in total: half after the word
-        # that ends, half before the word that starts. The crossfade lies in
-        # the middle of what is kept, so it never reaches speech.
-        overlap = max(0, min(xfade, gap - keep))
-        half = (keep + overlap) // 2
-        pieces.append(audio[cursor:prev_end + half])
-        overlaps.append(overlap)
-        cursor = next_start - half
-    pieces.append(audio[cursor:end])
-    return _crossfade_concat(pieces, overlaps)
-
-
-def _crossfade_concat(pieces: list[np.ndarray], overlaps: list[int]) -> np.ndarray:
-    """Join ``pieces``, overlapping each joint by ``overlaps[i]`` samples."""
-    out = pieces[0].astype(np.float64, copy=True)
-    for piece, overlap in zip(pieces[1:], overlaps):
-        overlap = min(overlap, len(out), len(piece))
-        if overlap > 0:
-            ramp = (np.arange(overlap) + 0.5) / overlap
-            mixed = out[-overlap:] * (1.0 - ramp) + piece[:overlap] * ramp
-            out = np.concatenate((out[:-overlap], mixed, piece[overlap:]))
-        else:
-            out = np.concatenate((out, piece))
-    return out
-
-
-def _best_window(
-    stats: _LevelStats,
-    n_samples: int,
-    window: int,
-    pad: int,
-    min_frames: int,
-    clipped_mask: np.ndarray | None,
-) -> tuple[int, int] | None:
-    """Pick the ``window``-sample stretch with the most clean speech.
-
-    Candidate windows start just before a phrase begins and end after the
-    last phrase that fits, so neither edge lands inside a word. Each is
-    scored by how much of it is speech, with a heavy penalty for clipped
-    samples and a small bonus for louder (closer, cleaner) speech.
-
-    Returns
-    -------
-    tuple[int, int] or None
-        ``(start, end)`` in samples, or None when the clip is not longer than
-        the window or holds no speech.
-    """
-    if window <= 0 or n_samples <= window:
-        return None
-    segments = _speech_segments(stats.voiced, min_frames)
-    if not segments:
-        return None
-
-    hop = stats.hop
-    n_frames = len(stats.voiced)
-    voiced_cum = np.concatenate(([0], np.cumsum(stats.voiced.astype(np.int64))))
-    power_cum = np.concatenate(([0.0], np.cumsum(np.where(stats.voiced, stats.frame_rms ** 2, 0.0))))
-    clip_cum = None
-    if clipped_mask is not None and len(clipped_mask) == n_samples and clipped_mask.any():
-        clip_cum = np.concatenate(([0], np.cumsum(clipped_mask.astype(np.int64))))
-
-    ends = [min(n_samples, e * hop + pad) for _, e in segments]
-    best: tuple[int, int] | None = None
-    best_score = -math.inf
-    for index, (seg_start, _) in enumerate(segments):
-        start = max(0, seg_start * hop - pad)
-        limit = min(n_samples, start + window)
-        fitting = [e for e in ends[index:] if e <= limit]
-        if fitting:
-            end = fitting[-1]
-        else:
-            # One phrase is longer than the window: cut at its quietest
-            # moment near the end rather than at an arbitrary sample.
-            f_hi = min(n_frames, limit // hop)
-            f_lo = max(seg_start + 1, f_hi - int(_WINDOW_CUT_SEARCH_SECONDS * 1000.0 / _FRAME_MS))
-            if f_hi > f_lo:
-                end = (f_lo + int(np.argmin(stats.frame_db[f_lo:f_hi])) + 1) * hop
-            else:
-                end = limit
-            end = min(end, n_samples)
-        if end <= start:
-            continue
-
-        f0, f1 = start // hop, min(n_frames, -(-end // hop))
-        speech_frames = int(voiced_cum[f1] - voiced_cum[f0])
-        if speech_frames == 0:
-            continue
-        score = speech_frames * hop / float(window)
-        level_db = 10.0 * math.log10(
-            max(float(power_cum[f1] - power_cum[f0]) / speech_frames, 1e-30)
-        )
-        score += _WINDOW_LEVEL_WEIGHT * float(np.clip(level_db - stats.speech_db, -12.0, 12.0))
-        if clip_cum is not None:
-            score -= _WINDOW_CLIP_PENALTY * float(clip_cum[end] - clip_cum[start]) / (end - start)
-        if score > best_score + 1e-9:
-            best_score, best = score, (start, end)
-    return best
-
-
-def _resample(audio: np.ndarray, sr: int, target_sr: int) -> np.ndarray:
-    """High-quality band-limited resampling (soxr VHQ, else scipy polyphase).
-
-    The scipy path designs its own anti-alias filter: ``resample_poly``'s
-    default is only 20 taps per phase and lets content just above the new
-    Nyquist fold back at about -10 dB.
-    """
-    try:
-        import soxr
-        return np.asarray(soxr.resample(audio, sr, target_sr, quality="VHQ"), dtype=np.float64)
-    except ImportError:
-        from scipy.signal import firwin, resample_poly
-
-        divisor = math.gcd(int(sr), int(target_sr))
-        up, down = int(target_sr) // divisor, int(sr) // divisor
-        rate = max(up, down)
-        taps = firwin(
-            2 * _RESAMPLE_HALF_TAPS * rate + 1,
-            _RESAMPLE_PASSBAND / rate,
-            window=("kaiser", _RESAMPLE_KAISER_BETA),
-        )
-        return resample_poly(audio, up, down, window=taps)
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Level
-# ══════════════════════════════════════════════════════════════════════════════
-
-def _k_weighting_response(freqs: np.ndarray, sr: int) -> np.ndarray:
-    """Frequency response of the BS.1770 K-weighting pre-filter at ``freqs``."""
-    z = np.exp(-2j * np.pi * freqs / sr)
-
-    def biquad(b: tuple[float, float, float], a: tuple[float, float, float]) -> np.ndarray:
-        return (b[0] + b[1] * z + b[2] * z * z) / (a[0] + a[1] * z + a[2] * z * z)
-
-    # High shelf: +4 dB above 1.5 kHz, Q = 1/sqrt(2)
-    amp = 10.0 ** (4.0 / 40.0)
-    w0 = 2.0 * math.pi * 1500.0 / sr
-    alpha = math.sin(w0) / (2.0 / math.sqrt(2.0))
-    cos_w0, root = math.cos(w0), 2.0 * math.sqrt(amp) * alpha
-    shelf = biquad(
-        (amp * ((amp + 1) + (amp - 1) * cos_w0 + root),
-         -2 * amp * ((amp - 1) + (amp + 1) * cos_w0),
-         amp * ((amp + 1) + (amp - 1) * cos_w0 - root)),
-        ((amp + 1) - (amp - 1) * cos_w0 + root,
-         2 * ((amp - 1) - (amp + 1) * cos_w0),
-         (amp + 1) - (amp - 1) * cos_w0 - root),
-    )
-    # High-pass: 38 Hz, Q = 0.5
-    w0 = 2.0 * math.pi * 38.0 / sr
-    alpha = math.sin(w0) / (2.0 * 0.5)
-    cos_w0 = math.cos(w0)
-    highpass = biquad(
-        ((1 + cos_w0) / 2, -(1 + cos_w0), (1 + cos_w0) / 2),
-        (1 + alpha, -2 * cos_w0, 1 - alpha),
-    )
-    return shelf * highpass
-
-
-def _loudness_numpy(audio: np.ndarray, sr: int) -> float:
-    """ITU-R BS.1770 integrated loudness using numpy only.
-
-    The K-weighting is applied in the frequency domain, then 400 ms blocks
-    with 75 % overlap are gated at -70 LUFS absolute and -10 LU relative.
-    Clips shorter than one block are measured ungated.
-    """
-    n = len(audio)
-    if n == 0:
-        return -math.inf
-    size = 1 << int(math.ceil(math.log2(max(n, 2))))
-    spectrum = np.fft.rfft(audio, size)
-    spectrum *= _k_weighting_response(np.fft.rfftfreq(size, 1.0 / sr), sr)
-    weighted = np.fft.irfft(spectrum, size)[:n]
-
-    block = int(round(_LOUDNESS_BLOCK_SECONDS * sr))
-    if n < block:
-        mean_square = np.array([float(np.mean(weighted ** 2))])
-    else:
-        step = max(1, int(round(block * (1.0 - _LOUDNESS_BLOCK_OVERLAP))))
-        cum = np.concatenate(([0.0], np.cumsum(weighted ** 2)))
-        starts = np.arange(0, n - block + 1, step)
-        mean_square = (cum[starts + block] - cum[starts]) / block
-
-    with np.errstate(divide="ignore"):
-        block_lufs = _LOUDNESS_OFFSET + 10.0 * np.log10(mean_square)
-    gated = mean_square[block_lufs > _LOUDNESS_ABSOLUTE_GATE_LUFS]
-    if gated.size == 0:
-        return -math.inf
-    relative = _LOUDNESS_OFFSET + 10.0 * math.log10(float(gated.mean())) + _LOUDNESS_RELATIVE_GATE_LU
-    gated = mean_square[(block_lufs > _LOUDNESS_ABSOLUTE_GATE_LUFS) & (block_lufs > relative)]
-    if gated.size == 0:
-        return -math.inf
-    return _LOUDNESS_OFFSET + 10.0 * math.log10(float(gated.mean()))
-
-
-def _integrated_loudness(audio: np.ndarray, sr: int) -> float:
-    """Integrated loudness in LUFS; ``-inf`` for silence.
-
-    Uses pyloudnorm when it is installed and the clip is at least one
-    400 ms block long, otherwise the numpy implementation above.
-    """
-    if audio.size == 0 or not np.any(audio):
-        return -math.inf
-    if len(audio) >= int(round(_LOUDNESS_BLOCK_SECONDS * sr)) + 1:
-        try:
-            import pyloudnorm
-
-            with warnings.catch_warnings(), np.errstate(divide="ignore", invalid="ignore"):
-                warnings.simplefilter("ignore")
-                value = float(pyloudnorm.Meter(sr).integrated_loudness(audio))
-            return value if not math.isnan(value) else -math.inf
-        except ImportError:
-            pass
-        except Exception as exc:   # fall back rather than lose the level step
-            logger.debug("[Preprocess] pyloudnorm failed (%s); using numpy loudness.", exc)
-    return _loudness_numpy(audio, sr)
-
-
-def _normalize_loudness(
-    audio: np.ndarray, sr: int, target_lufs: float, ceiling_dbfs: float
-) -> tuple[np.ndarray, float | None, bool]:
-    """Apply one static gain to reach ``target_lufs`` under a true-peak ceiling.
-
-    The dynamics are never altered: when the target would push the true peak
-    above ``ceiling_dbfs`` the gain is lowered instead of limiting.
-
-    Returns
-    -------
-    tuple[np.ndarray, float | None, bool]
-        The scaled signal, the gain applied in dB (None for silence, signal
-        unchanged) and whether the ceiling reduced the gain.
-    """
-    loudness = _integrated_loudness(audio, sr)
-    if not math.isfinite(loudness):
-        return audio, None, False
-    gain_db = float(target_lufs) - loudness
-    headroom_db = float(ceiling_dbfs) - _db(true_peak(audio, sr, overlap=_TRUE_PEAK_OVERLAP))
-    limited = gain_db > headroom_db
-    if limited:
-        gain_db = headroom_db
-    return audio * 10.0 ** (gain_db / 20.0), gain_db, limited
-
-
-def _normalize_peak(audio: np.ndarray, target_dbfs: float) -> np.ndarray:
-    """Scale so the sample peak sits at ``target_dbfs`` (legacy "peak" mode)."""
-    peak = float(np.max(np.abs(audio))) if audio.size else 0.0
-    if peak == 0.0:
-        return audio
-    return audio * (10.0 ** (target_dbfs / 20.0) / peak)

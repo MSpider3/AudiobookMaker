@@ -49,7 +49,7 @@ An end-to-end AI audiobook generator with a **Gradio web UI** and a **Headless C
 - **Preview mode** — See chapter list with character + word counts before committing to a full audiobook run.
 - **Pronunciation fixes** — Upload a `.txt` file with `search==replace` pairs to fix how the TTS pronounces specific words.
 - **True Multi-GPU Parallel Utilization (`GPUPoolManager`)** — Automatically detects all available GPUs (e.g. Kaggle T4 × 2) and assigns dedicated model instances per GPU. Enables true simultaneous work-stealing parallel execution across GPUs (with VRAM safety guards) for up to 2× speedups without OOMs.
-- **Fast Diagnostic Pre-Run Verification** — Included `scripts/colab_prerun_check.py` and `scripts/kaggle_prerun_check.py` run in <5 seconds to verify GPU allocation, VRAM limits, Rust compilation status, and GPU pool dispatch before loading heavy TTS model weights.
+- **Fast Diagnostic Pre-Run Verification** — `scripts/prerun_check.py` runs in <5 seconds to verify GPU allocation, VRAM limits, Rust compilation status, and GPU pool dispatch before loading heavy TTS model weights.
 - **INT8 Quantization Support (`--quantization int8`)** — 8-bit model quantization via `bitsandbytes` reduces VRAM consumption by ~50% for memory-constrained environments.
 - **Cover Image Embedding CLI Tool (`--embed-cover-only`)** — Instantly inject cover image artwork and ID3 tags into existing output audio files without running TTS generation.
 - **Multi-Format Subtitle & Timed Lyrics Export** — Generates `.lrc` timed lyrics, `.srt` subtitles, and `.vtt` WebVTT files for sync with Audiobookshelf and media players.
@@ -101,8 +101,7 @@ AudiobookMaker/
 │   ├── AudiobookMaker_Colab.ipynb        ← Google Colab notebook (full pipeline, shareable link)
 │   └── AudiobookMaker_Kaggle.ipynb       ← Kaggle notebook (dual-GPU T4x2 support, shareable link)
 ├── scripts/
-│   ├── colab_prerun_check.py             ← Colab diagnostic check (<5s)
-│   ├── kaggle_prerun_check.py            ← Kaggle diagnostic check (<5s)
+│   ├── prerun_check.py                   ← Colab and Kaggle diagnostic check (<5s)
 │   ├── combine_book.py                   ← Join chapters downloaded in parts into one audiobook (needs only Python + FFmpeg)
 │   └── lrc_to_srt_converter.py           ← Convert .lrc files to .srt
 ├── audiobook_rust/                       ← Rust PyO3 extension: sentence splitting, text cleaning, mastering
@@ -126,7 +125,7 @@ AudiobookMaker/
     ├── extractor_engine.py               ← EPUB conversion (with epub_sections, book_matter, text_normalizer)
     ├── pdf_extractor.py, office_extractor.py, html_extractor.py, mobi_extractor.py  ← One file per other format
     ├── chapter_plan.py                   ← Finds the chapters of books without a contents list
-    ├── voice_preprocessor.py             ← Reference-voice cleaning pipeline
+    ├── voice_preprocessor.py             ← Reference-voice cleaning pipeline (steps: voice_filters.py, measurements: voice_levels.py)
     ├── gpu_pool.py                       ← GPU detection, provider pool, device dispatch
     ├── filename_sanitizer.py             ← Cross-platform, Audiobookshelf-compatible filenames
     ├── text_processing.py                ← Sentence splitting + normalisation (Rust or NLTK)
@@ -505,7 +504,7 @@ You can run AudiobookMaker entirely in cloud notebooks — no local GPU or insta
 2. **Enable a GPU runtime:** Go to **Runtime → Change runtime type → T4 GPU** → Save.
 3. **Run pre-run diagnostics (optional but recommended):**
    ```python
-   !python scripts/colab_prerun_check.py
+   !python scripts/prerun_check.py
    ```
 4. **Run all notebook cells in order.** "Make the audiobook" installs dependencies, compiles the Rust PyO3 extension, launches the background FastAPI server and gives a public `gradio.live` link.
 
@@ -517,7 +516,7 @@ You can run AudiobookMaker entirely in cloud notebooks — no local GPU or insta
    - **Internet:** Toggle **ON** (required to clone repo and download models).
 3. **Run pre-run diagnostics:**
    ```python
-   !python scripts/kaggle_prerun_check.py
+   !python scripts/prerun_check.py
    ```
    *Verifies both T4 GPUs, VRAM metrics, PyO3 bindings, and multi-GPU pool dispatch in <5 seconds.*
 4. **Run all notebook cells** to start the FastAPI server and launch the Gradio Web UI link.
@@ -811,7 +810,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
 ### 🚀 Kaggle Dual-GPU Support & Pre-Run Diagnostics
 - **Kaggle Notebook (`notebooks/AudiobookMaker_Kaggle.ipynb`)**: Native Kaggle setup supporting GPU T4x2 dual-GPU parallel execution.
-- **Fast Diagnostic Checkers**: Added `scripts/colab_prerun_check.py` and `scripts/kaggle_prerun_check.py` to test hardware, PyO3 bindings, and GPU pool dispatch in under 5 seconds before loading model weights.
+- **Fast Diagnostic Checkers**: Added `scripts/prerun_check.py` to test hardware, PyO3 bindings, and GPU pool dispatch in under 5 seconds before loading model weights.
 
 ### 🎨 CLI Cover Art Injector & INT8 Quantization
 - **Cover Embedding Tool**: `--embed-cover-only` flag allows instant injection of cover art and ID3 metadata into existing audio files without triggering model load.

@@ -52,7 +52,7 @@ audiobook_factory/      # Core library
   tts_providers/        # Provider plugin interface
     base_tts_provider.py
     qwen_provider.py
-  voice_preprocessor.py # 7-step audio cleaning
+  voice_preprocessor.py # 7-step audio cleaning (voice_filters.py, voice_levels.py)
 audiobook_rust/         # Optional PyO3 Rust extension (maturin)
 tests/                  # pytest suite
 ```

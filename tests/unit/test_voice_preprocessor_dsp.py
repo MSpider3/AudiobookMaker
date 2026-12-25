@@ -35,6 +35,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 import audiobook_factory.voice_preprocessor as vp
+from audiobook_factory import voice_filters, voice_levels
 
 _SR: int = 24000
 _PEAK: float = 0.5
@@ -172,7 +173,7 @@ class TestSilenceHandling:
         click = _tone(0.02, 3000.0, 0.8, ramp_s=0.002)
         x = np.concatenate([_silence(1.0), click, _silence(1.0), _burst(1.0), _silence(1.0)])
 
-        y = vp._remove_silence(x, _SR, -40.0, min_segment_ms, 500)
+        y = voice_filters._remove_silence(x, _SR, -40.0, min_segment_ms, 500)
 
         kept = _band_energy(y, _SR, 2500, 3500) / _band_energy(x, _SR, 2500, 3500)
         assert kept < 1e-6, f"{kept:.3f} of the click's energy survived"
@@ -184,7 +185,7 @@ class TestSilenceHandling:
         fricative = _tone(0.06, 5000.0, _PEAK * 10 ** (-46 / 20))
         x = np.concatenate([_silence(1.0), fricative, _burst(1.0), _silence(1.0)])
 
-        y = vp._remove_silence(x, _SR, -40.0, 300, 500)
+        y = voice_filters._remove_silence(x, _SR, -40.0, 300, 500)
 
         kept = _band_energy(y, _SR, 4500, 5500) / _band_energy(x, _SR, 4500, 5500)
         assert kept > 0.99, f"only {kept:.3f} of the soft onset survived"
@@ -194,7 +195,7 @@ class TestSilenceHandling:
         burst = _burst(0.5, ramp_s=0.0)
         x = np.concatenate([_silence(1.0), burst, _silence(1.0), burst, _silence(1.0)])
 
-        y = vp._remove_silence(x, _SR, -40.0, 300, 0)
+        y = voice_filters._remove_silence(x, _SR, -40.0, 300, 0)
 
         kept = np.sum(y ** 2) / np.sum(x ** 2)
         assert kept > 0.9999, f"{(1 - kept) * 100:.2f}% of the speech energy was cut"
@@ -206,7 +207,7 @@ class TestSilenceHandling:
         x = np.concatenate([_silence(0.5), _burst(0.8), _silence(0.8), word,
                             _silence(0.8), _burst(0.8), _silence(0.5)])
 
-        y = vp._remove_silence(x, _SR, -40.0, 100, 300)
+        y = voice_filters._remove_silence(x, _SR, -40.0, 100, 300)
 
         assert np.sum(y ** 2) > 0.9999 * np.sum(x ** 2)
 
@@ -339,7 +340,7 @@ class TestNoiseGate:
         x = carrier.copy()
         x[_SR:2 * _SR] += _burst(1.0, ramp_s=0.0)   # abrupt word on a steady bed
 
-        y = vp._noise_gate(x, _SR, -45.0, 12.0)
+        y = voice_filters._noise_gate(x, _SR, -45.0, 12.0)
 
         closed = np.r_[0:int(0.9 * _SR), int(2.2 * _SR):3 * _SR]
         usable = closed[np.abs(carrier[closed]) > 5e-4]
@@ -545,7 +546,7 @@ class TestLevel:
     def test_numpy_loudness_matches_pyloudnorm(self, sr):
         x = _speech(sr=sr) + _noise(len(_speech(sr=sr)), 0.003)
         for gain in (1.0, 0.1):
-            assert vp._loudness_numpy(x * gain, sr) == pytest.approx(_lufs(x * gain, sr), abs=0.2)
+            assert voice_levels._loudness_numpy(x * gain, sr) == pytest.approx(_lufs(x * gain, sr), abs=0.2)
 
     def test_target_is_reached_without_pyloudnorm(self, monkeypatch):
         cfg = vp.PreprocessConfig()
