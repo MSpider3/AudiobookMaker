@@ -4,58 +4,95 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Sequence
 
 from .narration_rules import classify
 
-_STYLE: ContextVar[str | None] = ContextVar("narration_delivery", default=None)
+# A style, or a style with the words to stress: ``("neutral", ["second"])``.
+Direction = str | tuple[str | None, list[str]]
+
+_DIRECTIONS: ContextVar[Direction | dict[str, Direction] | None] = ContextVar("narration_delivery", default=None)
+_MAX_STRESSED_WORDS = 3
+_MAX_STRESSES = 3
 
 
 @contextmanager
-def delivery_scope(style: str) -> Iterator[None]:
-    """Keep one split line's direction through synthesis and verification retries."""
-    token = _STYLE.set(style)
+def delivery_scope(directions: Direction | dict[str, Direction] | None) -> Iterator[None]:
+    """Direct every line spoken inside, or each line of a batch by its text, through retries."""
+    token = _DIRECTIONS.set(directions)
     try:
         yield
     finally:
-        _STYLE.reset(token)
+        _DIRECTIONS.reset(token)
+
+
+def current_directions() -> Direction | dict[str, Direction] | None:
+    """Return the active scope, so an engine in another process can enter it too."""
+    return _DIRECTIONS.get()
+
+
+def emphasis_words(text: str, spans: Iterable[Sequence[int]]) -> list[str]:
+    """Return short stressed phrases. Longer italics are thoughts, and capitalised ones are titles."""
+    found = []
+    for start, end in spans:
+        phrase = text[start:end].strip(" \t\n.,;:!?—–-\"'“”‘’")
+        words = phrase.split()
+        if not 1 <= len(words) <= _MAX_STRESSED_WORDS or '"' in phrase:
+            continue
+        if len(words) > 1 and all(word[0].isupper() for word in words):
+            continue
+        if phrase not in found:
+            found.append(phrase)
+    return found[:_MAX_STRESSES]
+
+
+def with_emphasis(style: str | None, text: str, spans: Iterable[Sequence[int]]) -> Direction | None:
+    """Add stressed words to a style. A line without any keeps its plain style and cache key."""
+    words = emphasis_words(text, spans)
+    return (style, words) if words else style
 
 
 # IndexTTS order: happy, angry, sad, afraid, disgusted, melancholic, surprised, calm.
 _EMOTIONS = {
     "soft": (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35),
     "tense": (0.0, 0.18, 0.0, 0.14, 0.0, 0.0, 0.0, 0.0),
+    "angry": (0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
     "projected": (0.0, 0.22, 0.0, 0.0, 0.0, 0.0, 0.18, 0.0),
 }
 
 _QWEN_DIRECTIONS = {
     "soft": "Use a softer delivery while keeping the same speaker.",
     "tense": "Use a restrained, tense delivery while keeping the same speaker.",
+    "angry": "Speak with open anger, sharp, clipped and forceful, while keeping the same speaker.",
     "projected": "Project the voice more strongly while keeping the same speaker.",
 }
 
 
-def _dialogue_style(text: str) -> str:
-    inherited = _STYLE.get()
-    if inherited == "neutral":
-        return "neutral"
-    if inherited is not None and inherited in _EMOTIONS:
-        return inherited
-    role, style = classify(text)
-    return style if role == "dialogue" else "neutral"
+def _direction(text: str) -> tuple[str, list[str]]:
+    """Return the style of one line and the words to stress in it."""
+    scoped = _DIRECTIONS.get()
+    if isinstance(scoped, dict):
+        scoped = scoped.get(text)
+    style, words = (scoped, []) if scoped is None or isinstance(scoped, str) else scoped
+    if style != "neutral" and style not in _EMOTIONS:
+        role, style = classify(text)
+        style = style if role == "dialogue" else "neutral"
+    return style, [word for word in words if word in text]
 
 
 def index_emotion(text: str) -> list[float] | None:
     """Return a fresh emotion vector for dialogue with a delivery cue."""
-    vector = _EMOTIONS.get(_dialogue_style(text))
+    vector = _EMOTIONS.get(_direction(text)[0])
     return list(vector) if vector is not None else None
 
 
 def qwen_instructions(texts: list[str], base: str) -> list[str]:
     """Return one delivery instruction per text in synthesis order."""
-    prefix = f"{base} " if base else ""
     instructions = []
     for text in texts:
-        direction = _QWEN_DIRECTIONS.get(_dialogue_style(text))
-        instructions.append(prefix + direction if direction is not None else base)
+        style, words = _direction(text)
+        parts = [base, _QWEN_DIRECTIONS.get(style, "")]
+        if words:
+            parts.append("Put clear vocal stress on " + " and ".join(f'"{word}"' for word in words) + ".")
+        instructions.append(" ".join(part for part in parts if part))
     return instructions

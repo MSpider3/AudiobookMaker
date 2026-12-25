@@ -6,9 +6,8 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
-from .narration_rules import _ATTRIBUTION, _QUOTE, _TITLES
+from .narration_rules import _ATTRIBUTION, _QUOTE, _TITLES, STYLES
 
-_STYLES: frozenset[str] = frozenset({"neutral", "soft", "projected", "tense"})
 _SPEAKER: re.Pattern[str] = re.compile(r"[^\W\d_][\w .'’\-]{0,39}")
 _MAX_SPEAKERS: int = 64
 _MAX_NOTES_PER_SCOPE: int = 4
@@ -34,7 +33,7 @@ _NON_NAMES: frozenset[str] = frozenset({
 
 
 def _is_style(value: object) -> bool:
-    return isinstance(value, str) and value in _STYLES
+    return isinstance(value, str) and value in STYLES
 
 
 def _is_speaker(value: object) -> bool:

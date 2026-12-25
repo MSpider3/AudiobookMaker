@@ -43,7 +43,7 @@ class NarrationPlanTests(unittest.TestCase):
         self.assertEqual(segments[1]["pause_after_ms"], 2000)
         dialogue = segments[2:5]
         self.assertEqual([segment["role"] for segment in dialogue], ["dialogue"] * 3)
-        self.assertEqual([segment["style"] for segment in dialogue], ["soft", "tense", "neutral"])
+        self.assertEqual([segment["style"] for segment in dialogue], ["soft", "angry", "neutral"])
         self.assertEqual([segment["pause_after_ms"] for segment in dialogue[:2]], [300, 300])
 
 

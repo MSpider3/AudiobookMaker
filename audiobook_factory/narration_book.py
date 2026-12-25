@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .chunk_planner import SpeechChunk, plan_chunks
 from .config import AudiobookConfig
+from .narration_delivery import Direction
 from .narration_memory import infer_speaker
 from .narration_plan import plan
 from .narration_render import validate_rows
@@ -188,7 +189,7 @@ def _match_speech(previous: list[str], hashes: list[str], pinned: set[int]) -> d
 
 
 def reconcile_cache(path: Path, chapter: int, stored: str, current: str, voice: str,
-                    chunks: list[NarratedChunk], styles: list[str | None] | None,
+                    chunks: list[NarratedChunk], styles: list[Direction | None] | None,
                     max_len: int, redo: list[int] | None, *,
                     key_file: Path, edited: Iterable[int] = ()) -> tuple[bool, dict[int, int]]:
     """Keep speech whose text, voice and style are unchanged, moving it when a split shifts later chunks.

@@ -95,6 +95,7 @@ def main(argv: list[str]) -> int:
     sys.stdout = sys.stderr
 
     from audiobook_factory.config import AudiobookConfig
+    from audiobook_factory.narration_delivery import delivery_scope
     from audiobook_factory.tts_providers.registry import provider_class
 
     cls = provider_class(engine)
@@ -112,7 +113,8 @@ def main(argv: list[str]) -> int:
             if provider is None:
                 provider = cls.create_for_device(device, config, dtype_override=dtype)
             provider.config = config
-            result = getattr(provider, method)(*decode(request.get("args") or []), **decode(request.get("kwargs") or {}))
+            with delivery_scope(request.get("directions")):
+                result = getattr(provider, method)(*decode(request.get("args") or []), **decode(request.get("kwargs") or {}))
             reply = {"ok": True, "result": encode(result), "batch_size_limit": getattr(provider, "batch_size_limit", None)}
         except Exception as exc:
             traceback.print_exc()

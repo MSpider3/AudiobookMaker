@@ -10,10 +10,10 @@ from hashlib import sha256
 from pathlib import Path
 
 from .config import AudiobookConfig, validate
-from .narration_delivery import delivery_scope
+from .narration_delivery import delivery_scope, with_emphasis
+from .narration_rules import STYLES
 from .narration_plan import plan_file
 
-_STYLES = ("neutral", "soft", "tense", "projected")
 _INVALID = {"analysis_unavailable", "missing_audio", "unreadable_audio", "empty_audio", "nonfinite_audio", "silent"}
 
 
@@ -39,7 +39,7 @@ def validate_rows(rows: list[dict], edits: list[dict]) -> list[dict]:
         for key in ("style", "pause_after_ms", "takes", "take", "spoken_text", "speaker"):
             if key in edit:
                 row[key] = edit[key]
-        if row["style"] not in _STYLES or not isinstance(row.get("speaker", ""), str):
+        if row["style"] not in STYLES or not isinstance(row.get("speaker", ""), str):
             raise ValueError(f"Invalid direction at {row['id']}")
         for key, low, high in (("pause_after_ms", 0, 10000), ("takes", 1, 3),
                                ("take", 1, row.get("takes", 1))):
@@ -58,9 +58,11 @@ def _voice(base: AudiobookConfig, palette: Path | None, style: str) -> Audiobook
             raise ValueError("Use Qwen Base for a reference palette")
         if not (palette / "neutral.wav").is_file():
             raise ValueError("Missing neutral.wav in palette")
-        if style not in _STYLES:
+        if style not in STYLES:
             raise ValueError("Unknown palette style")
         wav = palette / f"{style}.wav"
+        if style == "angry" and not wav.is_file():
+            wav = palette / "tense.wav"
         if not wav.is_file():
             wav = palette / "neutral.wav"
         base = replace(base, voice_preset="", voice_file=str(wav), voice_transcript="")
@@ -135,9 +137,12 @@ def render(rows: list[dict], settings: dict, work: Path, *, palette: Path | None
         text = _prepare_speech_text(row.get("spoken_text", row["text"]), config,
                                     contextual="spoken_text" not in row)
         candidates = []
-        with delivery_scope(style):
+        direction = style
+        if (config.tts_options or {}).get("dialogue_delivery") == "directed":
+            direction = with_emphasis(style, row["text"], row.get("emphasis") or ())
+        with delivery_scope(direction):
             for take in range(1, row.get("takes", 1) + 1):
-                key = json.dumps(["v1", row["id"], text, style, fingerprint, take])
+                key = json.dumps(["v1", row["id"], text, direction, fingerprint, take])
                 path = work / (sha256(key.encode()).hexdigest() + ".wav")
                 attempt = config
                 if take > 1 and config.seed is not None and int(config.seed) >= 0:
@@ -176,7 +181,7 @@ def main() -> None:
     protected = [args.source, args.settings, args.script, args.room_tone, base.voice_file,
                  base.voice_preset, base.tts_options.get("emo_audio_prompt")]
     if args.palette:
-        protected.extend(args.palette / f"{style}.wav" for style in _STYLES)
+        protected.extend(args.palette / f"{style}.wav" for style in STYLES)
     targets = {args.output.resolve(), (work / "report.json").resolve()}
     if any(Path(path).resolve() in targets for path in protected if path):
         parser.error("use separate files for inputs, output and work report")

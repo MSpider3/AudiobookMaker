@@ -120,11 +120,13 @@ class RemoteProvider(BaseTTSProvider):
 
     def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
         from audiobook_factory.engine_worker import decode, encode
+        from audiobook_factory.narration_delivery import current_directions
 
         with self._lock:
             process = self._start()
             request = {"method": method, "config": dataclasses.asdict(self.config),
-                       "args": encode(list(args)), "kwargs": encode(kwargs)}
+                       "args": encode(list(args)), "kwargs": encode(kwargs),
+                       "directions": current_directions()}
             try:
                 process.stdin.write(json.dumps(request) + "\n")
                 process.stdin.flush()

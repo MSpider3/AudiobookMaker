@@ -10,7 +10,7 @@ class NarrationCueTests(unittest.TestCase):
     def test_expressive_english_dialogue_tags(self):
         cases = {
             "murmured": "soft", "muttered": "soft",
-            "hissed": "tense", "growled": "tense",
+            "hissed": "tense", "growled": "angry",
             "shouted": "projected", "yelled": "projected", "cried": "projected",
         }
         for tag, style in cases.items():
@@ -40,7 +40,7 @@ class NarrationCueTests(unittest.TestCase):
         self.assertEqual(classify("“Go,” Mr. Hale whispered."), ("dialogue", "soft"))
         self.assertEqual(classify("Then Dr. Moss shouted, “Go.”"), ("dialogue", "projected"))
         self.assertEqual(classify("“Go,” she said. Mr. Hale whispered."), ("dialogue", "neutral"))
-        self.assertEqual(classify("“Go,” snapped the captain."), ("dialogue", "tense"))
+        self.assertEqual(classify("“Go,” snapped the captain."), ("dialogue", "angry"))
 
     def test_spelled_out_chapter_numbers_are_titles(self):
         for text in ("Chapter One", "CHAPTER TWENTY-ONE", "Chapter Twelve: The Sea"):

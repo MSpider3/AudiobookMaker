@@ -43,7 +43,7 @@ def _paragraph_style(texts: list[str]) -> tuple[str, int, int] | None:
         return None
 
     role, style = classify(paragraph)
-    if role == "dialogue" and style in {"soft", "tense", "projected"}:
+    if role == "dialogue" and style != "neutral":
         return style, quote.start(), quote.end()
     return None
 

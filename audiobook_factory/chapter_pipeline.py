@@ -17,7 +17,6 @@ its batch goes back on the queue for the others.
 from __future__ import annotations
 
 from asyncio import CancelledError
-from contextlib import nullcontext
 import atexit
 import concurrent.futures
 import dataclasses
@@ -36,6 +35,7 @@ import torch
 from audiobook_factory.gpu_pool import GPUDetector, ProviderPool
 from audiobook_factory.chunk_planner import _chunk
 from audiobook_factory.config import AudiobookConfig, CancelToken
+from audiobook_factory.narration_delivery import Direction, delivery_scope
 from audiobook_factory.narration_quality import inspect_clip
 from audiobook_factory import chunk_store
 from audiobook_factory.utils import _check_rust, _cleanup_chunk_files
@@ -163,7 +163,7 @@ class _WorkShare:
     """
 
     workers: int = 1
-    styles: dict[int, str] = field(default_factory=dict)
+    styles: dict[int, Direction] = field(default_factory=dict)
     takes: dict[int, tuple[int, int | None]] = field(default_factory=dict)
     reuse_takes: bool = True
     batches: dict[str, int] = field(default_factory=dict, init=False)
@@ -187,6 +187,10 @@ class _WorkShare:
                 queued = list(work_queue.queue)
                 wanted = max(1, min(int(batch_size), -(-len(queued) // free_workers)))
                 batch = queued[::free_workers][:wanted]
+                # A batch is directed by text, so the same words said two ways cannot share one.
+                spoken: dict[str, Direction | None] = {}
+                batch = [item for item in batch if spoken.setdefault(item[1], self.styles.get(item[0]))
+                         == self.styles.get(item[0])]
                 taken = {id(item) for item in batch}
                 work_queue.queue.clear()
                 work_queue.queue.extend(item for item in queued if id(item) not in taken)
@@ -372,6 +376,12 @@ def _master_final(partial_paths: list[str], out_path: str, config: AudiobookConf
     return normalized
 
 
+def _can_batch(provider: BaseTTSProvider) -> bool:
+    """Whether the engine speaks several texts in one pass."""
+    info = provider.info() if hasattr(provider, "info") else None
+    return info is None or info.supports_batch
+
+
 def _batch_size_for(device: str, provider: BaseTTSProvider, config: AudiobookConfig) -> int:
     """Chooses how many chunks a device synthesizes per provider call.
 
@@ -381,8 +391,7 @@ def _batch_size_for(device: str, provider: BaseTTSProvider, config: AudiobookCon
     explicit = int(getattr(config, "batch_size", 0) or 0)
     if explicit > 0:
         return explicit
-    info = provider.info() if hasattr(provider, "info") else None
-    if info is not None and not info.supports_batch:
+    if not _can_batch(provider):
         return _SEQUENTIAL_BATCH_SIZE
     return GPUDetector.suggest_batch_size(
         device, config.max_len, getattr(config, "vram_headroom_gb", 2.0)
@@ -713,7 +722,7 @@ def _stage_b_device_worker(
                     device, batch_size, limit,
                 )
                 batch_size = max(1, int(limit))
-            batch = share.take(work_queue, 1 if share.styles else batch_size)
+            batch = share.take(work_queue, 1 if share.styles and not _can_batch(provider) else batch_size)
             if not batch:
                 if share.others_busy:
                     # A device that fails hands its batch back; stay for it.
@@ -733,10 +742,11 @@ def _stage_b_device_worker(
 
             batch_started = time.monotonic()
             try:
-                style = share.styles.get(batch[0][0])
-                if style:
-                    from audiobook_factory.narration_delivery import delivery_scope
-                with delivery_scope(style) if style else nullcontext():
+                # One line is directed whatever the engine does to its text; a batch by text.
+                directions = {text: share.styles[index] for index, text in batch if index in share.styles}
+                if len(batch) == 1:
+                    directions = share.styles.get(batch[0][0])
+                with delivery_scope(directions or None):
                     _synthesize_batch(
                         batch, provider, voice_ref, config, out_dir, master_queue,
                         cancel_token, progress_state, chapter_index, verifier,
@@ -793,7 +803,7 @@ def run_chapter_pipeline(
     chunk_completed_cb: Callable[[int], None] | None = None,
     *,
     chunk_pauses: list[float] | None = None,
-    chunk_styles: list[str | None] | None = None,
+    chunk_styles: list[Direction | None] | None = None,
     keep_edited_styles: bool = False,
     chunk_takes: list[tuple[int, int | None]] | None = None,
     verifier: "ChunkVerifier | None" = None,

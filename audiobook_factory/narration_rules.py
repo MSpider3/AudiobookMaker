@@ -30,13 +30,14 @@ _NEGATION = re.compile(
 # A verb taking an object is an action; one in a subordinate clause reports other speech.
 _OBJECT = re.compile(r"\s+(?:a|an|his|their|its|my|your|our)\b", re.IGNORECASE)
 _SUBORDINATE = re.compile(r"\b(?:as|why|when|while|because|how|if|that|after|before|until)\b[^,]*$", re.IGNORECASE)
+STYLES = ("neutral", "soft", "tense", "angry", "projected")
 _STYLE = {
     "whispered": "soft",
     "murmured": "soft",
     "muttered": "soft",
-    "snapped": "tense",
+    "snapped": "angry",
     "hissed": "tense",
-    "growled": "tense",
+    "growled": "angry",
     "shouted": "projected",
     "yelled": "projected",
     "cried": "projected",

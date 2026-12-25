@@ -75,6 +75,7 @@ from audiobook_factory.session_guard import SessionGuard
 from audiobook_factory.credits import add_credit_tasks, is_credit_entry, without_credits
 from audiobook_factory.retail_check import run_retail_check
 from audiobook_factory import chunk_store
+from audiobook_factory.narration_delivery import Direction, with_emphasis
 from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hms as _format_hms  # noqa: F401
 from audiobook_factory.text_extractor import ExtractedChapter
 from audiobook_factory.text_processing import smart_sentence_splitter
@@ -1905,8 +1906,8 @@ def _stash_cover_image(config: AudiobookConfig, log: Callable[[str], None]) -> A
     return dataclasses.replace(config, cover_image=target)
 
 
-def _directed_styles(config: AudiobookConfig, chunks: list) -> list[str | None] | None:
-    """Freeze supported dialogue direction in reading order before dispatch."""
+def _directed_styles(config: AudiobookConfig, chunks: list) -> list[Direction | None] | None:
+    """Freeze supported dialogue direction and word stress in reading order before dispatch."""
     options = getattr(config, "tts_options", None) or {}
     if options.get("emotion_mode") != "directed" and options.get("dialogue_delivery") != "directed":
         return None
@@ -1920,9 +1921,12 @@ def _directed_styles(config: AudiobookConfig, chunks: list) -> list[str | None] 
     elif name != "indextts" or options.get("emotion_mode") != "directed":
         return None
     if chunks and getattr(chunks[0], "reviewed", False):
-        return [chunk.style for chunk in chunks]
-    from audiobook_factory.narration_continuity import dialogue_styles
-    styles = dialogue_styles([c.text for c in chunks], [c.paragraph_end for c in chunks])
+        styles = [chunk.style for chunk in chunks]
+    else:
+        from audiobook_factory.narration_continuity import dialogue_styles
+        styles = dialogue_styles([c.text for c in chunks], [c.paragraph_end for c in chunks])
+    if name == "qwen":  # IndexTTS has no word-level control
+        styles = [with_emphasis(style, c.text, c.emphasis) for style, c in zip(styles, chunks)]
     return styles if any(styles) else None
 
 
@@ -1933,7 +1937,7 @@ def _review_settings(config: AudiobookConfig) -> list[str]:
                         config.verify_voice, config.verify_min_voice_similarity])]
 
 
-def _cache_inputs(config: AudiobookConfig, chunks: list, styles: list[str | None] | None) -> list[str]:
+def _cache_inputs(config: AudiobookConfig, chunks: list, styles: list[Direction | None] | None) -> list[str]:
     """Keep classic keys stable and include take choices in both reviewed keys."""
     if chunks and getattr(chunks[0], "row_id", None):
         return _review_settings(config) + [
