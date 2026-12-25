@@ -632,7 +632,6 @@ def _extract_pdf_ranges(
 
     ``ingestor`` is unused and only kept so existing callers keep working.
     """
-    from audiobook_factory.extractor_engine import OCR_UNAVAILABLE_WARNING, DocumentIngestor  # type: ignore
     from audiobook_factory.text_processing import smart_sentence_splitter
 
     try:
@@ -652,6 +651,7 @@ def _extract_pdf_ranges(
 
         def _warn_unread() -> None:
             if not warned:
+                from audiobook_factory.extractor_engine import OCR_UNAVAILABLE_WARNING  # type: ignore
                 log(OCR_UNAVAILABLE_WARNING)
                 warned.append(True)
 
@@ -710,5 +710,6 @@ def _extract_pdf_ranges(
         return results
     finally:
         if enable_ocr:
+            from audiobook_factory.extractor_engine import DocumentIngestor  # type: ignore
             DocumentIngestor.release_ocr_reader()
         doc.close()
