@@ -4,8 +4,9 @@ Combined architecture, implementation roadmap and developer handover for Audiobo
 
 **Project owner:** Mehul Golecha (MSpider3)  
 **Development branch:** `feature/narration-preview` · [Draft PR #11](https://github.com/MSpider3/AudiobookMaker/pull/11)  
-**Verified implementation checkpoint:** [`8e7938b09efaa74033fe80a4732ad5b5e36bcf41`](https://github.com/MSpider3/AudiobookMaker/commit/8e7938b09efaa74033fe80a4732ad5b5e36bcf41), 21 December 2026.  
-**Verified focused CI:** [101 narration tests passed](https://github.com/MSpider3/AudiobookMaker/actions/runs/50755985623), including CPU synthetic audio assembly and FFmpeg mastering. This is not a full-repository test result or a real-model quality benchmark.
+**Implementation checkpoint** — [a1eb269](https://github.com/MSpider3/AudiobookMaker/commit/a1eb2699431743a1995fa7dedf336e82ce8d4212) added reviewed full-book generation. Follow-up `e14e536` fixes remastering when a reference clip has disappeared.
+**Full local CPU suite** — On 25 December 2026, all 3,311 tests that ran at `e1e0793` passed and 13 were skipped (Python 3.10, no GPU, no optional Rust extension). CI runs only the narration tests.
+**Focused CI** — [Python 3.10 run 51086540344](https://github.com/MSpider3/AudiobookMaker/actions/runs/51086540344) passed at `a1eb269`. The earlier [101-test checkpoint](https://github.com/MSpider3/AudiobookMaker/actions/runs/50755985623) was `8e7938b`. Check the live branch before relying on either result.
 
 This document consolidates the Claude Opus proposal (incremental delivery, preservation of author cues, same-narrator reference styles and blind listening), the Gemini Carbon proposals (structured manuscript extraction, provider capabilities, prosody, pronunciation and studio production), and the expanded ChatGPT/Codex plan (narrative intelligence, character/story memory, context-aware direction, selective regeneration, notebook operation and verification). It supersedes the earlier conversational roadmaps as the implementation reference. Actual behavior is documented separately in [narration-preview.md](narration-preview.md) and [narration-local.md](narration-local.md). Future interfaces and ranges here are design targets. Consult current code before implementing them.
 
@@ -72,23 +73,23 @@ Status legend: **Implemented** means scoped code exists with focused automated c
 
 | Phase | Scope | Checkpoint |
 |---|---|---|
-| 0 | Audit, test foundation, proof by ear | Partial |
+| 0 | Audit, test foundation, proof by ear | Partial (full CPU suite and Qwen GPU audition) |
 | 1 | Structure-preserving extraction | Partial |
-| 2 | Universal editable script | Partial |
+| 2 | Universal editable script | Partial (full-book JSONL integration) |
 | 3 | CPU rule director | Partial |
 | 4 | Adaptive chunking and pacing | Partial |
 | 5 | Capability-based provider delivery | Partial |
 | 6 | Same-narrator voice palette | Partial (chapter renderer) |
-| 7 | Character/story/series memory | Partial (recent speaker styles) |
-| 8 | Local LLM director | Partial (CPU command) |
-| 9 | Contextual pronunciation | Partial (manual) |
-| 10 | Quality verification and retakes | Partial (chapter renderer) |
+| 7 | Character/story/series memory | Partial (chapter history, aliases, scene notes) |
+| 8 | Local LLM director | Partial (offline rules or local GGUF) |
+| 9 | Contextual pronunciation | Partial (dictionary and English cues) |
+| 10 | Quality verification and retakes | Partial (verified full-book take selection) |
 | 11 | Studio audio production | Partial |
 | 12 | Mastering and publishing | Partial |
-| 13 | Smart cache and selective regeneration | Partial |
-| 14 | Representative previews and blind comparison | Partial |
-| 15 | CLI, API, UI and notebooks | Partial |
-| 16 | Optimization, robustness and final review | Pending overall |
+| 13 | Smart cache and selective regeneration | Partial (chapter and physical chunk fingerprints) |
+| 14 | Representative previews and blind comparison | Partial (blind files, human review pending) |
+| 15 | CLI, API, UI and notebooks | Partial (CLI, API, Gradio and audition notebook) |
+| 16 | Optimization, robustness and final review | Partial (CPU regression and planning measurements) |
 
 ### Phase 0 — Audit and validate the idea
 
@@ -97,7 +98,7 @@ Status legend: **Implemented** means scoped code exists with focused automated c
 - Prove delivery by ear with a representative 5–10 minute passage before extensive model-specific optimization. Compare standard Qwen, contextual pauses only, Qwen Base with three same-narrator references, IndexTTS existing script emotion, IndexTTS manually directed emotion, and best engine with timing/light mastering. Keep text, identity, settings and listening loudness consistent. Use blindness and repeat with a calm passage and long conversation.
 - Prefer neutral when directed output is less natural, inconsistent or tiring. Do not ship broad expressive defaults before spoken quality is demonstrated.
 
-**Checkpoint:** focused CPU CI and nine-paragraph scene/rehearsal fixtures exist. No full benchmark, actual GPU run or listening trial yet.
+**Checkpoint** — The nine-paragraph neutral and directed samples ran on Kaggle. Blind listener scores, a matched classic baseline and long-form acceptance remain outstanding.
 
 ### Phase 1 — Preserve manuscript structure
 
@@ -149,7 +150,7 @@ Current IDs combine trimmed text digest with occurrence count. Edits preserve ID
 
 Extend toward chapter/scene/source anchors, explicit original/display/speech mappings, schema versions, confidence, resumable analysis, separately persisted overrides and deterministic IDs that survive unrelated edits. Pay special attention to duplicate paragraphs and chapter boundaries.
 
-**Checkpoint:** validated paragraph scripts drive the separate chapter renderer and CLI previews. Full-book integration and finer performance spans remain.
+**Checkpoint** — Source-bound, chapter-numbered JSONL now drives full-book generation. Credits stay separate. Script order and source text are checked before synthesis. A book may have reviewed only some chapters: chapters without rows are narrated without a script, and a run on some chapters keeps the saved rows of the others. A script supplied for a run must still cover every selected chapter in the CLI and API. Finer performance spans and richer source anchors remain.
 
 ### Phase 3 — Deterministic CPU rule director
 
@@ -232,7 +233,7 @@ Distinguish emotion, intention and delivery: anger may be quiet intimidation, gr
 
 Spoiler prevention is a hard requirement. Separate global identity/pronunciation facts from the reader's current narrative knowledge. Store as-of chapter or scene versions and snapshots. Never expose a later revelation through earlier tone, alias merges or retrospective analysis. When rerunning an earlier chapter, restore its prior memory and keep later data out of the prompt. Test hidden identities, aliases, multiple narrators in source perspective (performed by one voice), and cross-volume continuity.
 
-**Checkpoint:** local director saves bounded name-to-recent-style preferences in a JSON file. It provides recent rows and speaker preferences, clears recent context at the detected scene gap, and processes current rows in order. This is not a story database, robust identity resolver, automatic snapshot system or spoiler-proof series memory. The user must currently restore the correct memory manually.
+**Checkpoint** — Chapter-tagged scripts support reviewed aliases and preferences effective from a specified chapter, chapter and scene notes, manual locks and historical speaker observations. The director filters future chapters and resets scene history. Legacy flat scripts lack those boundaries. Titles such as “Mr.” stay with the name, sentence openers do not, and “the Captain” is attributed only when that character is already known. Cross-volume identity, gradual emotional state and automated scene summaries remain open.
 
 ### Phase 8 — Optional local LLM director
 
@@ -257,7 +258,7 @@ Pronunciation priority:
 
 Store term, locale, context/sense, chosen rendering, source, confidence and lock status. Generated fantasy-name pronunciations remain suggestions until approved. Preview difficult words and verify pronunciation selectively. Invalidate only dependent speech.
 
-**Checkpoint:** existing map/normalizer remain. Standalone scripts support manual paragraph `spoken_text` corrections. Automatic contextual heteronyms, dictionaries with approval and provenance, series sharing and dependency tracking remain.
+**Checkpoint** — Both renderers support manual speech overrides, approved locale and context dictionaries, and conservative English rules for lead, read and wind. Unapproved entries are ignored. Conflicting equal-priority entries preserve the source. Dictionary sharing across volumes, more languages and selective transcription checks remain.
 
 ### Phase 10 — Technical, performance and narrative QC
 
@@ -273,7 +274,7 @@ Condition continuity checks on intended direction. A planned emotional outburst 
 
 Default one take for ordinary narration/dialogue. Use two for significant dialogue; up to three for major revelations or climaxes. Bound retries and costs. Reject technical failures first, then rank valid candidates by reading accuracy, narrator consistency, delivery, acoustic continuity and naturalness where metrics are validated. Allow manual selection, particularly when scores are close. Keep reports and reasons.
 
-**Checkpoint:** waveform inspector reports duration, RMS dBFS, rough pitch, flags for missing/unreadable/empty/nonfinite/silent/clipping and chapter median outliers. Renderer supports 1–3 takes and manual selection, selecting fewest flags by default, and stops on unusable audio. Fixed-seed alternate takes use seed offsets for compatible voices. It rejects multiple takes for Qwen VoiceDesign to protect identity. Metrics are screening heuristics, not ASR, speaker verification or emotion alignment. Automated targeted repair, retry policy, candidate ranking and integration with existing chunk verifier remain.
+**Checkpoint** — Full-book rendering accepts one to three candidates per physical chunk. Multiple takes use waveform screening and the configured verifier, then rank by flags and verifier score unless the reviewer selects a take. A valid cached manual choice avoids synthesis. An interrupted redo never resumes with takes from before the redo. A hand-edited chunk keeps the reviewed style. Fixed seeds use offsets. VoiceDesign rejects multiple takes. Calibrated performance and identity metrics, transition repair and a consolidated review report remain.
 
 ### Phase 11 — Studio audio production
 
@@ -289,7 +290,7 @@ Proposed chain: verified speech → boundary/artifact repair → assembly/timeli
 
 Proposed presets: Original (minimal), Natural (preserve dynamics), Studio (controlled vocal processing), Mobile (clarity), Retail (distributor-specific), and Custom. Avoid fixed filter frequencies, heavy compression, or one noise floor for every voice. Measure RMS and LUFS separately. Verify loudness, peaks, noise, dynamic range, encoded duration, chapter division, cover, metadata, subtitles, and output formats. Check actual current distributor specifications before claiming compliance.
 
-**Checkpoint:** standalone optional `--master` uses single-pass FFmpeg loudnorm targeting −18 LUFS and −2 dBTP. Synthetic FFmpeg test passed. Existing full-book mastering/export remain available. Actual loudness and true peaks must be measured after encoding. Configurable DSP/presets and integration of edited scripts with book publishing remain.
+**Checkpoint** — Reviewed books use the existing book encoder, tags, chapter and combined output, and source-text subtitle timeline. Standalone `--master` uses single-pass FFmpeg loudnorm targeting −18 LUFS and −2 dBTP. Final encoded measurements, configurable studio processing and distributor acceptance remain.
 
 ### Phase 13 — Smart caches and selective regeneration
 
@@ -324,7 +325,7 @@ book_workspace/
 
 For series, retain narrator profile, approved pronunciation, versioned character profiles and production preferences in a shared series directory with separate volume workspaces.
 
-**Checkpoint:** chapter renderer caches hashed row/take WAVs by text, ID, style, config, and relevant reference content. A pause-only edit or selecting an already cached take avoids TTS. Changing style or spoken text regenerates affected rows. Existing integrated pipeline incorporates split direction into chapter cache inputs. Full dependency graph, robust model revision fingerprinting, separately persisted overrides, transactional interrupted resume and selective full-book publishing remain.
+**Checkpoint** — Full-book generation fingerprints effective speech, direction, take choices and publishing settings. A per-chapter manifest allows reuse of unchanged speech, including after an edit changes how a line is split. Pause edits and cached take selections can avoid synthesis. Interrupted speech resumes from kept chunks. Verification flags follow reused speech and survive an interrupted chapter. Model revision tracking and metadata-only publishing remain open.
 
 ### Phase 14 — Representative preview and blind audition
 
@@ -336,7 +337,7 @@ Automatically select diverse book passages with normal narration, different char
 
 Headless program is the primary interface. Implement unified config/director mode and performance presets in current CLI, Python API, saved progress JSON, existing API/UI and notebook workflows. Allow editable scripts, per-row/take regeneration, preview approval, error reports and full-book production. Extend existing chunk editor as appropriate. A typical eventual workflow is input EPUB + narrator + optional performance preset + director settings + resume, followed by existing publishing. Do not introduce a separate app or prematurely commit to a hypothetical executable name.
 
-**Checkpoint:** standalone Python modules offer planning, local directing, chapter rendering, blind audition and CPU-first notebook usage. Existing integrated pipeline supports opt-in pacing and two provider directions. Full-book edited-script consumption, API, chapter/take editor and complete Colab/Kaggle generation workflow are unfinished.
+**Checkpoint** — CLI and Gradio export and accept reviewed scripts. API requests accept rows rather than a server-side script path. Saved progress restores them. The audition notebook defaults to CPU validation. Presets, an interactive take editor and persistent cross-notebook book workflows remain.
 
 ### Phase 16 — Optimization and release review
 
@@ -357,7 +358,8 @@ The PR deliberately uses flat modules in the existing package. Earlier proposals
 | `narration_delivery.py`, `narration_continuity.py` | Scoped style override (including explicit neutral), split-quote attribution handling and neutral fallback |
 | `tts_providers/indextts_provider.py`, `tts_providers/qwen_provider.py` | Experimental directed controls with existing voice identity and retry paths |
 | `narration_edges.py` | Existing silence credit and timeline helper |
-| `narration_director.py` | Optional CPU GGUF annotations, bounded context/preferences, validation, model close |
+| `narration_director.py`, `narration_memory.py` | Rules or local GGUF annotations, reviewed character aliases, chapter and scene context |
+| `narration_book.py`, `narration_pronunciation.py` | Chapter binding, display and speech separation, contextual dictionary, reviewed chunk manifest |
 | `narration_render.py` | Source-bound editable script validation, palette, pronunciation overrides, cache, alternate takes, report and WAV assembly |
 | `narration_quality.py` | Rough pitch/RMS/clipping/silence screening, continuity flags, blind A/B key |
 | `narration_studio.py` | Streaming chapter WAV, optional low-level room tone, FFmpeg mastering and atomic output |
@@ -368,17 +370,21 @@ The PR deliberately uses flat modules in the existing package. Earlier proposals
 
 The previous cloud stages added these incrementally. Independent reviewers checked extraction/continuity and chapter rendering. The most recent stage corrected explicit neutral handling, retake seeding, transcript/cache handling and protected reference files against accidental output overwrite. The PR remains draft. The GPU scheduler and progress locking were not redesigned.
 
-**Important limitations:** The existing full-book pipeline does **not** consume the editable narration script produced by the new renderer. The standalone chapter renderer emits WAV and reports. It does not automatically publish book metadata, combined exports or subtitles. Emphasis currently informs metadata and optional direction analysis, and does not force word-level stress. Palette and take support are chapter-scoped. Pitch/RMS checks cannot establish narrator identity or spoken text accuracy. No real-model inference, listening, Kaggle/Colab GPU benchmark or long-book validation was performed in cloud development. Do not describe the entire plan as completed.
+**Validation and remaining limits**
+
+- On the Fedora laptop, a synthetic 100-chapter book with 2,000 repeated paragraphs, 114,000 words and 100 dictionary entries took 1.88 s to build, validate and plan. Peak process RSS was about 182 MiB. An ASCII prefilter reduced the median of three runs of 300 dictionary lookups from 0.385 s to 0.074 s for this sparse-match workload. These results exclude extraction, model loading and synthesis.
+- The private Kaggle audition at `3e1d78e` used Qwen3-TTS 1.7B CustomVoice, Aiden, seed 42 on a two-T4 host. Neutral produced 40.34 s in 157.30 s including cold start. Directed produced 40.42 s in 103.31 s with a warm cache. One pitch outlier occurred on the projected warning. Startup conditions differ, so these times cannot establish a speed advantage. This run did not sample peak memory.
+- Emphasis provides context for planning. Providers still control stress. Same-speaker palette support remains chapter-only. Short acoustic checks cannot establish narrator identity, word accuracy or long-listening comfort. Keep the PR in draft.
 
 ## 5. Next coding milestones (implementation priority)
 
 The full roadmap above remains the scope. Resume from the first unfinished dependency, not from Phase 0.
 
-1. Establish the IDE checkout baseline; inspect live PR head, any new work and current CI. Run focused CPU tests. Run the hardware audition when available and retain existing neutral output as fallback.
-2. **Connect validated scripts to full-book generation.** Add chapter-scoped source anchors and explicit opt-in integration. Preserve chapter order, existing progress/resume, source/display/speech separation, output metadata and subtitle timeline. Map script rows to physical chunks and propagate safe per-row style and pronunciation through existing packing and retries. Avoid maintaining two independent synthesis orchestration stacks. Add mock full-book regression fixtures, including unchanged classic output, rerun after edits, interrupted resume, repeated paragraphs, and exported subtitle coverage.
+1. Recheck the live PR, focused CI and local changes. Keep neutral output as a fallback and collect blind scores for the sample.
+2. **Harden reviewed book generation.** Keep the existing integration and tests. Expand interrupted resume and publishing checks across long books, mixed scripts, changed split boundaries and notebook restarts. Verify actual encoded audio and subtitle timing.
 3. Expand extraction format and cue fidelity, speaker attribution, typed direction schema, persistent book/scene/character memory, chapter snapshots and spoiler regression tests. Expand provider capability declarations. Improve LLM context, validation, checkpoints, diagnostics and CPU efficiency.
-4. Integrate palette identity validation, contextual pronunciation and approved dictionaries. Make editable overrides independently persistent. Add affected-span cache invalidation and consistent chapter/publishing caches.
-5. Integrate existing ASR/voice verification with style-aware performance checks. Add bounded retries, candidate ranking, acoustic diagnostics and conservative transition repair. Add configurable mastering and final encoded-output verification.
+4. Integrate palette identity validation. Extend the approved pronunciation dictionary across volumes and persist independent edits.
+5. Calibrate the existing verifier and candidate ranking against real audio. Add style-aware performance checks, acoustic diagnostics, conservative transition repair, configurable mastering and final encoded-output verification.
 6. Add representative passage selection and unified settings to existing headless API/CLI, notebooks and current UI. Implement production presets only when corresponding capabilities work.
 7. Benchmark and optimize on local hardware, single/dual T4s and long chapters/books. Verify all classic paths, fallback and recovery, collect blind evaluations, update docs and perform final independent review before making the PR ready for merge.
 
@@ -461,6 +467,6 @@ The original engineering estimate of 47–93 working days was a rough planning e
 
 After checking out the PR branch in your IDE, paste the following into Codex or another coding agent:
 
-> Continue MSpider3/AudiobookMaker from draft PR #11, feature/narration-preview. Read AGENTS.md, PROJECT.md, docs/PLAN_PABM.md, docs/narration-preview.md, docs/narration-local.md, and the relevant my-ai-skills. Check live branch head and CI; the last tested implementation checkpoint in PLAN_PABM.md is 8e7938b (101 focused CPU tests passed). Inspect actual implementation and tests before coding. Start with the first unfinished milestone, especially integration of editable narration scripts into the existing full-book pipeline. Keep classic behavior compatible, one narrator identity, CPU planning, and Kaggle/Colab support. Use isolated, non-overlapping agent assignments and independent review when available. Do not force push, merge or edit main. Respect the repository's scheduler and progress-locking guardrails. Run tests, document exact changes and leave a verified checkpoint. Use the local testing guide for real inference and listening work; never claim GPU quality from mocks.
+> Continue MSpider3/AudiobookMaker on draft PR #11, branch feature/narration-preview. Read AGENTS.md, PROJECT.md if present, docs/PLAN_PABM.md, docs/narration-preview.md, docs/narration-local.md and the relevant my-ai-skills. Check the live branch head and CI. Inspect the existing full-book workflow and tests before choosing the first unfinished dependency in section 5. Preserve classic behavior, single-narrator identity, CPU planning and Kaggle/Colab support. Use exclusive agent assignments and independent review. Never force push, merge or edit main. Respect the scheduler and progress-locking guardrails. Run tests and record the verified revision. Keep technical checks separate from listener judgments.
 
 Update this plan's checkpoint and status table when implementation advances. Preserve the original goals, clearly distinguishing shipped behavior, partial implementations, future designs and measured results.
