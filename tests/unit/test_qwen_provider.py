@@ -423,12 +423,14 @@ def _assert_same_prompt(left: Any, right: Any) -> None:
 
 # ── Static contract ───────────────────────────────────────────────────────────
 
+_QWEN_MODULES = (qp, qwen_files, qwen_import, qwen_language)
+
+
 class TestProviderInfo:
 
     def test_module_imports_no_heavy_dependency_at_top_level(self):
-        tree = ast.parse(inspect.getsource(qp))
         imported = set()
-        for node in tree.body:
+        for node in (n for m in _QWEN_MODULES for n in ast.parse(inspect.getsource(m)).body):
             if isinstance(node, ast.Import):
                 imported.update(alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
@@ -516,7 +518,7 @@ class TestVoiceClone:
         assert FakeQwen3TTSModel.loads == []
 
     def test_nonexistent_upstream_apis_are_not_used(self):
-        source = inspect.getsource(qp)
+        source = "".join(map(inspect.getsource, _QWEN_MODULES))
         for dead in ("extract_x_vector", "get_speaker_embedding", "x_vector="):
             assert dead not in source
 

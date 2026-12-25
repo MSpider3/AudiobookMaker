@@ -18,7 +18,7 @@ from audiobook_factory.model_load import _CANCELLED_ERRORS, _load_key_matches
 logger = logging.getLogger(__name__)
 
 _ROOT = Path(__file__).resolve().parent.parent
-_TEMP_DIR = _ROOT / "temp"
+_TEMP_DIR = Path(os.environ.get("ABM_TEMP_DIR") or _ROOT / "temp")
 
 # preview_tts() is called on every "Preview voice" click in the Voice Studio
 # tab and is separate from the GPUPoolManager pool used by run_pipeline().

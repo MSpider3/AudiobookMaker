@@ -1,7 +1,7 @@
 """Per-book pronunciation dictionary helpers.
 
 The rules themselves live in ``AudiobookConfig.pronunciation_map`` (stored with
-the book's config, applied by ``pipeline._apply_pronunciation``). This module
+the book's config, applied by ``chapter_text._apply_pronunciation``). This module
 adds two advisory features that never change the rules on their own:
 
 * :func:`validate_rules` warns about broken or never-matching rules.

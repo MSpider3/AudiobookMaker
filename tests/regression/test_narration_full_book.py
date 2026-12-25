@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from asyncio import CancelledError
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -13,8 +14,7 @@ from types import SimpleNamespace
 import pytest
 import soundfile as sf
 
-from audiobook_factory import chapter_pipeline, chunk_store, pipeline
-from audiobook_factory import chapter_text, tts_preview
+from audiobook_factory import chapter_pipeline, chapter_text, chunk_store, pipeline
 from audiobook_factory.config import AudiobookConfig, CancelToken
 from audiobook_factory.gpu_pool import GPUPoolManager, ProviderPool
 from audiobook_factory.narration_book import book_rows
@@ -43,16 +43,13 @@ class _RecordingProvider(MockTTSProvider):
     def _generate_synthetic_waveform(self, text, sample_rate=24000):
         if self.cancel_on and text == self.cancel_on[0]:
             self.cancel_on[1].cancel()
-            raise pipeline.CancelledError()
+            raise CancelledError()
         self.texts.append(text)
         return super()._generate_synthetic_waveform(text, sample_rate)
 
 
 @pytest.fixture
 def book(tmp_path, monkeypatch):
-    temp_dir = tmp_path / "working"
-    temp_dir.mkdir()
-    monkeypatch.setattr(tts_preview, "_TEMP_DIR", temp_dir)
     monkeypatch.setattr(pipeline, "notify", lambda *args: None)
     # The synthetic provider needs no Transformers installation.
     monkeypatch.setattr("audiobook_factory.preflight.run_preflight_checks",

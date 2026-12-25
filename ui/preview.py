@@ -22,7 +22,7 @@ def _preview_provider(cfg: AudiobookConfig) -> Any:
 
     Shares the pipeline's one-model preview cache, so designing a voice or
     saving a preset reuses the model a voice test already loaded. The caller
-    holds ``pipeline._preview_cache_lock``.
+    holds ``tts_preview._preview_cache_lock``.
     """
     from audiobook_factory import tts_preview
 

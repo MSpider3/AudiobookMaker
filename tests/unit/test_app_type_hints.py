@@ -60,17 +60,22 @@ def test_check_existing_progress_type_hints():
 
 
 def test_cli_functions_type_hints():
-    """Verify all functions in cli.py have valid, evaluatable type annotations."""
-    import cli
+    """Verify all functions of the command line have valid, evaluatable type annotations."""
+    import importlib
+    import pkgutil
 
+    import cli
+    import headless
+
+    modules = [cli, *(importlib.import_module(f"headless.{m.name}") for m in pkgutil.iter_modules(headless.__path__))]
     functions_checked = 0
-    for name, obj in inspect.getmembers(cli):
-        if inspect.isfunction(obj) and getattr(obj, "__module__", None) == "cli":
+    for module, (name, obj) in ((m, item) for m in modules for item in inspect.getmembers(m)):
+        if inspect.isfunction(obj) and getattr(obj, "__module__", None) == module.__name__:
             hints = typing.get_type_hints(obj)
             assert isinstance(hints, dict)
             functions_checked += 1
 
-    assert functions_checked >= 15, f"Expected at least 15 cli functions, got {functions_checked}"
+    assert functions_checked >= 60, f"Expected at least 60 cli functions, got {functions_checked}"
 
 
 def test_request_parameters_are_typed_for_gradio_injection():
