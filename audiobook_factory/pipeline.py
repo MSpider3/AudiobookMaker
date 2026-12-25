@@ -2502,20 +2502,23 @@ def _process_chapter(
                 )
         elif redo_chunks:
             chunk_store.remove_chunks(temp_dir, idx, redo_chunks)
+        # A chunk whose audio is reused keeps its verification flag, at its new index if it moved.
+        taken = set(moved.values()) - moved.keys()  # slots now holding speech from another index
+        saved_flags = chunk_store.entry_flags(prog_path_out, idx)
+        carried = [
+            {**flag, "chunk": index} for flag in saved_flags
+            if (was := int(flag["chunk"])) not in taken
+            and chunk_store.existing_chunk(temp_dir, idx, index := moved.get(was, was))
+        ]
+        if carried != saved_flags:
+            # Before the cache key makes the moved chunks reusable: an interrupted run must not leave a flag on another line.
+            update_chapter_fields(prog_path_out, idx, {"flagged_chunks": carried})
         if stored_key != cache_key and not _voice_gone(config):
             try:
                 with open(cache_key_path, "w", encoding="utf-8") as kf:
                     kf.write(cache_key)
             except OSError as exc:
                 logger.warning("[Ch%d] Could not write chunk cache key: %s", idx, exc)
-
-        # A chunk whose audio is reused keeps its verification flag, at its new index if it moved.
-        taken = set(moved.values()) - moved.keys()  # slots now holding speech from another index
-        carried = [
-            {**flag, "chunk": index} for flag in chunk_store.entry_flags(prog_path_out, idx)
-            if (was := int(flag["chunk"])) not in taken
-            and chunk_store.existing_chunk(temp_dir, idx, index := moved.get(was, was))
-        ]
 
         # ── Synthesis ─────────────────────────────────────────────────────────
         voice_bytes = b""

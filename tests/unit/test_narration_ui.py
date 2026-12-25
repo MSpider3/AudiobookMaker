@@ -96,9 +96,8 @@ def test_reviewed_generation_checks_uploaded_book_instead_of_stale_progress(sour
     Path(source).write_text("<p>The wind blew through the room.</p><p>The crowd went home.</p>", encoding="utf-8")
     prep = app._prepare_run("local", redo, source, None, "", False, None, cache, None, values)
     run = app._Run("changed", "Changed", str(progress.parent), "local", "mp3")
-    chapters = prep.load_chapters(run)
-    with pytest.raises(ValueError, match="Script differs from source"):
-        validate_book(app._narration_tasks(chapters), prep.cfg.narration_script)
+    with pytest.raises(app._UiError, match="Script differs from source"):
+        prep.load_chapters(run)
 
 
 def test_new_book_drops_narration_settings_restored_for_another(source):
@@ -117,3 +116,18 @@ def test_exporting_classic_settings_keeps_reviewed_rows_of_other_chapters(source
     status, *_ = app.on_export_config(None, source, None, "", False, None, None, "", *_values(book_title="Mixed"))
     assert "Config exported" in status
     assert json.loads(progress.read_text(encoding="utf-8"))["settings"]["narration_script"] == [row]
+
+
+def test_uploaded_script_must_cover_every_selected_chapter(source, tmp_path):
+    row = {"chapter": 9, "id": "9:1", "text": "Elsewhere."}
+    script = tmp_path / "other.jsonl"
+    script.write_text(json.dumps(row), encoding="utf-8")
+    run = app._Run("short", "Short", str(tmp_path / "out"), "local", "mp3")
+    common = dict(book_title="Short", use_narration_script=True)
+    uploaded = app._prepare_run("local", None, source, None, "", False, None, None, None,
+                                _values(**common, narration_file=str(script)))
+    with pytest.raises(app._UiError, match="Script length differs"):
+        uploaded.load_chapters(run)
+    restored = app._prepare_run("local", None, source, None, "", False, None, None, None,
+                                _values(**common, narration_settings={"narration_script": [row]}))
+    assert len(restored.load_chapters(run)) == 1

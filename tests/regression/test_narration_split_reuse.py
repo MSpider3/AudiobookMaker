@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from audiobook_factory import chunk_store, narration_book, pipeline
+from audiobook_factory.config import CancelToken
 from audiobook_factory.progress_io import read_progress_file, update_chapter_fields
 from tests.regression.test_narration_full_book import _NEXT, _REPEAT, _run, book, pytestmark  # noqa: F401
 
@@ -89,6 +90,18 @@ def test_flags_follow_reused_speech(shifted):
 
     _run(edited, chapters)
     assert read_progress_file(progress)["chapters"][0]["flagged_chunks"] == [dict(flags[1], chunk=3)]
+
+
+def test_flags_move_with_speech_even_if_the_run_is_interrupted(shifted):
+    original, edited, chapters, provider, _ = shifted
+    progress = str(Path(original.output_dir) / "generation_progress.json")
+    flag = {"chunk": 2, "reason": "clipping", "text": _NEXT}
+    update_chapter_fields(progress, 1, {"flagged_chunks": [flag]})
+    cancel = CancelToken()
+    provider.cancel_on = ("One half.", cancel)
+    _run(edited, chapters, cancel)
+    assert cancel.is_cancelled
+    assert read_progress_file(progress)["chapters"][0]["flagged_chunks"] == [dict(flag, chunk=3)]
 
 
 def test_hand_edited_chunk_is_not_moved_to_another_line(shifted):

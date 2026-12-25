@@ -3909,7 +3909,20 @@ def _prepare_run(
         except Exception as exc:
             raise _UiError(_extraction_message(exc).lstrip("❌ ")) from exc
 
-    return _Prepared(cfg=cfg, load_chapters=load_chapters, first=first, redo_nums=redo_nums, redo_flagged=redo_flagged)
+    def load_reviewed(run: _Run) -> list[ExtractedChapter]:
+        """An uploaded script must cover every chapter; only saved rows may cover some of them."""
+        from audiobook_factory.narration_book import validate_book
+
+        chapters = load_chapters(run)
+        if chapters:
+            try:
+                validate_book(_narration_tasks(chapters), cfg.narration_script, cfg.language)
+            except ValueError as exc:
+                raise _UiError(f"Invalid narration script: {exc}") from exc
+        return chapters
+
+    uploaded = cfg.narration_script is not None and _file_path(ui.get("narration_file"))
+    return _Prepared(cfg=cfg, load_chapters=load_reviewed if uploaded else load_chapters, first=first, redo_nums=redo_nums, redo_flagged=redo_flagged)
 
 
 def _generate(
