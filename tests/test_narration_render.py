@@ -168,7 +168,7 @@ class NarrationRenderTests(unittest.TestCase):
             render([dict(first, takes=2)], {"seed": 19}, self.work, palette=palette,
                    synth=self.synth, inspect=self.inspect)
             self.assertEqual([(config.seed, config.voice_transcript) for _, config in self.calls],
-                             [(19, words), (20, words)])
+                             [(19, words), (1019, words)])
 
     def test_missing_style_uses_neutral_palette_reference(self):
         first, _ = read_script(self.source)

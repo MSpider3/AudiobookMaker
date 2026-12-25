@@ -18,7 +18,7 @@ import logging
 import math
 import os
 import threading
-from dataclasses import MISSING, dataclass, field, fields
+from dataclasses import MISSING, dataclass, field, fields, replace
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -147,6 +147,18 @@ NARRATION_MODES: dict[str, dict[str, Any]] = {
     },
 }
 DIRECTED_NARRATION_MODES: frozenset[str] = frozenset({"expressive", "studio"})
+
+
+# Engines retry a cut-off line with seed + 1, + 2, ... on their own, so the next take starts well past those.
+_TAKE_SEED_STEP: int = 1000
+
+
+def retake_config(config: AudiobookConfig, *, attempt: int = 0, take: int = 1) -> AudiobookConfig:
+    """*config* with the fixed seed of another attempt or take; ``narrator_seed`` keeps an invented voice the same."""
+    return replace(
+        config, seed=int(config.seed) + attempt + (take - 1) * _TAKE_SEED_STEP,
+        tts_options={**(config.tts_options or {}), "narrator_seed": int(config.seed)},
+    )
 
 
 def apply_preset(

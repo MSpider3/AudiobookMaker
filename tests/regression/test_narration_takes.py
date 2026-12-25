@@ -34,7 +34,7 @@ class _Provider:
 
     def synthesize(self, text, voice_ref, *, return_bytes):
         self.calls.append((text, self.config.seed, index_emotion(text)))
-        return self.audio[self.config.seed], 1.0
+        return self.audio[10 + (self.config.seed - 10) // 1000], 1.0
 
     def synthesize_batch(self, texts, voice_ref, *, return_bytes):
         self.batches.append(texts)
@@ -74,7 +74,7 @@ def test_split_direction_and_cached_manual_reselection(render, tmp_path):
     assert run(sentences, [(3, None), (1, None)], chunk_styles=styles) == [1, 1, 1]
     assert provider.batches == [["I left the room."]]
     assert sorted((text, seed) for text, seed, _ in provider.calls) == [
-        (text, seed) for text in ("Keep still.", "Wait here.") for seed in (10, 11, 12)
+        (text, seed) for text in ("Keep still.", "Wait here.") for seed in (10, 1010, 2010)
     ]
     assert all(emotion[-1] == 0.35 for _, _, emotion in provider.calls)
     assert provider.config is config
@@ -105,7 +105,7 @@ def test_ordinary_chunks_remain_batched_and_verifier_ranks_takes(render, tmp_pat
     run(["First", "Relevant dialogue", "Last"], [(1, None), (3, None), (1, None)], verifier=verifier)
 
     assert provider.batches == [["First", "Last"]]
-    assert [seed for _, seed, _ in provider.calls] == [10, 11, 12]
+    assert [seed for _, seed, _ in provider.calls] == [10, 1010, 2010]
     selected = chunk_store.existing_chunk(str(tmp_path), 1, 1)
     assert sf.read(selected)[0].max() == 0.25
     cached = tmp_path / "narration_takes" / "1" / "3.wav"
@@ -113,7 +113,7 @@ def test_ordinary_chunks_remain_batched_and_verifier_ranks_takes(render, tmp_pat
     Path(selected).unlink()
     provider.calls.clear()
     run(["First", "Relevant dialogue", "Last"], [(1, None), (3, None), (1, None)], verifier=verifier)
-    assert [seed for _, seed, _ in provider.calls] == [12]
+    assert [seed for _, seed, _ in provider.calls] == [2010]
     assert cached.read_bytes() == provider.audio[12]
 
 

@@ -9,7 +9,7 @@ from dataclasses import asdict, replace
 from hashlib import sha256
 from pathlib import Path
 
-from .config import AudiobookConfig, validate
+from .config import AudiobookConfig, retake_config, validate
 from .narration_delivery import delivery_scope, stresses_words, with_emphasis
 from .narration_rules import REGIONS, STYLES
 from .narration_plan import plan_file
@@ -148,7 +148,7 @@ def render(rows: list[dict], settings: dict, work: Path, *, palette: Path | None
                 path = work / (sha256(key.encode()).hexdigest() + ".wav")
                 attempt = config
                 if take > 1 and config.seed is not None and int(config.seed) >= 0:
-                    attempt = replace(config, seed=int(config.seed) + take - 1)
+                    attempt = retake_config(config, take=take)
                 report = _take(path, lambda: synth(text, attempt), inspect)
                 candidates.append(dict(report, path=str(path), take=take))
         # Prefer a clean take. Artistic choices belong to the listener.

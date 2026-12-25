@@ -34,7 +34,7 @@ import gc
 import torch
 from audiobook_factory.gpu_pool import GPUDetector, ProviderPool
 from audiobook_factory.chunk_planner import _chunk
-from audiobook_factory.config import AudiobookConfig, CancelToken
+from audiobook_factory.config import AudiobookConfig, CancelToken, retake_config
 from audiobook_factory.narration_delivery import Direction, delivery_scope
 from audiobook_factory.narration_quality import inspect_clip
 from audiobook_factory import chunk_store
@@ -470,7 +470,7 @@ def _verify_and_repair(
             seed = int(getattr(config, "seed", -1) if getattr(config, "seed", -1) is not None else -1)
             if seed >= 0:
                 # A fixed seed would reproduce the same bad take.
-                provider.config = dataclasses.replace(config, seed=seed + attempt)
+                provider.config = retake_config(config, attempt=attempt)
             new_audio, new_duration = provider.synthesize(text, voice_ref, return_bytes=True)
             new_audio = _as_wav_bytes(new_audio, chunk_index)
         except CancelledError:
@@ -527,7 +527,7 @@ def _synthesize_takes(
             original_config = provider.config
             try:
                 if seed >= 0 and take > 1:
-                    provider.config = dataclasses.replace(config, seed=seed + take - 1)
+                    provider.config = retake_config(config, take=take)
                 audio, _ = provider.synthesize(text, voice_ref, return_bytes=True)
                 data = _as_wav_bytes(audio, chunk_index)
             except CancelledError:

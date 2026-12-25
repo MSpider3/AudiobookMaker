@@ -1546,8 +1546,10 @@ class HiggsAudioProvider(BaseTTSProvider):
         they are saved in the voice cache so other GPU instances and a resumed
         run load the same voice instead of inventing another.
         """
+        # A retried line has another seed but must keep the narrator.
+        narrator_seed = self.option("narrator_seed", settings.seed)
         identity = "|".join((
-            self.resolve_model_id(), str(settings.seed), str(getattr(self.config, "language", "") or ""),
+            self.resolve_model_id(), str(narrator_seed), str(getattr(self.config, "language", "") or ""),
             "".join(settings.prefix_tags), "smart-voice-v1",
         ))
         digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
