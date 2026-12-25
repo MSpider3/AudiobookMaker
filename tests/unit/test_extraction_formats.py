@@ -21,7 +21,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from audiobook_factory import text_extractor  # noqa: E402
+from audiobook_factory import mobi_extractor, pdf_extractor, text_extractor  # noqa: E402
 from audiobook_factory.extractor_engine import DocumentIngestor, TextNormalizer, looks_like_matter  # noqa: E402
 from audiobook_factory.text_extractor import ExtractionError, extract, scan  # noqa: E402
 from tests.fixture_generation import fixture_builders as build  # noqa: E402
@@ -596,7 +596,7 @@ class TestMobiErrors:
             "</body></html>"
         )
         (tmp_path / "book.html").write_text(markup, encoding="utf-8")
-        _ingestor, sections, title, author, _language, cover = text_extractor._mobi7_plan(str(tmp_path / "book.html"))
+        _ingestor, sections, title, author, _language, cover = mobi_extractor._mobi7_plan(str(tmp_path / "book.html"))
         assert [(s.title, s.probably_matter) for s in sections if not s.probably_matter] == [
             ("Dawn", False), ("Dusk", False)]
         dawn = "".join(fragment for _doc, fragment in sections[[s.title for s in sections].index("Dawn")].parts)
@@ -827,7 +827,7 @@ class TestPdfPictures:
         def _boom(*_args, **_kwargs):
             raise RuntimeError("boom")
 
-        monkeypatch.setattr(text_extractor, "_pdf_sections", _boom)
+        monkeypatch.setattr(pdf_extractor, "_pdf_sections", _boom)
         with pytest.raises(RuntimeError):
             extract(_pictured_pdf(tmp_path, [_between()]), enable_ocr=True, log_fn=_quiet)
         assert shade_ocr.instances and DocumentIngestor._easyocr_reader is None
@@ -847,7 +847,7 @@ class TestPdfPictures:
         assert "SIGN5" not in text and "SIGN7" not in text
 
     def test_picture_text_counts_against_the_character_budget(self, tmp_path, shade_ocr, monkeypatch):
-        monkeypatch.setattr(text_extractor, "_PDF_MAX_EXTRACT_CHARS", len(_A) + len(_B) + 5)
+        monkeypatch.setattr(pdf_extractor, "_PDF_MAX_EXTRACT_CHARS", len(_A) + len(_B) + 5)
         path = _pictured_pdf(tmp_path, [_between() + [("pic", 100, 500, 400, 600, 6)]])
         text = _ocr_text(path)
         assert "SIGN5" in text and "SIGN6" not in text

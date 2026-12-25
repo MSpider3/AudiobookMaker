@@ -5,7 +5,7 @@ identical ranges, and cap total pages/chars to prevent resource exhaustion.
 """
 import pytest
 from unittest.mock import MagicMock
-from audiobook_factory.text_extractor import _extract_pdf_ranges
+from audiobook_factory.pdf_extractor import _extract_pdf_ranges
 
 
 def test_extract_pdf_ranges_limits_and_deduplicates():

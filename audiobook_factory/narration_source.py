@@ -15,7 +15,7 @@ def extract_cues(
     fragments: Iterable[str], normalized: str,
 ) -> dict[str, tuple[str, list[tuple[int, int]]]]:
     """Return scene transitions and emphasis for unambiguous paragraph matches."""
-    from .extractor_engine import TextNormalizer  # lazy: it imports this module
+    from .text_normalizer import TextNormalizer
 
     normalizer = TextNormalizer()
     paragraphs = [part.strip() for part in re.split(r"\r?\n[^\S\r\n]*\r?\n", normalized)]

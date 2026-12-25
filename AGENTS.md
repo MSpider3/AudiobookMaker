@@ -47,7 +47,8 @@ audiobook_factory/      # Core library
   gpu_pool.py           # GPU detection, provider pool, device dispatch
   progress_io.py        # Atomic thread-safe JSON progress I/O
   text_extractor.py     # Public extraction API
-  extractor_engine.py   # 5-phase AI extraction backend
+  extractor_engine.py   # EPUB conversion; other formats: pdf_, office_, html_, mobi_extractor.py
+  chapter_plan.py       # Chapter detection shared by all formats
   tts_providers/        # Provider plugin interface
     base_tts_provider.py
     qwen_provider.py

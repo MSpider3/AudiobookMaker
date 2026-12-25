@@ -540,11 +540,13 @@ class TestApi:
 
     def test_builtin_speller_needs_no_num2words(self) -> None:
         # The English rule set must work on Colab/Kaggle without extra deps:
-        # the module spells numbers itself and never imports num2words.
-        import audiobook_factory.speech_text as speech_text
-
-        with open(speech_text.__file__, encoding="utf-8") as handle:
-            assert "import num2words" not in handle.read()
+        # the modules spell numbers themselves and never import num2words.
+        package = os.path.join(_ROOT, "audiobook_factory")
+        modules = [name for name in os.listdir(package) if name.startswith("speech_") and name.endswith(".py")]
+        assert len(modules) == 4
+        for name in modules:
+            with open(os.path.join(package, name), encoding="utf-8") as handle:
+                assert "import num2words" not in handle.read(), name
         assert normalize_for_speech("$1,234.56") == (
             "one thousand two hundred thirty-four dollars and fifty-six cents"
         )

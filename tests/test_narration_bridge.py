@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from audiobook_factory.chunk_planner import plan_chunks
 from audiobook_factory.extractor_engine import DocumentIngestor, EpubSection, HtmlDoc
-from audiobook_factory.text_extractor import _chapters_from_items
+from audiobook_factory.chapter_plan import _chapters_from_items
 
 
 class CueBridgeTests(TestCase):

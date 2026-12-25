@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from audiobook_factory.pronunciation_book import MismatchTally
-from audiobook_factory.speech_text import _say_number
+from audiobook_factory.speech_words import _say_number
 
 logger = logging.getLogger(__name__)
 

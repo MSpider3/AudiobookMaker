@@ -120,10 +120,12 @@ AudiobookMaker/
     ├── chunk_planner.py                  ← Cuts a chapter into TTS chunks (sentence packing, pauses, script-aware length)
     ├── chunk_verifier.py                 ← Checks each chunk (duration, optional Whisper transcript) and triggers re-synthesis
     ├── speech_text.py                    ← Rewrites numerals, dates, currency for narration (English)
+    │                                        (rules in speech_numbers.py, speech_abbreviations.py, speech_words.py)
     ├── loudness.py                       ← Loudness normalisation with a look-ahead limiter (Python twin of the Rust code)
-    ├── extractor_engine.py               ← Core text extraction engine
-    │                                        (DocumentIngestor, MLClassifier, TextNormalizer)
-    ├── text_extractor.py                 ← Public API: scan() + extract()
+    ├── text_extractor.py                 ← Public API: scan() + extract(), one call for every book format
+    ├── extractor_engine.py               ← EPUB conversion (with epub_sections, book_matter, text_normalizer)
+    ├── pdf_extractor.py, office_extractor.py, html_extractor.py, mobi_extractor.py  ← One file per other format
+    ├── chapter_plan.py                   ← Finds the chapters of books without a contents list
     ├── voice_preprocessor.py             ← Reference-voice cleaning pipeline
     ├── gpu_pool.py                       ← GPU detection, provider pool, device dispatch
     ├── filename_sanitizer.py             ← Cross-platform, Audiobookshelf-compatible filenames
