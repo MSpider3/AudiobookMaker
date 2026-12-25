@@ -341,7 +341,7 @@ def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str |
         folder = tempfile.mkdtemp(dir=stash)
         # Gradio may delete its temp uploads before the book runs: keep our own copies.
         values = dict(ui)
-        for key in ("voice_file", "cover_image", "pronunciation_file"):
+        for key in ("voice_file", "cover_image", "pronunciation_file", "narration_file"):
             path = app_mod._file_path(ui.get(key))
             values[key] = _stash_copy(path, folder) or ui.get(key)
         payload = {

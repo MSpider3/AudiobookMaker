@@ -415,11 +415,11 @@ def test_enqueue_copies_every_upload_and_removal_deletes_the_copies(monkeypatch,
     from gradio import helpers
 
     files = {}
-    for name in ("book.txt", "voice.wav", "cover.png", "pron.json"):
+    for name in ("book.txt", "voice.wav", "cover.png", "pron.json", "script.jsonl"):
         f = tmp_path / name
         f.write_text("x", encoding="utf-8")
         files[name] = str(f)
-    keys = ("book_title", "voice_file", "cover_image", "pronunciation_file")
+    keys = ("book_title", "voice_file", "cover_image", "pronunciation_file", "narration_file")
 
     class _AppMod:
         _UI_KEYS = keys
@@ -433,11 +433,12 @@ def test_enqueue_copies_every_upload_and_removal_deletes_the_copies(monkeypatch,
     demo, C, q = _mount_with_app(monkeypatch, _AppMod, keys)
     fn = next(f for f in demo.fns.values() if getattr(f, "name", "") == "on_add")
     values = {id(C["book_file"]): files["book.txt"], id(C["book_title"]): "T", id(C["voice_file"]): files["voice.wav"],
-              id(C["cover_image"]): files["cover.png"], id(C["pronunciation_file"]): files["pron.json"]}
+              id(C["cover_image"]): files["cover.png"], id(C["pronunciation_file"]): files["pron.json"],
+              id(C["narration_file"]): files["script.jsonl"]}
     fn.fn(*helpers.special_args(fn.fn, [values.get(id(b)) for b in fn.inputs], object(), None)[0])
     payload = q.status()[0].payload
     folder = payload["folder"]
-    assert sorted(os.listdir(folder)) == ["book.txt", "cover.png", "pron.json", "voice.wav"]
+    assert sorted(os.listdir(folder)) == ["book.txt", "cover.png", "pron.json", "script.jsonl", "voice.wav"]
     assert payload["book"].startswith(folder)
     assert all(v.startswith(folder) for v in payload["cfg_vals"][1:])
     q.remove(q.status()[0].id)
