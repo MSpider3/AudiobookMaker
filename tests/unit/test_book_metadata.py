@@ -269,6 +269,15 @@ class TestTagsReadBack:
     def test_mp3_keeps_narrator_series_year_description(self, tmp_path):
         self._check(_ffprobe_tags(_combined(tmp_path, "mp3", ["-c:a", "libmp3lame"])))
 
+    @pytest.mark.parametrize("fmt, codec", [("ogg", "libvorbis"), ("webm", "libopus -ar 48000"), ("m4b", "aac")])
+    def test_combined_book_lists_its_chapters(self, tmp_path, fmt, codec):
+        path = _combined(tmp_path, fmt, ["-c:a", *codec.split()])
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_chapters", "-of", "json", path],
+                             check=True, capture_output=True, text=True).stdout
+        chapters = json.loads(out)["chapters"]
+        assert [c["tags"]["title"] for c in chapters] == ["One", "Two"]
+        assert float(chapters[0]["start_time"]) == 0 and float(chapters[1]["start_time"]) > 0
+
     def test_combined_mp3_has_one_chap_frame_per_chapter(self, tmp_path):
         mutagen_id3 = pytest.importorskip("mutagen.id3")
         path = _combined(tmp_path, "mp3", ["-c:a", "libmp3lame"])

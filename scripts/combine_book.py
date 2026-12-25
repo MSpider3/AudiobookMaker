@@ -351,7 +351,8 @@ def _metadata_escape(value: str) -> str:
     return re.sub(r"([=;#\\\n])", r"\\\1", value or "")
 
 
-def _write_metadata(path: str, book: Book, chapters: list[Chapter], with_chapters: bool) -> None:
+def _write_metadata(path: str, book: Book, chapters: list[Chapter], with_chapters: bool, vorbis: bool = False) -> None:
+    """Book tags and chapter marks for FFmpeg, which writes a chapter list for Opus but not for Vorbis."""
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(";FFMETADATA1\n")
         fh.write(f"title={_metadata_escape(book.title)}\nalbum={_metadata_escape(book.title)}\n")
@@ -361,8 +362,14 @@ def _write_metadata(path: str, book: Book, chapters: list[Chapter], with_chapter
         if not with_chapters:
             return
         start = 0
-        for chapter in chapters:
+        for number, chapter in enumerate(chapters):
             end = start + max(1, int(round(chapter.seconds * 1000)))
+            if vorbis:
+                seconds, ms = divmod(start, 1000)
+                stamp = f"{seconds // 3600:02d}:{seconds // 60 % 60:02d}:{seconds % 60:02d}.{ms:03d}"
+                fh.write(f"CHAPTER{number:03d}={stamp}\nCHAPTER{number:03d}NAME={_metadata_escape(chapter.title)}\n")
+                start = end
+                continue
             fh.write(f"\n[CHAPTER]\nTIMEBASE=1/1000\nSTART={start}\nEND={end}\ntitle={_metadata_escape(chapter.title)}\n")
             start = end
 
@@ -434,7 +441,7 @@ def combine_audio(chapters: list[Chapter], book: Book, output: str, cover: str, 
 
     with_chapters = output_format in _CHAPTER_FORMATS
     metadata = os.path.join(scratch, "metadata.txt")
-    _write_metadata(metadata, book, chapters, with_chapters)
+    _write_metadata(metadata, book, chapters, with_chapters, vorbis=copy and majority[1] == "vorbis")
     use_cover = cover if output_format in _COVER_FORMATS else ""
 
     def command(include_cover: bool) -> list[str]:

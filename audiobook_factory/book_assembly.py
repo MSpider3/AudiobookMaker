@@ -175,6 +175,17 @@ def _ffmetadata_escape(value: str) -> str:
     return out.replace("\n", " ")
 
 
+def _vorbis_chapter_tags(number: int, start_ms: int, title: str) -> str:
+    """The two FFMETADATA1 lines that mark a chapter in an OGG Vorbis file.
+
+    FFmpeg writes a chapter list for Opus but none for Vorbis, where chapters
+    are plain tags that it copies like any other.
+    """
+    seconds, ms = divmod(start_ms, 1000)
+    stamp = f"{seconds // 3600:02d}:{seconds // 60 % 60:02d}:{seconds % 60:02d}.{ms:03d}"
+    return f"CHAPTER{number:03d}={stamp}\nCHAPTER{number:03d}NAME={_ffmetadata_escape(title)}\n"
+
+
 def _combined_book_path(config: AudiobookConfig) -> str:
     """Path of the single-file audiobook for this config."""
     from audiobook_factory.filename_sanitizer import _sanitize_base_name
@@ -234,11 +245,15 @@ def _combine_chapters(
         for key, value in extra_tags(config):
             fh.write(f"{key}={_ffmetadata_escape(value)}\n")
         start_ms = 0
-        for p, title in zip(files, titles):
+        for number, (p, title) in enumerate(zip(files, titles)):
             end_ms = start_ms + max(1, int(round(_probe_duration(p) * 1000)))
-            fh.write("\n[CHAPTER]\nTIMEBASE=1/1000\n")
-            fh.write(f"START={start_ms}\nEND={end_ms}\n")
-            fh.write(f"title={_ffmetadata_escape(title or os.path.splitext(os.path.basename(p))[0])}\n")
+            title = title or os.path.splitext(os.path.basename(p))[0]
+            if fmt == "ogg":
+                fh.write(_vorbis_chapter_tags(number, start_ms, title))
+            else:
+                fh.write("\n[CHAPTER]\nTIMEBASE=1/1000\n")
+                fh.write(f"START={start_ms}\nEND={end_ms}\n")
+                fh.write(f"title={_ffmetadata_escape(title)}\n")
             if durations_out is not None:
                 durations_out.append((end_ms - start_ms) / 1000)
             start_ms = end_ms
