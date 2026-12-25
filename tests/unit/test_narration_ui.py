@@ -99,3 +99,21 @@ def test_reviewed_generation_checks_uploaded_book_instead_of_stale_progress(sour
     chapters = prep.load_chapters(run)
     with pytest.raises(ValueError, match="Script differs from source"):
         validate_book(app._narration_tasks(chapters), prep.cfg.narration_script)
+
+
+def test_new_book_drops_narration_settings_restored_for_another(source):
+    fresh = dict(zip(app._BOOK_SLOTS, app.on_book_upload(source, None)))
+    assert fresh["narration_settings"] == {}
+    restored = dict(zip(app._BOOK_SLOTS, app.on_book_upload(source, ["1"])))
+    assert "value" not in restored["narration_settings"]
+
+
+def test_exporting_classic_settings_keeps_reviewed_rows_of_other_chapters(source):
+    progress = Path(app._progress_path("Mixed"))
+    progress.parent.mkdir(parents=True)
+    row = {"chapter": 7, "id": "7:1", "text": "Later.", "spoken_text": "Layter."}
+    progress.write_text(json.dumps({"book_title": "Mixed", "settings": {"narration_script": [row]}, "chapters": []}),
+                        encoding="utf-8")
+    status, *_ = app.on_export_config(None, source, None, "", False, None, None, "", *_values(book_title="Mixed"))
+    assert "Config exported" in status
+    assert json.loads(progress.read_text(encoding="utf-8"))["settings"]["narration_script"] == [row]

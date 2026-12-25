@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 import soundfile as sf
 
-from audiobook_factory import pipeline
+from audiobook_factory import chapter_pipeline, chunk_store, pipeline
 from audiobook_factory.config import AudiobookConfig, CancelToken
 from audiobook_factory.gpu_pool import GPUPoolManager, ProviderPool
 from audiobook_factory.narration_book import book_rows
@@ -226,3 +226,79 @@ def test_missing_reference_allows_remaster_but_never_replays_changed_take(book, 
     assert not files[0].exists()
     assert not provider.texts
     assert all(p.read_bytes() == data for p, data in cached.items())
+
+
+def test_partly_reviewed_book_resumes_without_respeaking_or_losing_rows(book):
+    cfg, chapters, provider = book
+    rows, cfg.narration_script = cfg.narration_script, None
+    _run(cfg, chapters)
+    provider.texts.clear()
+    rows[-1]["spoken_text"] = "It was midnight."
+    files, logs = _run(replace(cfg, narration_script=rows[-1:]), chapters[1:])
+    assert len(files) == 1 and provider.texts == ["It was midnight."], logs
+
+    provider.texts.clear()
+    progress_path = Path(cfg.output_dir) / "generation_progress.json"
+    resumed = AudiobookConfig.from_dict(read_progress_file(progress_path)["settings"])
+    files, logs = _run(resumed, chapters)
+    assert len(files) == 2 and provider.texts == [], logs
+
+    # Classic work on another chapter must not drop the reviewed one.
+    _run(replace(cfg, redo_chapters=[1]), chapters[:1])
+    assert read_progress_file(progress_path)["settings"]["narration_script"] == rows[-1:]
+
+
+def test_interrupted_redo_does_not_resume_with_old_takes(book):
+    cfg, chapters, provider = book
+    cfg.narration_script[2]["takes"] = 2
+    _run(cfg, chapters[:1])
+    cancel = CancelToken()
+    provider.cancel_on = (_NEXT, cancel)
+    _run(replace(cfg, redo_chapters=[1]), chapters[:1], cancel)
+    provider.cancel_on = None
+    provider.texts.clear()
+    files, logs = _run(cfg, chapters[:1])
+    assert len(files) == 1, logs
+    assert provider.texts == [_NEXT, _NEXT]
+
+
+def test_flags_survive_an_interrupted_chapter(book, monkeypatch):
+    cfg, chapters, provider = book
+    render = chapter_pipeline.run_chapter_pipeline
+
+    def flag_first(*args, chunk_flagged_cb, **kwargs):
+        chunk_flagged_cb(0, "too short")
+        return render(*args, chunk_flagged_cb=chunk_flagged_cb, **kwargs)
+
+    monkeypatch.setattr(chapter_pipeline, "run_chapter_pipeline", flag_first)
+    cancel = CancelToken()
+    provider.cancel_on = (_NEXT, cancel)
+    _run(cfg, chapters[:1], cancel)
+    progress_path = Path(cfg.output_dir) / "generation_progress.json"
+    flags = read_progress_file(progress_path)["chapters"][0].get("flagged_chunks")
+    assert [(f["chunk"], f["reason"]) for f in flags or []] == [(0, "too short")]
+
+    monkeypatch.setattr(chapter_pipeline, "run_chapter_pipeline", render)
+    provider.cancel_on = None
+    files, logs = _run(cfg, chapters[:1])
+    assert len(files) == 1, logs
+    assert read_progress_file(progress_path)["chapters"][0]["flagged_chunks"] == flags
+
+
+def test_edited_chunk_keeps_the_reviewed_style(book, monkeypatch):
+    cfg, chapters, _ = book
+    cfg.narration_script[1]["style"] = "soft"
+    monkeypatch.setattr(pipeline, "_directed_styles", lambda config, chunks: [c.style for c in chunks])
+    _run(cfg, chapters[:1])
+    spoken = {}
+    share = chapter_pipeline._WorkShare
+
+    def capture(*args, **kwargs):
+        spoken["share"] = share(*args, **kwargs)
+        return spoken["share"]
+
+    monkeypatch.setattr(chapter_pipeline, "_WorkShare", capture)
+    progress = str(Path(cfg.output_dir) / "generation_progress.json")
+    chunk_store.save_edit(progress, 1, 1, _REPEAT, "My own words.", max_len=cfg.max_len, pause=cfg.pause)
+    _run(replace(cfg, redo_chunks={1: [1]}), chapters[:1])
+    assert spoken["share"].styles[1] == "soft"

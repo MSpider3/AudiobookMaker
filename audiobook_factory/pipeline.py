@@ -597,15 +597,11 @@ def _run_pipeline(
 
     numbered = _number_chapters(without_credits(chapters))
     if config.narration_script is not None or config.contextual_pronunciation or config.narration_dictionary:
-        from .narration_book import book_rows, plan_rows, validate_book
+        from .narration_book import plan_book
 
-        script = config.narration_script
-        reviewed = validate_book(numbered, script, config.language) if script is not None else None
-        planned = []
-        for num, chapter in numbered:
-            rows = reviewed[num] if reviewed is not None else book_rows([(num, chapter)], config.language)
-            planned.append((num, dataclasses.replace(chapter, num=num, narration_chunks=plan_rows(rows, config))))
-        numbered = planned
+        planned = plan_book(numbered, config)
+        numbered = [(num, dataclasses.replace(chapter, num=num, narration_chunks=planned.get(num)))
+                    for num, chapter in numbered]
 
     from audiobook_factory.preflight import run_preflight_checks, PreflightError
 
@@ -662,6 +658,10 @@ def _run_pipeline(
     log(f"[Pipeline] Engine  : {engine.display_name}")
     if not engine.commercial_use:
         log(f"[Pipeline] ⚠ {engine.display_name} weights are licensed {engine.license} — non-commercial use only.")
+    if config.narration_script is not None:
+        unreviewed = [str(num) for num, chapter in numbered if chapter.narration_chunks is None]
+        if unreviewed:
+            log(f"[Pipeline] No reviewed rows for chapter(s) {', '.join(unreviewed)}: narrating them without a script.")
     if config.pronunciation_map:
         log(f"[Pipeline] Pronunciation fixes: {len(config.pronunciation_map)}")
         from audiobook_factory.pronunciation_book import validate_rules
@@ -712,15 +712,14 @@ def _run_pipeline(
     progress_data["voice_file"] = previous.get("voice_file") or getattr(config, "voice_file", "")
     # The settings of the latest run win, so a later CLI resume uses them.
     progress_data["settings"] = settings_dict or previous.get("settings") or {}
-    rows = settings_dict.get("narration_script")
-    prior = (previous.get("settings") or {}).get("narration_script")
-    if rows and isinstance(prior, list) and previous.get("book_title") == config.book_title:
-        # A selection exported for correction must not discard other chapters' edits.
-        supplied = {row["chapter"] for row in rows}
-        retained = [row for row in prior if isinstance(row, dict)
-                    and type(row.get("chapter")) is int and row["chapter"] not in supplied]
-        if retained:
-            settings_dict["narration_script"] = sorted(rows + retained, key=lambda row: row["chapter"])
+    if settings_dict and previous.get("book_title") == config.book_title:
+        from .narration_book import retain_rows
+
+        # A run on some chapters must not discard the other chapters' edits.
+        settings_dict["narration_script"] = retain_rows(
+            (previous.get("settings") or {}).get("narration_script"),
+            settings_dict.get("narration_script"), {num for num, _ in numbered},
+        )
     narration_keys = _narration_keys(config, tasks)
     progress_data["chapters"] = _reconcile_chapter_entries(previous.get("chapters", []), tasks, narration_keys)
     if rebuild_only and narration_keys:
@@ -1305,6 +1304,9 @@ def _narration_keys(config: AudiobookConfig, tasks: list) -> dict[int, str]:
     keys = {}
     for num, chapter in tasks:
         chunks = _plan_chapter_chunks(config, chapter)[2]
+        if config.narration_script is not None and not (chunks and getattr(chunks[0], "row_id", None)) \
+                and not is_credit_entry(chapter.title, chapter.num, chapter.text):
+            continue  # a classic chapter of a partly reviewed book
         plan = [(c.text, c.pause_after, getattr(c, "row_id", None), getattr(c, "display", None),
                  getattr(c, "takes", 1), getattr(c, "take", None)) for c in chunks]
         payload = [voice, output, num, chapter.title, plan, _directed_styles(config, chunks)]
@@ -1917,7 +1919,7 @@ def _directed_styles(config: AudiobookConfig, chunks: list) -> list[str | None] 
             return None
     elif name != "indextts" or options.get("emotion_mode") != "directed":
         return None
-    if config.narration_script is not None and chunks and getattr(chunks[0], "row_id", None):
+    if chunks and getattr(chunks[0], "reviewed", False):
         return [chunk.style for chunk in chunks]
     from audiobook_factory.narration_continuity import dialogue_styles
     styles = dialogue_styles([c.text for c in chunks], [c.paragraph_end for c in chunks])
@@ -2052,12 +2054,11 @@ def _plan_chapter_chunks(config: AudiobookConfig, chapter: ExtractedChapter) -> 
         return chapter.text, chapter.sentences, chapter.narration_chunks
     if (config.narration_script is not None or config.contextual_pronunciation or config.narration_dictionary
             ) and not is_credit_entry(chapter.title, chapter.num, chapter.text):
-        from .narration_book import book_rows, plan_rows, validate_book
+        from .narration_book import plan_book
 
-        tasks = [(chapter.num, chapter)]
-        rows = (book_rows(tasks, config.language) if config.narration_script is None else
-                validate_book(tasks, config.narration_script, config.language)[chapter.num])
-        return chapter.text, chapter.sentences, plan_rows(rows, config)
+        planned = plan_book([(chapter.num, chapter)], config)
+        if chapter.num in planned:
+            return chapter.text, chapter.sentences, planned[chapter.num]
     text = _prepare_speech_text(chapter.text or "", config)
     sentences = None
     if not text.strip() and chapter.sentences:
@@ -2422,6 +2423,7 @@ def _process_chapter(
 
     if not resume:
         _clear_chunk_cache()
+        shutil.rmtree(os.path.join(temp_dir, "narration_takes"), ignore_errors=True)
 
     prog_path_out = os.path.join(config.output_dir, "generation_progress.json")
     flagged: list[dict] = []
@@ -2431,6 +2433,12 @@ def _process_chapter(
     # body raises or returns before reaching the subtitle / encode stages.
     sub_future: concurrent.futures.Future | None = None
     chapter_done = False
+    carried: list[dict] = []
+
+    def _all_flags() -> list[dict]:
+        with flagged_lock:
+            again = {f["chunk"] for f in flagged}
+            return sorted([f for f in carried if f["chunk"] not in again] + flagged, key=lambda f: f["chunk"])
 
     try:
         text, sentences, chunks = _plan_chapter_chunks(config, chapter)
@@ -2559,7 +2567,7 @@ def _process_chapter(
             pinned_device=pinned_device,
             completed_chunks=None if resume else [],
             chunk_pauses=[c.pause_after for c in chunks],
-            **({"chunk_styles": styles} if styles else {}),
+            **({"chunk_styles": styles, "keep_edited_styles": getattr(chunks[0], "reviewed", False)} if styles else {}),
             **({"chunk_takes": takes} if any(count > 1 for count, _ in takes) else {}),
             verifier=verifier,
             chunks_completed_cb=_chunks_done,
@@ -2602,10 +2610,9 @@ def _process_chapter(
         )
 
         audio_seconds = (sum(chunk_durations) + sum(c.pause_after for c in chunks)) / (post_speed or 1.0)
-        spoken_again = {f["chunk"] for f in flagged}
         update_chapter_fields(prog_path_out, idx, {
             "duration": round(audio_seconds, 2),
-            "flagged_chunks": sorted([f for f in carried if f["chunk"] not in spoken_again] + flagged, key=lambda item: item["chunk"]),
+            "flagged_chunks": _all_flags(),
         })
         log(f"  [Ch{idx}] 🎧 {_format_hms(audio_seconds)} of audio.")
 
@@ -2625,6 +2632,9 @@ def _process_chapter(
             not config.force_reprocess
             and getattr(config, "resume_incomplete_chunks", True)
         )
+        if keep_chunks and not chapter_done and flagged:
+            # The next run reuses these chunks, so it must still know they failed verification.
+            update_chapter_fields(prog_path_out, idx, {"flagged_chunks": _all_flags()})
         _prune_chapter_temp_dir(temp_dir, idx, keep_chunks)
 
 

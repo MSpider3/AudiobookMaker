@@ -2634,7 +2634,7 @@ _BOOK_SLOTS: tuple[str, ...] = (
     "chapter_panel", "page_panel", "book_note", "scan_status", "selected_chapters",
     "book_title", "author", "scan_state", "total_pages", "cover_image",
     "narrator", "series", "series_index", "year", "description",
-    "all_choices", "json_selected", "chapters_cache",
+    "all_choices", "json_selected", "chapters_cache", "narration_settings",
 )
 _TITLE_SLOTS: tuple[str, ...] = (
     "existing_progress", "result_md", "result_table", "player_dd", "redo_select",
@@ -2867,8 +2867,9 @@ def on_book_upload(file_obj: Any, json_sel: Any, pdf_cleanup: Any = True) -> tup
         "book_title": result.title or gr.update(),
         "author": result.author or gr.update(),
         # Tags of the previous book must not carry over (narrator is the user's
-        # own choice). After a progress-JSON restore (json_sel) they are kept.
-        **({} if json_sel else dict.fromkeys(_PER_BOOK_TAG_KEYS, "")),
+        # own choice), nor its reviewed rows and pronunciations. After a
+        # progress-JSON restore (json_sel is a list) they are kept.
+        **({} if json_sel is not None else {**dict.fromkeys(_PER_BOOK_TAG_KEYS, ""), "narration_settings": {}}),
         **read_epub_metadata(path),
         "scan_state": result,
         "total_pages": f"**Total pages:** {result.page_count}" if pages and result.page_count else "",
@@ -3385,7 +3386,7 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
         updates["chapter_panel"] = gr.update(visible=bool(values)) if values else gr.update()
         updates["selected_chapters"] = gr.update(choices=[(v, v) for v in values], value=selected) if values else gr.update()
         updates["all_choices"] = {"values": values, "default": values} if values else gr.update()
-        updates["json_selected"] = saved_selection or None
+        updates["json_selected"] = saved_selection
 
         completed = sum(1 for e in entries if _is_completed(e))
         need = ["your book file (Book tab)"]
@@ -3433,7 +3434,7 @@ def on_export_narration_script(
     chapters_cache: Any, all_choices: Any, *cfg_vals: Any,
 ) -> tuple[Any, Any, Any]:
     """Export JSONL for the same source selection and settings used to generate."""
-    from audiobook_factory.narration_book import book_rows, validate_book
+    from audiobook_factory.narration_book import script_rows
 
     ui = _ui_values(cfg_vals)
     path = _file_path(file_obj)
@@ -3456,10 +3457,7 @@ def on_export_narration_script(
         return message, gr.update(value=None), gr.update()
     tasks = _narration_tasks(chapters)
     try:
-        edits = _reviewed_script(ui)
-        rows = book_rows(tasks, language) if edits is None else [
-            row for chapter in validate_book(tasks, edits, language).values() for row in chapter
-        ]
+        rows = script_rows(tasks, _reviewed_script(ui), language, partial=not _file_path(ui.get("narration_file")))
         if not rows:
             raise ValueError("No spoken paragraphs in the selected chapters.")
         download = _temp_file("narration.jsonl")
@@ -3563,10 +3561,12 @@ def on_export_config(
             return fail("⚠️ No chapters extracted from the book.")
 
         cfg = _with_book_span(_build_config(ui, book_path=path, output_dir=book_out), scan_res, page_ranges)
-        if cfg.narration_script is not None:
-            from audiobook_factory.narration_book import validate_book
+        from audiobook_factory.narration_book import retain_rows, validate_book
 
-            validate_book(_narration_tasks(chapters), cfg.narration_script, cfg.language)
+        if cfg.narration_script is not None:
+            # Rows restored from a saved book may cover only some chapters.
+            validate_book(_narration_tasks(chapters), cfg.narration_script, cfg.language,
+                          partial=not _file_path(ui.get("narration_file")))
         os.makedirs(book_out, exist_ok=True)
         settings = dataclasses.asdict(cfg)
         # One-off instructions are not part of a saved config: a file that
@@ -3597,6 +3597,10 @@ def on_export_config(
             cover_b64 = base64.b64encode(cover_bytes).decode("ascii")
 
         existing = _read_progress(prog_path)
+        settings["narration_script"] = retain_rows(
+            (existing.get("settings") or {}).get("narration_script"), settings["narration_script"],
+            {num for num, _ in _narration_tasks(chapters)},
+        )
         data = dict(existing)
         data.pop("generation_summary", None)
         data["book_title"] = cfg.book_title

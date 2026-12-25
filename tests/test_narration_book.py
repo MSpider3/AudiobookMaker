@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from audiobook_factory.config import AudiobookConfig
-from audiobook_factory.narration_book import book_rows, validate_book
+from audiobook_factory.narration_book import book_rows, script_rows, validate_book
 from audiobook_factory.pipeline import _plan_chapter_chunks, _subtitle_cues, _directed_styles
 from audiobook_factory.text_extractor import ExtractedChapter
 
@@ -25,6 +25,14 @@ class BookScriptTests(unittest.TestCase):
                     [dict(self.rows[0], unknown="value")] + self.rows[1:]):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate_book(self.tasks, bad)
+
+    def test_partial_script_covers_whole_chapters_only(self):
+        self.rows[-1]["spoken_text"] = "A gain."
+        self.assertEqual(validate_book(self.tasks, self.rows[3:], partial=True), {7: self.rows[3:]})
+        self.assertEqual(script_rows(self.tasks, self.rows[3:], partial=True), self.rows)
+        self.assertEqual(validate_book(self.tasks, [], partial=True), {})
+        with self.assertRaises(ValueError):  # a chapter with some rows must have all of them
+            validate_book(self.tasks, self.rows[1:], partial=True)
 
     def test_script_style_splitting_and_display(self):
         self.rows[0].update(style="soft", spoken_text="A. B.", pause_after_ms=910)

@@ -2249,14 +2249,12 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     numbered = _number_chapters(chapters)
 
     if export_script:
-        from audiobook_factory.narration_book import book_rows, validate_book
+        from audiobook_factory.narration_book import script_rows
 
         path = os.path.abspath(os.path.expanduser(export_script))
         try:
-            rows = book_rows(numbered, cfg.language)
-            if cfg.narration_script is not None:
-                reviewed = validate_book(numbered, cfg.narration_script, cfg.language)
-                rows = [row for chapter in reviewed.values() for row in chapter]
+            rows = script_rows(numbered, cfg.narration_script, cfg.language,
+                               partial=not getattr(args, "narration_script", None))
             with open(path, "x", encoding="utf-8") as fh:
                 for row in rows:
                     fh.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -2269,7 +2267,9 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         from audiobook_factory.narration_book import validate_book
 
         try:
-            validate_book(numbered, cfg.narration_script, cfg.language)
+            # Rows saved with the book may cover only some chapters; a script given now must be complete.
+            validate_book(numbered, cfg.narration_script, cfg.language,
+                          partial=not getattr(args, "narration_script", None))
         except ValueError as exc:
             raise _CliError(f"Invalid narration script: {exc}") from exc
 

@@ -794,6 +794,7 @@ def run_chapter_pipeline(
     *,
     chunk_pauses: list[float] | None = None,
     chunk_styles: list[str | None] | None = None,
+    keep_edited_styles: bool = False,
     chunk_takes: list[tuple[int, int | None]] | None = None,
     verifier: "ChunkVerifier | None" = None,
     chunks_completed_cb: Callable[[list[int]], None] | None = None,
@@ -825,6 +826,8 @@ def run_chapter_pipeline(
         chunk_pauses: Seconds of silence after each entry of ``sentences``.
             Defaults to ``config.pause`` for all.
         chunk_styles: Optional delivery direction for each entry of ``sentences``.
+        keep_edited_styles: The styles were chosen by a reviewer, not derived from
+            the text, so a hand-edited chunk keeps its own.
         chunk_takes: Candidate count (1–3) and optional 1-based manual selection
             for each entry of ``sentences``. The plan follows all secondary splits.
             The caller must invalidate cached chunks when the selection changes,
@@ -937,7 +940,7 @@ def run_chapter_pipeline(
     work_share = _WorkShare(workers=max(1, stage_b_thread_count), reuse_takes=resume)
     if owners and chunk_styles:
         work_share.styles = {i: style for i, owner in enumerate(owners)
-                             if i not in overrides and (style := chunk_styles[owner])}
+                             if (keep_edited_styles or i not in overrides) and (style := chunk_styles[owner])}
     if owners and chunk_takes:
         work_share.takes = {i: chunk_takes[owner] for i, owner in enumerate(owners)
                             if chunk_takes[owner][0] > 1}

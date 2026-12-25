@@ -34,6 +34,7 @@ class NarratedChunk(SpeechChunk):
     style: str = "neutral"
     takes: int = 1
     take: int | None = None
+    reviewed: bool = False
 
 
 def read_book_script(path: str | Path) -> list[dict]:
@@ -78,8 +79,12 @@ def book_rows(tasks: list[tuple[int, ExtractedChapter]], language: str = "Englis
 
 
 def validate_book(tasks: list[tuple[int, ExtractedChapter]], edits: list[dict],
-                  language: str = "English") -> dict[int, list[dict]]:
-    """Validate selected chapters in reading order, permitting a full script on subset runs."""
+                  language: str = "English", *, partial: bool = False) -> dict[int, list[dict]]:
+    """Validate selected chapters in reading order, permitting a full script on subset runs.
+
+    With *partial*, chapters without any row are left out instead of rejected: a saved book
+    may have reviewed only some of its chapters.
+    """
     grouped = {num: [] for num, _ in tasks}
     selected = []
     for edit in edits:
@@ -93,6 +98,12 @@ def validate_book(tasks: list[tuple[int, ExtractedChapter]], edits: list[dict],
             raise ValueError("Invalid chapter anchor or narration metadata")
         if edit["chapter"] in grouped:
             selected.append(edit)
+    if partial:
+        reviewed = {edit["chapter"] for edit in selected}
+        tasks = [task for task in tasks if task[0] in reviewed]
+        grouped = {num: [] for num, _ in tasks}
+        if not tasks:
+            return {}
     expected = book_rows(tasks, language)
     if not expected:
         raise ValueError("No spoken paragraphs in selected chapters")
@@ -107,6 +118,14 @@ def validate_book(tasks: list[tuple[int, ExtractedChapter]], edits: list[dict],
         if not rows:
             raise ValueError(f"No spoken paragraphs in chapter {num}")
     return grouped
+
+
+def script_rows(tasks: list[tuple[int, ExtractedChapter]], edits: list[dict] | None,
+                language: str = "English", *, partial: bool = False) -> list[dict]:
+    """Rows to export for review: the edited ones, and fresh ones for chapters without edits."""
+    reviewed = {} if edits is None else validate_book(tasks, edits, language, partial=partial)
+    return [row for num, chapter in tasks
+            for row in reviewed.get(num) or book_rows([(num, chapter)], language)]
 
 
 def plan_rows(rows: list[dict], config: AudiobookConfig) -> list[NarratedChunk]:
@@ -128,7 +147,7 @@ def plan_rows(rows: list[dict], config: AudiobookConfig) -> list[NarratedChunk]:
         for piece in pieces:
             result.append(NarratedChunk(
                 **vars(piece), row_id=row["id"], display=row["text"], style=row["style"],
-                takes=row.get("takes", 1), take=row.get("take"),
+                takes=row.get("takes", 1), take=row.get("take"), reviewed=config.narration_script is not None,
             ))
         gap = row["pause_after_ms"] / 1000
         if config.narration_script is None and not config.narration_pacing:
@@ -137,6 +156,28 @@ def plan_rows(rows: list[dict], config: AudiobookConfig) -> list[NarratedChunk]:
     if result and config.narration_script is None:
         result[-1] = replace(result[-1], pause_after=config.pause)
     return result
+
+
+def plan_book(tasks: list[tuple[int, ExtractedChapter]], config: AudiobookConfig) -> dict[int, list[NarratedChunk]]:
+    """Chunks of every chapter spoken from narration rows; the others are planned the classic way."""
+    reviewed = ({} if config.narration_script is None else
+                validate_book(tasks, config.narration_script, config.language, partial=True))
+    planned = {num: plan_rows(rows, config) for num, rows in reviewed.items()}
+    if config.contextual_pronunciation or config.narration_dictionary:
+        plain = replace(config, narration_script=None)
+        planned.update((num, plan_rows(book_rows([(num, chapter)], config.language), plain))
+                       for num, chapter in tasks if num not in reviewed)
+    return planned
+
+
+def retain_rows(prior: object, rows: list[dict] | None, chapters: set[int]) -> list[dict] | None:
+    """Add the saved rows of chapters that neither this run nor its script covers."""
+    if not isinstance(prior, list):
+        return rows
+    covered = chapters | {row["chapter"] for row in rows or []}
+    kept = [row for row in prior if isinstance(row, dict)
+            and type(row.get("chapter")) is int and row["chapter"] not in covered]
+    return sorted((rows or []) + kept, key=lambda row: row["chapter"]) if kept else rows
 
 
 def _match_speech(previous: list[str], hashes: list[str], pinned: set[int]) -> dict[int, int]:
