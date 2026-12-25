@@ -37,6 +37,9 @@ class NarrationCueTests(unittest.TestCase):
                 self.assertEqual(classify(text), ("dialogue", "neutral"))
         self.assertEqual(classify("As he turned, he whispered, “Go.”"), ("dialogue", "soft"))
         self.assertEqual(classify("“Go,” she whispered as he left."), ("dialogue", "soft"))
+        self.assertEqual(classify("“Go,” Mr. Hale whispered."), ("dialogue", "soft"))
+        self.assertEqual(classify("Then Dr. Moss shouted, “Go.”"), ("dialogue", "projected"))
+        self.assertEqual(classify("“Go,” she said. Mr. Hale whispered."), ("dialogue", "neutral"))
         self.assertEqual(classify("“Go,” snapped the captain."), ("dialogue", "tense"))
 
     def test_spelled_out_chapter_numbers_are_titles(self):

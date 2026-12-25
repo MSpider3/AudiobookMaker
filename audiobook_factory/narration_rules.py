@@ -14,6 +14,8 @@ _CHAPTER = re.compile(
     r"chapter[^\S\r\n]+(?:\d+|[ivxlcdm]+|" + _NUMBER_WORD + r")(?:[^\S\r\n]*[.:—–-][^\r\n]*)?",
     re.IGNORECASE,
 )
+_TITLES = ("Mr", "Mrs", "Ms", "Mx", "Dr", "Prof", "Rev", "Fr", "St", "Capt", "Col", "Gen", "Lt", "Sgt")
+_CLAUSE_END = re.compile("".join(rf"(?<!\b{title})" for title in _TITLES) + r"\.|[!?;]")
 _QUOTE = re.compile(
     r'"[^"\n]+"|“[^”\n]+”|‘[^\n]+?’(?!\w)|(?<!\w)\'[^\n]+?\'(?!\w)'
 )
@@ -54,7 +56,7 @@ def classify(text: str) -> tuple[str, str]:
         return "narration", "neutral"
 
     before = paragraph[: quotes[0].start()].strip()
-    before = re.split(r"[.!?;]\s+", before)[-1]
+    before = re.split(rf"(?:{_CLAUSE_END.pattern})\s+", before)[-1]
     after = paragraph[quotes[-1].end() :].strip()
     between = [
         paragraph[left.end() : right.start()].strip()
@@ -70,7 +72,7 @@ def classify(text: str) -> tuple[str, str]:
     styles = set()
     for tag in tags:
         tag = tag.strip(" ,:;—–")
-        first_clause = re.split(r"[.!?;]", tag, maxsplit=1)[0]
+        first_clause = _CLAUSE_END.split(tag, maxsplit=1)[0]
         if len(first_clause.split()) > 8 or _NEGATION.search(first_clause):
             continue
         for cue in _ATTRIBUTION.finditer(first_clause):

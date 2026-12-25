@@ -6,7 +6,7 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
-from .narration_rules import _ATTRIBUTION, _QUOTE
+from .narration_rules import _ATTRIBUTION, _QUOTE, _TITLES
 
 _STYLES: frozenset[str] = frozenset({"neutral", "soft", "projected", "tense"})
 _SPEAKER: re.Pattern[str] = re.compile(r"[^\W\d_][\w .'’\-]{0,39}")
@@ -15,7 +15,7 @@ _MAX_NOTES_PER_SCOPE: int = 4
 _MAX_NOTE_LENGTH: int = 240
 _NAME: str = r"[^\W\d_]+(?:[-'’][^\W\d_]+)*"
 _NAME_RUN: str = (
-    rf"(?:(?:Mr|Mrs|Ms|Mx|Dr|Prof|Rev|Fr|St|Capt|Col|Gen|Lt|Sgt)\. )?{_NAME}(?: {_NAME}){{0,2}}"
+    rf"(?:(?:{'|'.join(_TITLES)})\. )?{_NAME}(?: {_NAME}){{0,2}}"
 )
 _TAG: re.Pattern[str] = re.compile(
     rf"(?P<name_first>{_NAME_RUN}) (?i:{_ATTRIBUTION.pattern})"
