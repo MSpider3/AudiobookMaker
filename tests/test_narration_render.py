@@ -7,7 +7,7 @@ import wave
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from audiobook_factory.narration_delivery import qwen_instructions
+from audiobook_factory.narration_delivery import current_directions, qwen_instructions
 from audiobook_factory.narration_plan import plan_file
 from audiobook_factory.narration_render import read_script, render
 
@@ -62,6 +62,24 @@ class NarrationRenderTests(unittest.TestCase):
         self.assertCountEqual(
             [text for text, _ in self.calls], [edits["spoken_text"]] * 2 + [rows[1]["text"]]
         )
+
+    def test_stress_is_passed_on_only_to_an_engine_that_has_it(self):
+        row = dict(plan_file(self.source)[0], emphasis=[[15, 18]])
+        directed = {"dialogue_delivery": "directed"}
+        qwen = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
+        for number, (engine, model, options, expected) in enumerate((
+            ("fish", "", directed, ("neutral", ["the"])), ("fish", "", {}, "neutral"),
+            ("qwen", qwen, directed, "neutral"),
+        )):
+            seen = []
+
+            def synth(text, config):
+                seen.append(current_directions())
+                return self.synth(text, config)
+
+            settings = {"tts_provider_name": engine, "tts_model_name": model, "tts_options": options}
+            render([row], settings, self.work / str(number), synth=synth, inspect=self.inspect)
+            self.assertEqual(seen, [expected], engine)
 
     def test_script_rejects_changes_to_source_identity_or_order(self):
         first, second = plan_file(self.source)

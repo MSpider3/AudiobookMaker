@@ -292,7 +292,7 @@ Any engine marked "saved presets" can store a cloned or designed voice and reuse
 | Chinese | Breeze TTS 2 with a Chinese narrator clip (word-perfect in tests), or Qwen3-TTS |
 | Many languages | Higgs Audio v3 (102), Fish Audio S2 Pro (83), OmniVoice (600+, weaker); VoxCPM2 (30) and Chatterbox (23) with a clip |
 | No narrator clip | Qwen3-TTS: a built-in reader (CustomVoice) or a described voice (VoiceDesign); OmniVoice: attribute tags |
-| Emotion and delivery control | IndexTTS-2.5 (emotion set apart from the voice), Fish S2 Pro and Higgs v3 (inline tags such as `[whisper]`), Breeze (a style instruction) |
+| Emotion and delivery control | IndexTTS-2.5 (emotion set apart from the voice), Fish S2 Pro and Higgs v3 (inline tags such as `[whisper]`; [Dialogue delivery](docs/narration-preview.md#experimental-delivery-tags-for-fish-higgs-and-kitten) can add them per line), Breeze (a style instruction) |
 | A small GPU (8 GB or less) | F5-TTS (1.5 GB), Ming-3.0-TTS (3.3 GB), OmniVoice (4.5 GB), Qwen3-TTS 0.6B; Chatterbox (4.6 GB measured) |
 | CPU only, or a very small GPU, with a built-in voice | Kokoro-82M (1.2 GB on a T4), Phonon 31m (CPU, English), Silero (non-commercial), Pocket TTS (0.96 GB on a T4); MagpieTTS (1.6 GB) reads digits as written |
 | Clone a voice with a small model | Pocket TTS (needs the gated model and `HF_TOKEN`), Chatterbox (no transcript), VoxCPM2 (best similarity measured here, 0.993) |

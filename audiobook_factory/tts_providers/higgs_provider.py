@@ -87,6 +87,7 @@ from typing import TYPE_CHECKING, Any
 
 from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
+    DIALOGUE_DELIVERY_OPTION,
     ProviderInfo,
     ProviderOption,
     is_cuda_oom,
@@ -650,6 +651,7 @@ class HiggsAudioProvider(BaseTTSProvider):
         # temperature 0.8, top_k 50 and no nucleus filter (top_p null = 1.0).
         recommended_settings={"temperature": _RECOMMENDED_TEMPERATURE, "top_p": 1.0, "top_k": 50},
         options=(
+            DIALOGUE_DELIVERY_OPTION,
             ProviderOption(
                 key="emotion", label="Emotion", kind="choice", default=_NONE_CHOICE,
                 choices=(_NONE_CHOICE,) + _EMOTIONS,
@@ -1207,7 +1209,7 @@ class HiggsAudioProvider(BaseTTSProvider):
             If the chunk contains nothing speakable.
         """
         allowed = self._known_tags or _CONTROL_TAGS
-        cleaned = _sanitize_text(text, allowed)
+        cleaned = _sanitize_text(self.with_delivery_tags(text, text), allowed)
         if not any(char.isalnum() for char in _plain_text(cleaned)):
             raise RuntimeError(f"Higgs Audio v3 cannot synthesize a chunk with no speakable text: {text!r}")
         present = {_tag_slot(tag) for tag in _TAG_PATTERN.findall(cleaned)}
@@ -1564,7 +1566,10 @@ class HiggsAudioProvider(BaseTTSProvider):
             cut = seed_text[:_SMART_VOICE_CHARS]
             if len(seed_text) > _SMART_VOICE_CHARS and " " in cut:
                 cut = cut.rsplit(" ", 1)[0]
-            job = self._prepare_jobs([cut], None, settings)[0]
+            from audiobook_factory.narration_delivery import delivery_scope
+
+            with delivery_scope("neutral"):   # one shouted line must not set the voice of the book
+                job = self._prepare_jobs([cut], None, settings)[0]
             logger.info(
                 "[Higgs] No reference clip: inventing a narrator voice on %s and caching it at %s "
                 "(delete the file or change the seed for a different voice).", self._device, path,

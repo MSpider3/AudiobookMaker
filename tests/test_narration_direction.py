@@ -3,18 +3,21 @@ import io
 import json
 import queue
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from audiobook_factory.chunk_planner import SpeechChunk
 from audiobook_factory.config import AudiobookConfig
 from audiobook_factory.narration_delivery import (
-    current_directions, delivery_scope, emphasis_words, index_emotion, qwen_instructions, with_emphasis,
+    current_directions, delivery_scope, emphasis_words, index_emotion, qwen_instructions, tagged_line,
+    with_emphasis,
 )
 from audiobook_factory.narration_render import _voice
 from audiobook_factory.narration_rules import STYLES, classify
+from audiobook_factory.tts_providers.indextts_provider import IndexTTSProvider, _close_angry_gaps
 from tests.test_narration_worker import _worker_module
 
 
@@ -60,35 +63,153 @@ class EmphasisTests(TestCase):
                  for part in ("second", "The Great Gatsby", "all of this long thought")]
         self.assertEqual(emphasis_words(text, spans), ["second"])
 
-    def test_stressed_word_reaches_neutral_narration_and_is_added_to_a_style(self):
+    def test_stress_uses_each_engines_own_markup(self):
         text = "It was the second key."
         with delivery_scope(with_emphasis("neutral", text, [(11, 17)])):
-            plain, = qwen_instructions([text], "")
-        with delivery_scope(with_emphasis("soft", text, [(11, 17)])):
-            soft, = qwen_instructions([text], "Measured.")
-        self.assertIn('"second"', plain)
-        self.assertTrue(soft.startswith("Measured. "))
-        self.assertIn("softer", soft)
-        self.assertIn('"second"', soft)
+            self.assertEqual(tagged_line("fish", text, text), "It was the [emphasis] second key.")
+            self.assertEqual(tagged_line("kitten", text, text), "It was the (((second))) key.")
+            self.assertEqual(tagged_line("higgs", text, text), text)
+        with delivery_scope(with_emphasis("angry", text, [(11, 17)])):
+            self.assertEqual(tagged_line("fish", text, text), "[angry] It was the [emphasis] second key.")
 
-    def test_word_missing_from_an_edited_line_is_not_requested(self):
-        with delivery_scope(with_emphasis("neutral", "The second key.", [(4, 10)])):
-            self.assertEqual(qwen_instructions(["The third key."], ""), [""])
+    def test_unclear_or_missing_word_is_not_stressed(self):
+        for text in ("The third key.", "The second key, not the second door.", "The secondary key."):
+            with self.subTest(text=text), delivery_scope(("neutral", ["second"])):
+                self.assertEqual(tagged_line("fish", text, text), text)
+
+    def test_qwen_is_not_asked_for_a_stress_it_ignores(self):
+        with delivery_scope(("neutral", ["second"])):
+            self.assertEqual(qwen_instructions(["The second key."], ""), [""])
 
     def test_plain_line_keeps_its_plain_style_for_the_cache_key(self):
         self.assertEqual(with_emphasis("soft", "Hello.", ()), "soft")
         self.assertIsNone(with_emphasis(None, "Hello.", ()))
 
-    def test_plan_requests_stress_from_qwen_only(self):
+    def test_plan_requests_stress_only_where_the_engine_has_it(self):
         from audiobook_factory.chapter_text import _directed_styles
 
         chunks = [SpeechChunk("Plain line.", .5), SpeechChunk("The second key.", .5, emphasis=((4, 10),))]
-        styles = _directed_styles(_qwen(), chunks)
-        self.assertIsNone(styles[0])
-        with delivery_scope(styles[1]):
-            self.assertIn('"second"', qwen_instructions(["The second key."], "")[0])
+        directed = {"dialogue_delivery": "directed"}
+        for engine in ("fish", "kitten"):
+            config = AudiobookConfig(tts_provider_name=engine, tts_options=directed)
+            self.assertEqual(_directed_styles(config, chunks), [None, (None, ["second"])])
         index = AudiobookConfig(tts_provider_name="indextts", tts_options={"emotion_mode": "directed"})
-        self.assertIsNone(_directed_styles(index, chunks))
+        for config in (_qwen(), index, AudiobookConfig(tts_provider_name="higgs", tts_options=directed)):
+            self.assertIsNone(_directed_styles(config, chunks))
+
+    def test_tag_engines_follow_the_plan_only_when_asked_and_in_english(self):
+        from audiobook_factory.chapter_text import _directed_styles
+        from audiobook_factory.narration_book import NarratedChunk
+
+        chunks = [NarratedChunk("Get out!", .5, reviewed=True, style="angry")]
+        directed = {"dialogue_delivery": "directed"}
+        for engine in ("fish", "higgs", "kitten"):
+            config = AudiobookConfig(tts_provider_name=engine, tts_options=directed)
+            self.assertEqual(_directed_styles(config, chunks), ["angry"])
+            self.assertIsNone(_directed_styles(replace(config, tts_options={}), chunks))
+            self.assertIsNone(_directed_styles(replace(config, language="German"), chunks))
+        other = AudiobookConfig(tts_provider_name="kokoro", tts_options=directed)
+        self.assertIsNone(_directed_styles(other, chunks))
+
+
+class TagTests(TestCase):
+    """What each engine is really given, with the model replaced."""
+
+    LINE = "“Get out!” he snapped."
+
+    def _config(self, **settings):
+        return AudiobookConfig(tts_options={"dialogue_delivery": "directed"}, **settings)
+
+    def _fish(self, config):
+        from audiobook_factory.tts_providers.fish_provider import FishSpeechProvider
+        return FishSpeechProvider(config, device="cpu")._prepare_text
+
+    def _higgs(self, config):
+        from audiobook_factory.tts_providers.higgs_provider import HiggsAudioProvider
+        provider = HiggsAudioProvider(config, device="cpu")
+        return lambda text, prefix=(): provider._prepare_text(text, prefix)
+
+    def test_fish_tags_survive_the_removal_of_the_books_own_brackets(self):
+        prepare = self._fish(self._config())
+        self.assertTrue(prepare(self.LINE + " [1]").endswith("[angry] " + self.LINE))
+        self.assertNotIn("[", prepare("The gate [2] was open."))
+
+    def test_higgs_line_tag_replaces_the_books_own_emotion(self):
+        prepare = self._higgs(self._config())
+        self.assertEqual(prepare(self.LINE, ("<|emotion:sadness|>",)), "<|emotion:anger|>" + self.LINE)
+        self.assertEqual(prepare("The gate was open."), "The gate was open.")
+
+    def test_each_style_has_its_documented_tag(self):
+        expected = {
+            "fish": ("[low voice] ", "[tense] ", "[angry] ", "[loud] "),
+            "higgs": ("<|prosody:expressive_low|>", "", "<|emotion:anger|>", "<|style:shouting|>"),
+            "kitten": ("[tender] ", "[stern] ", "[angry] ", ""),
+        }
+        for engine, tags in expected.items():
+            for style, tag in zip(("soft", "tense", "angry", "projected"), tags):
+                with self.subTest(engine=engine, style=style), delivery_scope(style):
+                    self.assertEqual(tagged_line(engine, "Go.", "Go."), tag + "Go.")
+
+    def test_every_higgs_tag_is_one_the_model_knows(self):
+        from audiobook_factory.narration_delivery import _TAGS
+        from audiobook_factory.tts_providers.higgs_provider import _CONTROL_TAGS
+        self.assertLessEqual(set(_TAGS["higgs"].values()), _CONTROL_TAGS)
+
+    def test_kitten_tags_go_to_the_large_model_only(self):
+        from audiobook_factory.tts_providers import kitten_provider as kitten
+        for model, expected in ((kitten._LARGE_MODEL, "[angry] " + self.LINE), (kitten._SMALL_MODELS[0], self.LINE)):
+            provider = kitten.KittenTTSProvider(self._config(tts_model_name=model), device="cpu")
+            provider._model, provider._model_id = Mock(languages=None, available_voices=None), model
+            with patch.object(provider, "bind_device"), patch.object(provider, "finish"):
+                provider.synthesize(self.LINE, "", return_bytes=True)
+            self.assertEqual(provider._model.generate.call_args.args[0], expected)
+
+    def test_option_off_or_another_language_leaves_the_text_alone(self):
+        for config in (AudiobookConfig(), self._config(language="German")):
+            self.assertNotIn("angry", self._fish(config)(self.LINE))
+            self.assertEqual(self._higgs(config)(self.LINE), self.LINE)
+
+
+class AngryPauseTests(TestCase):
+    """The angry vector made IndexTTS stop for half a second between plain words."""
+
+    RATE = 22050
+
+    def _speech(self, gap):
+        import numpy as np
+        word = np.sin(np.arange(int(.5 * self.RATE)) * .06).astype("float32") * .5
+        burst = word[:int(.04 * self.RATE)]   # a lone consonant
+        pause = np.zeros(int(gap * self.RATE), "float32")
+        return np.concatenate([word, pause, burst, pause, word])
+
+    def _seconds(self, style, text, gap=.6):
+        with delivery_scope(style):
+            return len(_close_angry_gaps(self._speech(gap), self.RATE, text)) / self.RATE
+
+    def test_gap_between_words_closes_and_punctuation_keeps_a_pause(self):
+        self.assertAlmostEqual(self._seconds("angry", "The gate is locked."), 1.34, delta=.03)
+        self.assertAlmostEqual(self._seconds("angry", "“Get out!” he snapped."), 1.84, delta=.03)
+
+    def test_a_real_request_closes_gaps_in_directed_mode_only(self):
+        """Upstream returns int16 samples shaped (N, 1)."""
+        import numpy as np
+        samples = (self._speech(.6) * 32767).astype(np.int16)[:, None]
+        seconds = {}
+        for mode in ("directed", "vector"):
+            config = AudiobookConfig(tts_options={"emotion_mode": mode, "emo_vector": "0,0.8,0,0,0,0,0,0"})
+            provider = IndexTTSProvider(config, device="cpu")
+            with patch.object(provider, "_ensure_initialised"), patch.object(provider, "_voice_path"), \
+                    patch.object(provider, "_apply_glossary"), \
+                    patch.object(provider, "_run_infer", return_value=(self.RATE, samples)) as infer, \
+                    delivery_scope("angry"):
+                seconds[mode] = provider.synthesize("The gate is locked.", b"", return_bytes=True)[1]
+            self.assertEqual(infer.call_args.args[0]["emo_vector"][1], .8)
+        self.assertAlmostEqual(seconds["directed"], 1.34, delta=.03)
+        self.assertAlmostEqual(seconds["vector"], 2.24, delta=.001)
+
+    def test_other_styles_and_short_gaps_are_untouched(self):
+        self.assertAlmostEqual(self._seconds("soft", "The gate is locked."), 2.24, delta=.001)
+        self.assertAlmostEqual(self._seconds("angry", "The gate is locked.", gap=.1), 1.24, delta=.001)
 
 
 class BatchTests(TestCase):

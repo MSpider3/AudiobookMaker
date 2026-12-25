@@ -117,6 +117,9 @@ _WIDE_CHAR_RE: re.Pattern[str] = re.compile(
 _MIN_DURATION_FACTOR: float = 0.5
 _MAX_DURATION_FACTOR: float = 2.0
 _EMO_VECTOR_SIZE: int = 8
+_ANGRY_GAP_MS: int = 150                # longest pause without punctuation in an angry line
+_ANGRY_PAUSE_MS: int = 400              # and with punctuation
+_PUNCTUATION_RE: re.Pattern[str] = re.compile(r"[,.;:!?…][\"'”’)]*\s|[—–]")
 _EMO_VECTOR_MAX: float = 1.2           # upper clamp upstream applies to scores
 _LOW_VRAM_GB: float = 10.0             # upstream's low-VRAM threshold
 _MAX_STABLE_PATHS: int = 16
@@ -181,6 +184,18 @@ def _estimate_mel_token_bound(text: str) -> int:
         + digits * _MEL_TOKENS_PER_DIGIT
         + other * _MEL_TOKENS_PER_CHAR
     )
+
+
+def _close_angry_gaps(audio: Any, sample_rate: int, text: str) -> Any:
+    """Shorten the pauses the angry vector puts between words that belong together."""
+    from audiobook_factory.narration_delivery import direction
+    from audiobook_factory.voice_filters import _remove_silence
+
+    if direction(text)[0] != "angry":
+        return audio
+    longest = _ANGRY_PAUSE_MS if _PUNCTUATION_RE.search(text) else _ANGRY_GAP_MS
+    # Bursts from 20 ms count as sound, so a final "t" or "k" is never cut.
+    return _remove_silence(audio, sample_rate, -40.0, 20, longest, trim_edges=False)
 
 
 def _parse_emo_vector(value: Any) -> list[float] | None:
@@ -345,7 +360,7 @@ class IndexTTSProvider(BaseTTSProvider):
                 help=(
                     "speaker = emotion of the narrator clip; audio = emotion reference clip; vector = "
                     "emotion vector; text = the style prompt describes the emotion; script = emotion "
-                    "detected from each chunk's own text. directed = subtle vectors from explicit English "
+                    "detected from each chunk's own text. directed = vectors from explicit English "
                     "dialogue tags, otherwise speaker. auto picks text, vector or audio when the "
                     "matching setting is filled in, else speaker. text and script are experimental "
                     "upstream and load the extra QwenEmotion model (about 1.2 GB)."
@@ -1137,4 +1152,6 @@ class IndexTTSProvider(BaseTTSProvider):
                     f"{self.get_name()} synthesis failed on {self._device}: {type(exc).__name__}: {exc}"
                 ) from exc
         audio, sample_rate = self._to_waveform(result)
+        if "emo_vector" in kwargs and self._emotion_mode() == "directed":
+            audio = _close_angry_gaps(self.to_mono_float32(audio), sample_rate, kwargs["text"])
         return self.finish(audio, sample_rate, out_path, return_bytes)

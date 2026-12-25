@@ -10,7 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from .config import AudiobookConfig, validate
-from .narration_delivery import delivery_scope, with_emphasis
+from .narration_delivery import delivery_scope, stresses_words, with_emphasis
 from .narration_rules import STYLES
 from .narration_plan import plan_file
 from .voice_palette import palette_file, sidecar_words
@@ -107,12 +107,15 @@ def render(rows: list[dict], settings: dict, work: Path, *, palette: Path | None
            synth: Callable | None = None, inspect: Callable | None = None) -> list[dict]:
     """Cache speech per paragraph and take. Keep assembly timing outside speech keys."""
     from .chapter_text import _prepare_speech_text
+    from .tts_providers.registry import canonical_name
 
     if inspect is None:
         from .narration_quality import inspect_clip
         inspect = inspect_clip
     base = AudiobookConfig.from_dict(settings)
     validate(base)
+    stressed = ((base.tts_options or {}).get("dialogue_delivery") == "directed"
+                and stresses_words(canonical_name(base.tts_provider_name)))
     if synth is None:
         if base.voice_transcript and palette is None:
             from .voice_inputs import _resolve_voice_transcript
@@ -135,7 +138,7 @@ def render(rows: list[dict], settings: dict, work: Path, *, palette: Path | None
                                     contextual="spoken_text" not in row)
         candidates = []
         direction = style
-        if (config.tts_options or {}).get("dialogue_delivery") == "directed":
+        if stressed:
             direction = with_emphasis(style, row["text"], row.get("emphasis") or ())
         with delivery_scope(direction):
             for take in range(1, row.get("takes", 1) + 1):

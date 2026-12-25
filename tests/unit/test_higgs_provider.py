@@ -1312,6 +1312,13 @@ class TestVoices:
         cache_dir = env.tmp_path / hp._VOICE_CACHE_DIR_NAME
         assert not cache_dir.exists() or not [n for n in os.listdir(cache_dir) if n.startswith("higgs_smart_")]
 
+    def test_a_shouted_first_line_does_not_set_the_voice_of_the_book(self, env):
+        provider = env.make_provider(seed=42, tts_options={"dialogue_delivery": "directed"})
+        calls = spy_groups(provider)
+        line = "“Get out!” he shouted."
+        provider.synthesize(line, b"", return_bytes=True)
+        assert [job.text for call in calls for job in call.jobs] == [line, "<|style:shouting|>" + line]
+
     def test_smart_voice_is_invented_once_and_shared(self, env):
         first = env.make_provider(seed=42)
         calls = spy_groups(first)

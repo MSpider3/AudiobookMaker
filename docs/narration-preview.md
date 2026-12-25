@@ -115,7 +115,7 @@ Use it with `--voice-palette DIR`, or with **Voice styles (optional)** in the Vo
 
 The engine must clone voices from a recording. For Qwen, choose a Base model. A voice preset cannot be used together with voice styles.
 
-Styles come from your reviewed rows. Chapters without reviewed rows use the built-in rules. This is separate from **Dialogue delivery**: voice styles change the recording, and dialogue delivery adds an instruction. You can use both.
+Styles come from your reviewed rows. Chapters without reviewed rows use the built-in rules. This is separate from **Dialogue delivery**: voice styles change the recording, and dialogue delivery adds an instruction or a tag. You can use both.
 
 In a reviewed book, changing one recording or transcript remakes only the lines that use it. In other books, a chapter that uses the changed file is remade in full. Turning voice styles on or off remakes finished chapters. With **Voice consistency check** on, a warning names any recording that sounds like a different speaker than `neutral.wav`. It does not stop the run.
 
@@ -158,13 +158,27 @@ The server checks reviewed rows against the selected chapters before queueing. S
 
 With IndexTTS selected, choose **Emotion source → directed** or set `tts_options={"emotion_mode": "directed"}`. This is separate from narration pacing. The default remains `auto`. The provider checks each final English synthesis chunk for explicit dialogue tags and applies a native emotion vector without changing the text or speaker reference. No extra emotion classifier is loaded. Other languages, ordinary narration and ambiguous cues retain speaker conditioning.
 
-Soft delivery uses calm, tense delivery blends a little anger and fear, angry delivery (“snapped”, “growled”) uses strong anger, and projected delivery blends anger and surprise. These are experimental approximations. A calm vector does not guarantee a whisper. The whole chunk receives the vector, including attribution. When the chapter planner splits one double-quoted line and its short attribution within a paragraph, it assigns direction before dispatch. A separate attribution stays neutral. Multiple quotations and ambiguous tags fall back to individual chunk analysis. The direction follows each chunk index through secondary splitting and retries. Edited chunks use their own text. A changed direction invalidates the chapter’s speech cache. The emotion strength option controls the blend.
+Soft delivery uses calm, tense delivery blends a little anger and fear, angry delivery (“snapped”, “growled”) uses 0.8, the value of the vectors in upstream’s own examples, and projected delivery blends anger and surprise. These are experimental approximations. A calm vector does not guarantee a whisper. The whole chunk receives the vector, including attribution. When the chapter planner splits one double-quoted line and its short attribution within a paragraph, it assigns direction before dispatch. A separate attribution stays neutral. Multiple quotations and ambiguous tags fall back to individual chunk analysis. The direction follows each chunk index through secondary splitting and retries. Edited chunks use their own text. A changed direction invalidates the chapter’s speech cache. The emotion strength option controls the blend: at the default 0.65 an angry line is a little under half anger, the rest is the narrator’s own clip. In angry lines, pauses between words are cut to 0.15 seconds, or 0.4 seconds if the line has punctuation inside, because the model tends to stop mid-sentence there. Lines already spoken keep their old sound until you redo them.
 
 ## Experimental Qwen CustomVoice dialogue delivery
 
 Select `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`, English and one preset speaker. Set **Dialogue delivery** to **directed** or add `"dialogue_delivery": "directed"` to `tts_options`. This setting defaults to off. Base voice clones, VoiceDesign, 0.6B, Auto language and non-English requests keep their existing behavior.
 
-Soft, tense, angry and projected lines receive short delivery instructions appended to the existing style prompt. Short emphasised words in the source add a request to stress them, in neutral rows too. Other neutral rows keep the base prompt. The spoken text and speaker stay unchanged. Each retry derives instructions from the rows being retried. Lines with different directions share a batch, each with its own instruction.
+Soft, tense, angry and projected lines receive short delivery instructions appended to the existing style prompt. Neutral rows keep the base prompt. Word stress is not requested: Qwen documents no control for it, and a written request had no audible or measurable effect. The spoken text and speaker stay unchanged. Each retry derives instructions from the rows being retried. Lines with different directions share a batch, each with its own instruction.
+
+## Experimental delivery tags for Fish, Higgs and Kitten
+
+Fish Audio S2 Pro, Higgs Audio v3 and Kitten TTS 2 (the 1.7B model) read delivery tags placed inside their text. Set **Dialogue delivery** to **directed** or add `"dialogue_delivery": "directed"` to `tts_options`. It defaults to off and works for English books only. No GPU listening test has been done yet.
+
+| Style | Fish | Higgs | Kitten 1.7B |
+|---|---|---|---|
+| angry | `[angry]` | `<\|emotion:anger\|>` | `[angry]` |
+| projected | `[loud]` | `<\|style:shouting\|>` | read plainly |
+| soft | `[low voice]` | `<\|prosody:expressive_low\|>` | `[tender]` |
+| tense | `[tense]` | read plainly | `[stern]` |
+| stressed word | `[emphasis] word` | no control | `(((word)))` |
+
+Short words in italics or bold are stressed, in neutral lines too. This needs narration pacing on, or a reviewed script; otherwise the italics are not kept. A word that occurs twice in a line stays plain, because the wrong one could be stressed. The tags are added inside the engine, so checks and subtitles never see them. On Higgs a line’s tag replaces the book-wide emotion or style for that line. Fish still removes the book’s own brackets.
 
 ## Accounting for silence in generated speech
 

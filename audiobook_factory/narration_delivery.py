@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from collections.abc import Iterable, Iterator, Sequence
@@ -56,7 +57,8 @@ def with_emphasis(style: str | None, text: str, spans: Iterable[Sequence[int]]) 
 _EMOTIONS = {
     "soft": (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35),
     "tense": (0.0, 0.18, 0.0, 0.14, 0.0, 0.0, 0.0, 0.0),
-    "angry": (0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+    # Upstream's own examples use 0.8; at 0.5 a listener heard no anger.
+    "angry": (0.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
     "projected": (0.0, 0.22, 0.0, 0.0, 0.0, 0.0, 0.18, 0.0),
 }
 
@@ -67,6 +69,35 @@ _QWEN_DIRECTIONS = {
     "projected": "Project the voice more strongly while keeping the same speaker.",
 }
 
+# Documented tags; Fish also takes free-form ones. A style without a close match is read plainly.
+_TAGS = {
+    "fish": {"soft": "[low voice] ", "tense": "[tense] ", "angry": "[angry] ", "projected": "[loud] "},
+    "higgs": {"soft": "<|prosody:expressive_low|>", "angry": "<|emotion:anger|>", "projected": "<|style:shouting|>"},
+    "kitten": {"soft": "[tender] ", "tense": "[stern] ", "angry": "[angry] "},
+}
+_STRESS = {"fish": "[emphasis] {}", "kitten": "((({})))"}
+
+
+def uses_tags(engine: str, language: str | None) -> bool:
+    """Whether *engine* takes delivery tags in its text. The cues are English, like the rules."""
+    return engine in _TAGS and (language or "english").strip().lower() == "english"
+
+
+def stresses_words(engine: str) -> bool:
+    """Whether *engine* documents a way to stress one word. Qwen ignored a written request for it."""
+    return engine in _STRESS
+
+
+def tagged_line(engine: str, text: str, spoken: str) -> str:
+    """Add the tags for the line *text* to *spoken*, what the engine will read of it."""
+    style, words = direction(text)
+    for word in words if engine in _STRESS else ():
+        pattern = re.compile(rf"(?<!\w){re.escape(word)}(?!\w)")
+        # A word said twice stays plain: the wrong one could be stressed.
+        if len(pattern.findall(spoken)) == 1:
+            spoken = pattern.sub(lambda m: _STRESS[engine].format(m[0]), spoken)
+    return _TAGS[engine].get(style, "") + spoken
+
 
 def line_style(style: str | None, text: str) -> str:
     """A known *style* as given; otherwise the one the rules read from dialogue in *text*."""
@@ -76,7 +107,7 @@ def line_style(style: str | None, text: str) -> str:
     return style if role == "dialogue" else "neutral"
 
 
-def _direction(text: str) -> tuple[str, list[str]]:
+def direction(text: str) -> tuple[str, list[str]]:
     """Return the style of one line and the words to stress in it."""
     scoped = _DIRECTIONS.get()
     if isinstance(scoped, dict):
@@ -87,7 +118,7 @@ def _direction(text: str) -> tuple[str, list[str]]:
 
 def index_emotion(text: str) -> list[float] | None:
     """Return a fresh emotion vector for dialogue with a delivery cue."""
-    vector = _EMOTIONS.get(_direction(text)[0])
+    vector = _EMOTIONS.get(direction(text)[0])
     return list(vector) if vector is not None else None
 
 
@@ -95,9 +126,6 @@ def qwen_instructions(texts: list[str], base: str) -> list[str]:
     """Return one delivery instruction per text in synthesis order."""
     instructions = []
     for text in texts:
-        style, words = _direction(text)
-        parts = [base, _QWEN_DIRECTIONS.get(style, "")]
-        if words:
-            parts.append("Put clear vocal stress on " + " and ".join(f'"{word}"' for word in words) + ".")
+        parts = [base, _QWEN_DIRECTIONS.get(direction(text)[0], "")]
         instructions.append(" ".join(part for part in parts if part))
     return instructions

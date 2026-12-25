@@ -87,6 +87,16 @@ class ProviderOption:
     help: str = ""
 
 
+# For the engines in narration_delivery that read delivery tags inside their text.
+DIALOGUE_DELIVERY_OPTION = ProviderOption(
+    key="dialogue_delivery", label="Dialogue delivery", kind="choice", default="off",
+    choices=("off", "directed"),
+    help="Experimental, English only: angry, soft or shouted dialogue is read that way, using the "
+         "engine's own delivery tags. Fish and Kitten (1.7B) also stress words in italics when narration "
+         "pacing is on or the script was reviewed.",
+)
+
+
 @dataclass(frozen=True)
 class ProviderInfo:
     """Static description of a TTS provider: what it is and what it can do.
@@ -370,6 +380,18 @@ class BaseTTSProvider(ABC):
         except (TypeError, ValueError):
             return declared.default if declared.default is not None else default
         return value
+
+    def with_delivery_tags(self, text: str, spoken: str) -> str:
+        """Adds the delivery tags for the line *text* to *spoken* when the user asked for them.
+
+        Only the engine sees them: checks and subtitles keep using the chunk's own text.
+        """
+        from audiobook_factory.narration_delivery import tagged_line, uses_tags
+
+        engine = self.info().name
+        if self.option("dialogue_delivery") != "directed" or not uses_tags(engine, self.config.language):
+            return spoken
+        return tagged_line(engine, text, spoken)
 
     def resolve_model_id(self) -> str:
         """Returns the model id to load, restricted to ``INFO.models``.

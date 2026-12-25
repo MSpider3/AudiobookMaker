@@ -69,6 +69,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Iterator
 
 from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
+    DIALOGUE_DELIVERY_OPTION,
     ProviderInfo,
     ProviderOption,
     is_cuda_oom,
@@ -388,6 +389,7 @@ class FishSpeechProvider(BaseTTSProvider):
                 default=1, minimum=0, maximum=3, step=1,
                 help="Extra attempts when a chunk hits its frame budget or yields no audio.",
             ),
+            DIALOGUE_DELIVERY_OPTION,
             ProviderOption(
                 key="speaker_tag", label="Bind text to the reference speaker", kind="bool",
                 default=True,
@@ -1371,6 +1373,7 @@ class FishSpeechProvider(BaseTTSProvider):
         cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
         if not cleaned:
             raise RuntimeError("Fish Audio S2 Pro was given an empty text chunk.")
+        cleaned = self.with_delivery_tags(text, cleaned)
 
         instruct = (getattr(self.config, "tts_instruct", "") or "").strip()
         instruct = _WHITESPACE_RE.sub(" ", _CONTROL_TOKEN_RE.sub(" ", instruct)).strip()

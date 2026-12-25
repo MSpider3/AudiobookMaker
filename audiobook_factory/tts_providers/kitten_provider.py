@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
+    DIALOGUE_DELIVERY_OPTION,
     ProviderInfo,
 )
 
@@ -145,6 +146,7 @@ class KittenTTSProvider(BaseTTSProvider):
         supports_seed=True,
         supports_voice_preset=False,
         preset_voices=_PRESETS,
+        options=(DIALOGUE_DELIVERY_OPTION,),
         pip_requirements=("kittenml==0.9.9",),
         install_notes=(
             "Own environment on Python 3.12 (built with uv): python -m audiobook_factory.engine_envs install kitten. "
@@ -273,7 +275,8 @@ class KittenTTSProvider(BaseTTSProvider):
             self.bind_device()
             if self._is_large():
                 code_voice = self._book_language()[1]
-                waveform = self._model.generate(text, **self._large_request(voice_path, code_voice))
+                spoken = self.with_delivery_tags(text, text)
+                waveform = self._model.generate(spoken, **self._large_request(voice_path, code_voice))
             else:
                 waveform = self._model.generate(text, **self._small_request())
         return self.finish(waveform, _SAMPLE_RATE, out_path=out_path, return_bytes=return_bytes or not out_path)
