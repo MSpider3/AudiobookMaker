@@ -197,6 +197,28 @@ def test_chapter_one_text_explains_what_is_missing():
     assert "no text" in ui_sampler.chapter_one_text(_BookApp([NS(text="  ")]), _BOOK_VALS)[1]
 
 
+def _story() -> list:
+    from audiobook_factory.text_extractor import ExtractedChapter
+    plain = "\n\n".join(f"The road went on past field number {n}, and nobody spoke for a while." for n in range(40))
+    texts = (plain, plain + "\n\n“Run!” he shouted. “They are at the gate!”\n\n" + plain,
+             plain + "\n\nDr. Hale paid 1,250 dollars to NASA in 1969.")
+    return [ExtractedChapter(num=n, title=f"Chapter {n}", text=t, sentences=[]) for n, t in enumerate(texts, 1)]
+
+
+def test_varied_text_comes_from_all_over_the_book_and_is_read_whole():
+    text, message = ui_sampler.sample_text(_BookApp(_story()), _BOOK_VALS, True)
+    assert "he shouted" in text and "Dr. Hale" in text and "picked from the selected chapters" in message
+    spoken, _ = ui_sampler.plan_sample(ui_sampler.MODE_BOOK, text, [], _CURRENT)
+    assert spoken.split() == text.split()  # nothing is cut off the end
+
+
+def test_start_text_is_the_start_and_problems_leave_the_box_alone():
+    text, message = ui_sampler.sample_text(_BookApp(_story()), _BOOK_VALS, False)
+    assert text.startswith("The road went on past field number 0") and "start of the book" in message
+    assert ui_sampler.sample_text(_BookApp(problem="pick chapters"), _BOOK_VALS, True) == ("", "pick chapters")
+    assert "no text" in ui_sampler.sample_text(_BookApp(), _BOOK_VALS, True)[1]
+
+
 def test_a_new_sample_folder_replaces_the_previous_one_of_its_kind(monkeypatch, tmp_path):
     monkeypatch.setattr(ui_sampler.tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(ui_sampler, "_LAST_DIR", {})

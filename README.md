@@ -485,7 +485,7 @@ python cli.py generation_progress.json --force-reprocess
 | `--quantization` | Model quantization mode (`none` or `int8`). |
 | `--cover-image` | Supply or override cover image file (`.jpg`, `.png`, `.webp`). |
 | `--embed-cover-only` | Instantly embed cover art into existing output audio without TTS. |
-| `--preview-passages [MINUTES]` | Speak a short, varied sample of the book first (1 to 15 minutes, default 4) into `<output>/preview/`. |
+| `--preview-passages [MINUTES]` | Speak a short, varied sample of the book first (1 to 15 minutes, default 4) into `<output>/preview/`. On the web page: Sampler tab, *Fill with varied passages*. |
 | `--update-tags-only` | Rewrite the tags and cover of finished audio files without speaking or re-encoding. |
 | `--no-resume-chunks` | Disable chunk-level disk cache resume and re-synthesize all chunks. |
 | `--force-reprocess` | Force re-extraction and re-synthesis of all chapters. |

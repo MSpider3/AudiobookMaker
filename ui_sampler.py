@@ -22,6 +22,7 @@ import shutil
 import tempfile
 import threading
 import time
+from functools import partial
 from typing import Any, Callable
 
 from audiobook_factory import auto_tune, voice_palette
@@ -32,9 +33,10 @@ logger = logging.getLogger(__name__)
 
 __all__ = ["MODE_BOOK", "MODE_ENGINES", "plan_sample", "run_sample", "preview_trial", "backend_problem", "scoring_device", "build_tab"]
 
-MODE_BOOK: str = "Start of the book, current settings"
+MODE_BOOK: str = "The text above, current settings"
 MODE_ENGINES: str = "One paragraph, several engines"
 _MAX_PLAYERS: int = 6
+_VARIED_MINUTES: float = 2.0   # plan_sample reads about 2.5 minutes
 _STALE_DIR_SEC: float = 86400.0
 _DIR_PREFIXES: tuple[str, ...] = ("abm_sample_", "abm_tune_")
 _DIR_LOCK = threading.Lock()
@@ -188,25 +190,53 @@ def scoring_device() -> str:
     return ChunkVerifier._freest_device(SCORING_MIN_FREE_GB)
 
 
-def chapter_one_text(app: Any, book_vals: tuple[Any, ...]) -> tuple[str, str]:
-    """``(text of the book's first chapter, "")`` or ``("", why not)``.
+def _book_chapters(app: Any, book_vals: tuple[Any, ...]) -> tuple[list, str]:
+    """``(the selected chapters that have text, "")`` or ``([], why not)``.
 
     *book_vals* are the book inputs: file, scan, page ranges, OCR, chapter
-    cache, choices, selection, language. The first chapter of the selection.
+    cache, choices, selection, language.
     """
     file_obj, scan, ranges, ocr, cache, choices, selected, language = book_vals
     path = app._file_path(file_obj)
     if not path:
-        return "", "⚠️ Upload a book on the Book tab first."
+        return [], "⚠️ Upload a book on the Book tab first."
     selection, page_ranges, problem = app._selection_inputs(scan, ranges, choices, selected)
     if problem:
-        return "", problem
+        return [], problem
     try:
         chapters, _cache, _reused = app._extract_chapters(path, selection, page_ranges, ocr, cache, language=language)
     except Exception as exc:
-        return "", app._extraction_message(exc)
-    first = next((c.text for c in (chapters or []) if c.text and c.text.strip()), "")
-    return (first, "") if first else ("", "⚠️ Chapter 1 has no text.")
+        return [], app._extraction_message(exc)
+    return [c for c in (chapters or []) if c.text and c.text.strip()], ""
+
+
+def chapter_one_text(app: Any, book_vals: tuple[Any, ...]) -> tuple[str, str]:
+    """``(text of the first selected chapter, "")`` or ``("", why not)``."""
+    chapters, problem = _book_chapters(app, book_vals)
+    if problem:
+        return "", problem
+    return (chapters[0].text, "") if chapters else ("", "⚠️ Chapter 1 has no text.")
+
+
+def sample_text(app: Any, book_vals: tuple[Any, ...], varied: bool) -> tuple[str, str]:
+    """``(text for the sample box, message)``: the book's start, or passages from all over it."""
+    chapters, problem = _book_chapters(app, book_vals)
+    if problem:
+        return "", problem
+    if not chapters:
+        return "", "⚠️ The selected chapters have no text."
+    if not varied:
+        return auto_tune.slice_text("\n\n".join(c.text for c in chapters[:3])), "📖 Text taken from the start of the book."
+    from audiobook_factory.config import AudiobookConfig
+    from audiobook_factory.preview_passages import preview_book
+
+    try:
+        picked, _script, passages = preview_book(
+            list(enumerate(chapters, 1)), AudiobookConfig(language=book_vals[-1]), _VARIED_MINUTES)
+    except ValueError as exc:
+        return "", f"⚠️ {md_escape(exc)}"
+    found = ", ".join(sorted(set().union(*(p.kinds for p in passages)))) or "narration"
+    return "\n\n".join(c.text for c in picked), f"📖 {len(picked)} passage(s) picked from the selected chapters: {md_escape(found)}."
 
 
 def _current_variant(cfg: Any) -> TrialVariant:
@@ -313,27 +343,17 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
                 o.get("speed", gr.update()), state,
                 "✅ Applied. Engine-specific options show their new value after you reselect the engine.")
 
-    def fill_text(*vals):
-        """First chapters of the book as the sample text."""
-        file_obj, scan, ranges, ocr, cache, choices, selected, language = vals
-        path = app._file_path(file_obj)
-        if not path:
-            return gr.update(), "⚠️ Upload a book on the Book tab first."
-        selection, page_ranges, problem = app._selection_inputs(scan, ranges, choices, selected)
-        if problem:
-            return gr.update(), problem
-        try:
-            chapters, _cache, _reused = app._extract_chapters(path, selection, page_ranges, ocr, cache, language=language)
-        except Exception as exc:
-            return gr.update(), app._extraction_message(exc)
-        body = "\n\n".join(c.text for c in (chapters or [])[:3] if c.text)
-        return auto_tune.slice_text(body), "📖 Text taken from the start of the book."
+    def fill(varied, *vals):
+        text, message = sample_text(app, vals, varied)
+        return text or gr.update(), message
 
     with gr.Tab("🎚️ Sampler"):
-        gr.Markdown("Hear the start of the book, or one paragraph in several engines, before a full run. "
+        gr.Markdown("Hear part of the book, or one paragraph in several engines, before a full run. "
                     "Not available while a book is generating.")
         text = gr.Textbox(label="Text", lines=6)
-        fill = gr.Button("Fill from the start of the book")
+        with gr.Row():
+            fill_start = gr.Button("Fill from the start of the book")
+            fill_varied = gr.Button("Fill with varied passages of the selected chapters")
         mode = gr.Radio([MODE_BOOK, MODE_ENGINES], value=MODE_BOOK, label="Sample")
         engines = gr.CheckboxGroup(label="Engines (for the several-engines sample)",
                                    choices=[i.name for i in list_providers()])
@@ -344,7 +364,8 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
         best_state = gr.State(None)
         use = gr.Button("Use this")
         use_note = gr.Markdown()
-        fill.click(fill_text, inputs=book_inputs, outputs=[text, status])
+        fill_start.click(partial(fill, False), inputs=book_inputs, outputs=[text, status])
+        fill_varied.click(partial(fill, True), inputs=book_inputs, outputs=[text, status])
         run.click(on_sample, inputs=[mode, text, engines, *cfg_inputs], outputs=[status, *slots])
         tune.click(on_tune, inputs=[*book_inputs, *cfg_inputs], outputs=[status, best_state, *slots])
         use.click(on_use, inputs=[best_state, C["tts_options"]],
