@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Iterable
 import re
 
+from .narration_alignment import remap_spans
 from .narration_html import html_blocks
 from .narration_rules import classify
 
@@ -14,12 +15,22 @@ def extract_cues(
     fragments: Iterable[str], normalized: str,
 ) -> dict[str, tuple[str, list[tuple[int, int]]]]:
     """Return scene transitions and emphasis for unambiguous paragraph matches."""
+    from .extractor_engine import TextNormalizer  # lazy: it imports this module
+
+    normalizer = TextNormalizer()
     paragraphs = [part.strip() for part in re.split(r"\r?\n[^\S\r\n]*\r?\n", normalized)]
     spoken = [text for text in paragraphs if text and classify(text)[0] != "scene_break"]
     normalized_counts = Counter(spoken)
     normalized_next = dict(zip(spoken, spoken[1:]))
 
-    source = [block for fragment in fragments for block in html_blocks(fragment)]
+    source = []
+    for fragment in fragments:
+        for text, spans in html_blocks(fragment):
+            # Blocks must be rewritten like the chapter text, or they never match it.
+            if classify(text)[0] != "scene_break":
+                rewritten = normalizer.normalize(text, "", []) or text
+                text, spans = rewritten, remap_spans(text, rewritten, spans)
+            source.append((text, spans))
     source_counts = Counter(text for text, _ in source)
     cues: dict[str, tuple[str, list[tuple[int, int]]]] = {}
     previous = ""

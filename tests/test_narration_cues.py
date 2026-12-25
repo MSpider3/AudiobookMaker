@@ -27,6 +27,24 @@ class NarrationCueTests(unittest.TestCase):
         text = '“Go,” she whispered. “Stop,” he shouted.'
         self.assertEqual(classify(text), ("dialogue", "neutral"))
 
+    def test_non_speech_verbs_stay_neutral(self):
+        for text in (
+            "“Smile,” he said and snapped a photo.",
+            "“Go,” she said as the crowd shouted.",
+            "“Tell me,” he asked why she had cried.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(classify(text), ("dialogue", "neutral"))
+        self.assertEqual(classify("As he turned, he whispered, “Go.”"), ("dialogue", "soft"))
+        self.assertEqual(classify("“Go,” she whispered as he left."), ("dialogue", "soft"))
+        self.assertEqual(classify("“Go,” snapped the captain."), ("dialogue", "tense"))
+
+    def test_spelled_out_chapter_numbers_are_titles(self):
+        for text in ("Chapter One", "CHAPTER TWENTY-ONE", "Chapter Twelve: The Sea"):
+            with self.subTest(text=text):
+                self.assertEqual(classify(text), ("title", "neutral"))
+        self.assertEqual(classify("Chapter one of my life was over."), ("narration", "neutral"))
+
 
 if __name__ == "__main__":
     unittest.main()

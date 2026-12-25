@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from .narration_rules import _ATTRIBUTION, _QUOTE
@@ -13,9 +14,17 @@ _MAX_SPEAKERS: int = 64
 _MAX_NOTES_PER_SCOPE: int = 4
 _MAX_NOTE_LENGTH: int = 240
 _NAME: str = r"[^\W\d_]+(?:[-'’][^\W\d_]+)*"
+_NAME_RUN: str = (
+    rf"(?:(?:Mr|Mrs|Ms|Mx|Dr|Prof|Rev|Fr|St|Capt|Col|Gen|Lt|Sgt)\. )?{_NAME}(?: {_NAME}){{0,2}}"
+)
 _TAG: re.Pattern[str] = re.compile(
-    rf"(?P<name_first>{_NAME}(?: {_NAME}){{0,2}}) (?i:{_ATTRIBUTION.pattern})"
-    rf"|(?i:{_ATTRIBUTION.pattern}) (?P<verb_first>{_NAME}(?: {_NAME}){{0,2}})"
+    rf"(?P<name_first>{_NAME_RUN}) (?i:{_ATTRIBUTION.pattern})"
+    rf"|(?i:{_ATTRIBUTION.pattern}) (?P<verb_first>{_NAME_RUN})"
+)
+_OPENERS: re.Pattern[str] = re.compile(
+    r"^(?:(?:and|but|so|then|when|as|while|after|before|finally|yet|now|later|suddenly|"
+    r"soon|once|instead|still|again|also|however|meanwhile|eventually|perhaps|only|just) )+",
+    re.IGNORECASE,
 )
 _NON_NAMES: frozenset[str] = frozenset({
     "i", "he", "she", "it", "we", "you", "they", "someone", "somebody",
@@ -44,8 +53,12 @@ def _remember(memory: dict[str, str], speaker: str, style: str) -> None:
         del memory[next(iter(memory))]
 
 
-def infer_speaker(text: str) -> str | None:
-    """Return an explicit name beside one English quotation, if unambiguous."""
+def infer_speaker(text: str, known: Collection[str] = ()) -> str | None:
+    """Return an explicit name beside one English quotation, if unambiguous.
+
+    A "the Captain" style tag is only accepted when `known` (casefolded
+    character names and aliases) contains it, with or without "the".
+    """
     paragraph = " ".join(text.split())
     quotes = list(_QUOTE.finditer(paragraph))
     if len(quotes) != 1:
@@ -62,11 +75,15 @@ def infer_speaker(text: str) -> str | None:
         match = _TAG.fullmatch(tag)
         if match is None:
             return None
-        name = match["name_first"] or match["verb_first"]
+        name = _OPENERS.sub("", match["name_first"] or match["verb_first"])
+        if name.startswith("the "):
+            name = next((n for n in (name, name[4:]) if n.casefold() in known), None)
+            if name is None:
+                return None
         if (
             not _is_speaker(name)
             or name.casefold() in _NON_NAMES
-            or not all(word[0].isupper() for word in name.split())
+            or not all(word[0].isupper() for word in name.removeprefix("the ").split())
         ):
             return None
         names.append(name)

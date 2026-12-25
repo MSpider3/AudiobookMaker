@@ -228,6 +228,44 @@ class NarrationMemoryTests(unittest.TestCase):
                 ChapterMemory.from_dict({"notes": {"1": scopes}})
         self.assertEqual(model.prompts, [])
 
+    def test_sentence_openers_are_not_part_of_a_name(self) -> None:
+        for text, expected in [
+            ("Then Alice said, “Go.”", "Alice"),
+            ("When Tom said, “Go.”", "Tom"),
+            ("Finally Margaret said, “Go.”", "Margaret"),
+            ("Yet Margaret said, “Go.”", "Margaret"),
+            ("And then Alice said, “Go.”", "Alice"),
+            ("Then she said, “Go.”", None),
+            ("Then He said, “Go.”", None),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(infer_speaker(text), expected)
+
+    def test_titles_and_known_the_names_are_attributed(self) -> None:
+        for text, expected in [
+            ("“Go,” Mr. Hale said.", "Mr. Hale"),
+            ("Mrs. Dalloway said, “Go.”", "Mrs. Dalloway"),
+            ("“Go,” said Dr. Ray.", "Dr. Ray"),
+            ("“Go,” the Captain said.", None),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(infer_speaker(text), expected)
+        self.assertEqual(infer_speaker("“Go,” the Captain said.", {"captain"}), "Captain")
+        self.assertEqual(infer_speaker("“Go,” said the Captain.", {"the captain"}), "the Captain")
+        rows = [dict(_row("“Go,” the Captain said."), chapter=1)]
+        memory = ChapterMemory(aliases={1: {"the Captain": "Ahab"}})
+        self.assertEqual(list(direct_rows(rows, None, memory))[0]["character_id"], "ahab")
+        legacy = list(direct_rows([_row("“Go,” the Captain said.")], None, {"Captain": "soft"}))
+        self.assertEqual(legacy[0]["speaker"], "Captain")
+
+    def test_locked_rows_are_left_untouched(self) -> None:
+        rows = [
+            dict(_row("“Go.”"), chapter=1, locked=True, character_id="ahab"),
+            dict(_row("“Go.”"), chapter=1, locked=True, speaker="Rosa", character_id="manual"),
+            dict(_row("“Go.”"), chapter=1, locked=True, speaker="Rosa"),
+        ]
+        self.assertEqual(list(direct_rows(rows, None, ChapterMemory())), rows)
+
 
 if __name__ == "__main__":
     unittest.main()

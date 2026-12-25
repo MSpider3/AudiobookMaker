@@ -138,7 +138,8 @@ def _direct_chapters(
         previous = chapter
         preferences, aliases = memory.before(chapter)
         baselines = {name.casefold(): style for name, style in preferences.items()}
-        known_speakers = memory.prior_speakers(chapter, aliases) if model is not None else []
+        known_speakers = memory.prior_speakers(chapter, aliases)
+        known = {name.casefold() for name in (*aliases, *aliases.values(), *preferences, *known_speakers)}
         history: list[dict[str, str]] = []
         observed: dict[str, str] = {}
         next_scene = True
@@ -152,14 +153,15 @@ def _direct_chapters(
             locked = row.get("locked") is True
             speaker = row.get("speaker")
             if role == "dialogue" and "speaker" not in row and not locked:
-                speaker = infer_speaker(text)
+                speaker = infer_speaker(text, known | {name.casefold() for name in observed})
                 if speaker is not None:
                     directed["speaker"] = speaker
             canonical = ""
             if role == "dialogue" and isinstance(speaker, str) and _is_speaker(speaker):
                 canonical = aliases.get(speaker.casefold(), speaker)
-                directed["character_id"] = canonical.casefold()
-            else:
+                if not locked:
+                    directed["character_id"] = canonical.casefold()
+            elif not locked:
                 directed.pop("character_id", None)
 
             if model is not None and next_scene:
@@ -224,7 +226,7 @@ def direct_rows(
             entry = annotations.get(index)
             role = row.get("role")
             if model is None and role == "dialogue" and "speaker" not in row and row.get("locked") is not True:
-                if speaker := infer_speaker(str(row["text"])):
+                if speaker := infer_speaker(str(row["text"]), {name.casefold() for name in memory}):
                     directed["speaker"] = speaker
             if entry is not None and role in ("dialogue", "narration") and row.get("locked") is not True:
                 directed["style"] = entry["style"]

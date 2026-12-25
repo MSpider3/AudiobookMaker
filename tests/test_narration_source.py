@@ -44,6 +44,14 @@ class NarrationSourceCueTests(unittest.TestCase):
     def test_plain_text_has_no_cues(self):
         self.assertEqual(extract_cues(['<p>Just words.</p>'], 'Just words.'), {})
 
+    def test_rewritten_punctuation_keeps_emphasis_and_scene_breaks(self):
+        fragments = ['<p>“Don’t <em>go</em>,” she said—quietly.</p><hr/><p>Rosa’s <em>turn</em>.</p>']
+        first, second = '"Don\'t go," she said, quietly.', "Rosa's turn."
+        self.assertEqual(
+            extract_cues(fragments, f"{first}\n\n{second}"),
+            {first: (second, [(7, 9)]), second: ("", [(7, 11)])},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

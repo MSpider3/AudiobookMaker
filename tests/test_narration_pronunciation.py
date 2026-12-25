@@ -98,3 +98,8 @@ class PronunciationTests(TestCase):
         for invalid in ({}, [None], [{"term": "Nyra"}]):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 validate_entries(invalid)
+
+    def test_apostrophes_match_in_either_form(self):
+        entries = [_entry("D’Arcy", "Darcy"), _entry("lead", "led", context="Ann’s lead")]
+        self.assertEqual(resolve_pronunciation("D'Arcy took Ann's lead.", "English", entries),
+                         "Darcy took Ann's led.")

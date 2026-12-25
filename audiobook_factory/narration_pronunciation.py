@@ -19,8 +19,12 @@ _ENGLISH_RULES: tuple[tuple[str, str], ...] = (
 )
 
 
+def _escape(text: str) -> str:
+    return re.sub("['’‘]", "['’‘]", re.escape(text))
+
+
 def _literal(term: str) -> str:
-    return rf"(?<!\w){re.escape(term)}(?!\w)"
+    return rf"(?<!\w){_escape(term)}(?!\w)"
 
 
 def _locale(value: str) -> str:
@@ -82,7 +86,7 @@ def resolve_pronunciation(text: str, language: str, entries: list[dict]) -> str:
         if context:
             found = re.search(_literal(term), context, re.IGNORECASE)
             prefix, suffix = context[:found.start()], context[found.end():]
-            pattern = rf"(?<!\w){re.escape(prefix)}{pattern}{re.escape(suffix)}(?!\w)"
+            pattern = rf"(?<!\w){_escape(prefix)}{pattern}{_escape(suffix)}(?!\w)"
         priority = 4 if entry["locked"] else _SOURCE_PRIORITY[entry["source"]]
         specificity = (entry_locale == locale) + (entry_locale != "*")
         for match in re.finditer(rf"(?={pattern})", text, re.IGNORECASE):

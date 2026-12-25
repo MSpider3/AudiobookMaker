@@ -5,8 +5,13 @@ from __future__ import annotations
 import re
 
 _SCENE_BREAK = re.compile(r"\*(?:[^\S\r\n]*\*){2,}")
+_UNIT = r"(?:one|two|three|four|five|six|seven|eight|nine)"
+_NUMBER_WORD = (
+    r"(?:(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ]" + _UNIT + r")?"
+    r"|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|" + _UNIT + r")"
+)
 _CHAPTER = re.compile(
-    r"chapter[^\S\r\n]+(?:\d+|[ivxlcdm]+)(?:[^\S\r\n]*[.:—–-][^\r\n]*)?",
+    r"chapter[^\S\r\n]+(?:\d+|[ivxlcdm]+|" + _NUMBER_WORD + r")(?:[^\S\r\n]*[.:—–-][^\r\n]*)?",
     re.IGNORECASE,
 )
 _QUOTE = re.compile(
@@ -20,6 +25,9 @@ _ATTRIBUTION = re.compile(
 _NEGATION = re.compile(
     r"\b(?:not|never|no|hardly|barely)\b|n['’]t\b", re.IGNORECASE
 )
+# A verb taking an object is an action; one in a subordinate clause reports other speech.
+_OBJECT = re.compile(r"\s+(?:a|an|his|their|its|my|your|our)\b", re.IGNORECASE)
+_SUBORDINATE = re.compile(r"\b(?:as|why|when|while|because|how|if|that|after|before|until)\b[^,]*$", re.IGNORECASE)
 _STYLE = {
     "whispered": "soft",
     "murmured": "soft",
@@ -67,6 +75,11 @@ def classify(text: str) -> tuple[str, str]:
             continue
         for cue in _ATTRIBUTION.finditer(first_clause):
             style = _STYLE.get(cue[0].lower())
+            if (
+                _SUBORDINATE.search(first_clause[: cue.start()])
+                or (cue[0].lower() == "snapped" and _OBJECT.match(first_clause, cue.end()))
+            ):
+                continue
             if style:
                 styles.add(style)
     if len(styles) == 1:
