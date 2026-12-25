@@ -667,3 +667,225 @@ class TestDoclingInlineSpacing:
 
         normalizer = TextNormalizer()
         assert normalizer.normalize(normalizer.strip_markdown_structure(markdown), "T", []) == expected
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# PDF: text inside pictures (enable_ocr)
+# ══════════════════════════════════════════════════════════════════════════════
+
+_A = "ALPHA the harbour was quiet and the tide was low."
+_B = "BRAVO the boats lay on the sand all afternoon."
+
+
+class _ShadeReader:
+    """Reads the red level of a flat test picture as its "text"."""
+
+    instances: list["_ShadeReader"] = []
+
+    def __init__(self, languages, gpu=True):
+        self.reads = 0
+        self.confidence = 0.99
+        _ShadeReader.instances.append(self)
+
+    def readtext(self, image, **kwargs):
+        self.reads += 1
+        if kwargs.get("paragraph"):      # EasyOCR's paragraph mode: strings only, no confidence
+            return ["SIGN7 first column", "SIGN7 second column"]
+        shade = int(round(int(image[image.shape[0] // 4, image.shape[1] // 2, 0]) / 10))
+        if shade == 20:
+            raise RuntimeError("bad picture")
+        confidence = 0.1 if shade == 15 else 0.99
+        return [((0, 0), f"SIGN{shade} painted words", confidence)]
+
+
+@pytest.fixture
+def shade_ocr(monkeypatch):
+    pytest.importorskip("numpy")
+    _ShadeReader.instances = []
+    monkeypatch.setitem(sys.modules, "easyocr", types.SimpleNamespace(Reader=_ShadeReader))
+    DocumentIngestor.release_ocr_reader()
+    yield _ShadeReader
+    DocumentIngestor.release_ocr_reader()
+
+
+def _pictured_pdf(tmp_path, pages: list[list[tuple]], name: str = "pictures.pdf") -> str:
+    """Each page is a list of ("text", x, y, line[, size]) and ("pic", x0, y0, x1, y1, shade)."""
+    import fitz
+    doc = fitz.open()
+    for items in pages:
+        page = doc.new_page(width=600, height=800)
+        for item in items:
+            if item[0] == "text":
+                page.insert_text((item[1], item[2]), item[3], fontsize=item[4] if len(item) > 4 else 11)
+            else:
+                pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 40), False)
+                pix.set_rect(pix.irect, (item[5] * 10, 0, 0))
+                page.insert_image(fitz.Rect(*item[1:5]), pixmap=pix, keep_proportion=False)
+    path = str(tmp_path / name)
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def _ocr_text(path: str, log: list[str] | None = None, **kwargs) -> str:
+    chapters, _ = extract(path, enable_ocr=True, log_fn=(log.append if log is not None else _quiet), **kwargs)
+    return "\n\n".join(c.text for c in chapters)
+
+
+def _in_order(text: str, *marks: str) -> None:
+    positions = [text.index(mark) for mark in marks]
+    assert positions == sorted(positions), text
+
+
+def _between(shade: int = 5) -> list[tuple]:
+    return [("text", 60, 200, _A), ("pic", 100, 250, 400, 400, shade), ("text", 60, 460, _B)]
+
+
+class TestPdfPictures:
+
+    def test_picture_between_two_paragraphs(self, tmp_path, shade_ocr):
+        path = _pictured_pdf(tmp_path, [_between()])
+        _in_order(_ocr_text(path), "ALPHA", "SIGN5", "BRAVO")
+        assert sum(r.reads for r in shade_ocr.instances) == 1
+        assert DocumentIngestor._easyocr_reader is None
+
+    def test_no_flag_means_identical_output_and_no_reader(self, tmp_path, shade_ocr):
+        plain = [("text", 60, 200, _A), ("text", 60, 460, _B)]
+        with_picture = extract(_pictured_pdf(tmp_path, [_between()]), log_fn=_quiet)[0]
+        without = extract(_pictured_pdf(tmp_path, [plain], "plain.pdf"), log_fn=_quiet)[0]
+        assert [c.text for c in with_picture] == [c.text for c in without]
+        assert shade_ocr.instances == []
+
+    def test_no_reader_is_opened_for_a_book_without_pictures(self, tmp_path, shade_ocr):
+        _ocr_text(_pictured_pdf(tmp_path, [[("text", 60, 200, _A)]]))
+        assert shade_ocr.instances == []
+
+    @pytest.mark.parametrize("cleanup", [False, True])
+    def test_picture_does_not_split_or_join_a_sentence(self, tmp_path, shade_ocr, cleanup):
+        pages = [[("text", 60, 200, "ALPHA she walked down to the")],
+                 [("pic", 100, 60, 400, 300, 5), ("text", 60, 400, "water and BRAVO waited there.")]]
+        text = _ocr_text(_pictured_pdf(tmp_path, pages), pdf_cleanup=cleanup)
+        assert "walked down to the water and BRAVO waited there." in _flat(text)
+        _in_order(text, "BRAVO", "SIGN5")
+
+    @pytest.mark.parametrize("cleanup", [False, True])
+    def test_scanned_page_between_text_pages(self, tmp_path, shade_ocr, cleanup):
+        pages = [[("text", 60, 200, _A)], [("pic", 0, 0, 600, 800, 7)], [("text", 60, 200, _B)]]
+        _in_order(_ocr_text(_pictured_pdf(tmp_path, pages), pdf_cleanup=cleanup), "ALPHA", "SIGN7", "BRAVO")
+
+    def test_repeated_logo_is_skipped(self, tmp_path, shade_ocr):
+        pages = [[("pic", 250, 100, 350, 160, 3), ("text", 60, 300, f"{mark} {_PROSE}")]
+                 for mark in ("ONE", "TWO", "SIX")]
+        assert "SIGN" not in _ocr_text(_pictured_pdf(tmp_path, pages))
+        assert shade_ocr.instances == []
+
+    def test_small_picture_is_skipped(self, tmp_path, shade_ocr):
+        _ocr_text(_pictured_pdf(tmp_path, [[("text", 60, 200, _A), ("pic", 280, 300, 320, 312, 5)]]))
+        assert shade_ocr.instances == []
+
+    def test_picture_with_a_text_layer_is_skipped(self, tmp_path, shade_ocr):
+        path = _pictured_pdf(tmp_path, [[("pic", 0, 0, 600, 800, 25), ("text", 60, 200, _A)]])
+        assert "SIGN" not in _ocr_text(path)
+        assert shade_ocr.instances == []
+
+    def test_strips_are_merged_into_one_read(self, tmp_path, shade_ocr):
+        pages = [[("text", 60, 100, _A), ("pic", 100, 200, 400, 250, 5), ("pic", 100, 250, 400, 300, 6),
+                  ("pic", 100, 300, 400, 350, 8)]]
+        _ocr_text(_pictured_pdf(tmp_path, pages))
+        assert sum(r.reads for r in shade_ocr.instances) == 1
+
+    def test_two_column_reading_order(self, tmp_path, shade_ocr):
+        page = [("text", 50, 100, "LEFTTOP the tide was low."), ("text", 50, 700, "LEFTEND the sun set."),
+                ("text", 330, 100, "RIGHTTOP the gulls came."), ("text", 330, 600, "RIGHTEND all slept."),
+                ("pic", 50, 720, 270, 780, 4), ("pic", 330, 250, 550, 400, 5)]
+        _in_order(_ocr_text(_pictured_pdf(tmp_path, [page])),
+                  "LEFTTOP", "LEFTEND", "SIGN4", "RIGHTTOP", "SIGN5", "RIGHTEND")
+
+    def test_low_confidence_is_dropped(self, tmp_path, shade_ocr):
+        assert "SIGN" not in _ocr_text(_pictured_pdf(tmp_path, [_between(15)]))
+        assert sum(r.reads for r in shade_ocr.instances) == 1
+
+    @pytest.mark.parametrize("read, kept", [
+        ([((0, 0), "7", 0.9), ((0, 0), "| a", 0.9)], ""),
+        ([((0, 0), "EXIT", 0.3)], "EXIT"),
+        ([((0, 0), "EXIT", 0.29), ((0, 0), "GATE", 0.8)], "GATE"),
+        ([((0, 0), "नाम", 0.9)], "नाम"),
+    ])
+    def test_noise_filter(self, read, kept):
+        reader = types.SimpleNamespace(readtext=lambda _image: read)
+        assert DocumentIngestor.read_picture_text(reader, None) == kept
+
+    def test_one_failing_picture_does_not_stop_the_book(self, tmp_path, shade_ocr):
+        page = _between(20) + [("pic", 100, 500, 400, 600, 5)]
+        log: list[str] = []
+        text = _ocr_text(_pictured_pdf(tmp_path, [page]), log)
+        _in_order(text, "ALPHA", "BRAVO", "SIGN5")
+        assert any("[WARN]" in line and "bad picture" in line for line in log)
+        assert DocumentIngestor._easyocr_reader is None
+
+    def test_reader_is_released_on_error(self, tmp_path, shade_ocr, monkeypatch):
+        def _boom(*_args, **_kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(text_extractor, "_pdf_sections", _boom)
+        with pytest.raises(RuntimeError):
+            extract(_pictured_pdf(tmp_path, [_between()]), enable_ocr=True, log_fn=_quiet)
+        assert shade_ocr.instances and DocumentIngestor._easyocr_reader is None
+
+    def test_missing_easyocr_warns_once_and_keeps_the_text(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(sys.modules, "easyocr", None)      # import raises ImportError
+        path = _pictured_pdf(tmp_path, [_between(), _between(6)])
+        for kwargs in ({}, {"page_ranges": [(1, 1), (2, 2)]}):
+            log: list[str] = []
+            assert "BRAVO" in _ocr_text(path, log, **kwargs)
+            assert sum("EasyOCR is not available" in line for line in log) == 1
+
+    def test_page_ranges_read_only_the_selected_pictures(self, tmp_path, shade_ocr):
+        path = _pictured_pdf(tmp_path, [_between(5), _between(6), _between(7)])
+        text = _ocr_text(path, page_ranges=[(2, 2)])
+        _in_order(text, "ALPHA", "SIGN6", "BRAVO")
+        assert "SIGN5" not in text and "SIGN7" not in text
+
+    def test_picture_text_counts_against_the_character_budget(self, tmp_path, shade_ocr, monkeypatch):
+        monkeypatch.setattr(text_extractor, "_PDF_MAX_EXTRACT_CHARS", len(_A) + len(_B) + 5)
+        path = _pictured_pdf(tmp_path, [_between() + [("pic", 100, 500, 400, 600, 6)]])
+        text = _ocr_text(path)
+        assert "SIGN5" in text and "SIGN6" not in text
+
+    @pytest.mark.parametrize("title_x, size", [(250, 18), (270, 11)])
+    def test_centred_title_above_a_picture_stays_before_it(self, tmp_path, shade_ocr, title_x, size):
+        pages = [[("text", 60, 100, _A)],
+                 [("text", title_x, 120, "Chapter Two", size), ("pic", 60, 180, 200, 320, 5),
+                  ("text", 60, 400, _B)]]
+        _in_order(_ocr_text(_pictured_pdf(tmp_path, pages)), "ALPHA", "Chapter Two", "SIGN5", "BRAVO")
+
+    def test_page_background_does_not_swallow_an_illustration(self, tmp_path, shade_ocr):
+        background = ("pic", 0, 0, 600, 800, 25)
+        pages = [[background, ("text", 60, 150, f"{mark} {_PROSE}")] for mark in ("ONE", "TWO", "SIX")]
+        pages[1].append(("pic", 100, 250, 400, 400, 5))
+        _in_order(_ocr_text(_pictured_pdf(tmp_path, pages)), "TWO", "SIGN5", "SIX")
+        assert sum(r.reads for r in shade_ocr.instances) == 1
+
+    def test_scanned_page_keeps_its_paragraphs(self, tmp_path, shade_ocr):
+        pages = [[("text", 60, 200, _A)], [("pic", 0, 0, 600, 800, 7)], [("text", 60, 200, _B)]]
+        assert "SIGN7 first column\n\nSIGN7 second column" in _ocr_text(_pictured_pdf(tmp_path, pages))
+
+    def test_scanned_art_plate_without_sure_words_is_not_spoken(self, tmp_path, shade_ocr):
+        pages = [[("text", 60, 200, _A)], [("pic", 0, 0, 600, 800, 15)], [("text", 60, 200, _B)]]
+        assert "SIGN" not in _ocr_text(_pictured_pdf(tmp_path, pages))
+
+    def test_header_on_a_picture_page_is_not_read_back(self, tmp_path, shade_ocr, monkeypatch):
+        sizes: list[tuple] = []
+        read = shade_ocr.readtext
+        monkeypatch.setattr(shade_ocr, "readtext",
+                            lambda self, image, **kw: (sizes.append(image.shape[:2]), read(self, image, **kw))[1])
+        pages = [[("text", 60, 40, "THE LONG TIDE"), ("text", 60, 200, f"{mark} {_PROSE}")]
+                 for mark in ("ONE", "TWO", "SIX", "TEN")]
+        pages[2] = [("text", 60, 40, "THE LONG TIDE"), ("pic", 100, 250, 400, 400, 5)]
+        _ocr_text(_pictured_pdf(tmp_path, pages))
+        assert sizes and max(h for h, _w in sizes) < 500      # the picture, not the 800pt page
+
+    def test_left_column_foot_is_read_before_right_column_head(self, tmp_path, shade_ocr):
+        page = [("text", 50, 100, "LEFTTOP the tide was low."), ("pic", 50, 600, 270, 700, 4),
+                ("pic", 330, 80, 550, 200, 5), ("text", 330, 400, "RIGHTTOP the gulls came.")]
+        _in_order(_ocr_text(_pictured_pdf(tmp_path, [page])), "LEFTTOP", "SIGN4", "SIGN5", "RIGHTTOP")

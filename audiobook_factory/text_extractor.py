@@ -30,6 +30,7 @@ import tempfile
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -321,6 +322,8 @@ class _Block:
     page:  int = -1    # PDF page index, -1 elsewhere
     title: str = ""    # heading title when it differs from the text (PDF outline)
     words: int = -1    # cached word count (see _block_words)
+    picture: bool = False   # text read from a picture: never a heading, never merged
+    order: int = 0          # reading position, to put pictures back after cleanup
 
 
 @dataclass
@@ -496,7 +499,7 @@ def _heuristic_candidates(blocks: list[_Block], offset: int = 0) -> tuple[list[_
     start = contents[1] if contents else 0
     raw = [
         cand for i in range(start, len(blocks))
-        if (cand := _line_candidate(blocks[i], i, _SKIP_TOC_TITLE, _MATTER_MARKERS)) is not None
+        if not blocks[i].picture and (cand := _line_candidate(blocks[i], i, _SKIP_TOC_TITLE, _MATTER_MARKERS)) is not None
     ]
     by_kind: dict[str, list[_Candidate]] = {}
     for cand in raw:
@@ -935,8 +938,8 @@ def extract(
         entries are only extracted when selected explicitly. Unselected
         chapters are never converted.
     enable_ocr : bool
-        OCR images inside EPUB/MOBI chapters, and scanned PDF pages, with
-        EasyOCR when it is installed.
+        Read text inside pictures (EPUB, KF8 MOBI, PDF) and scanned PDF pages
+        with EasyOCR. Slow; a warning is logged when EasyOCR is missing.
     page_ranges : list[tuple[int, int]] | None
         PDF only: 1-based inclusive page ranges, one chapter per range. Takes
         precedence over ``selections``. Ignored for every other format.
@@ -1017,7 +1020,7 @@ def _extract_epub(
     _assert_zip_safe(path)
     from ebooklib import epub
     from audiobook_factory.extractor_engine import (  # type: ignore
-        DocumentIngestor, MLClassifier, TextNormalizer
+        OCR_UNAVAILABLE_WARNING, DocumentIngestor, MLClassifier, TextNormalizer
     )
 
     # The archive is checked and opened exactly once; the same book object
@@ -1029,10 +1032,13 @@ def _extract_epub(
     #   list[int]   → chapter numbers as reported by scan()
     #   list[str]   → chapter titles as reported by scan()
     # They are applied BEFORE conversion, so unselected chapters cost nothing.
-    chapters, _skipped, _toc_entries = DocumentIngestor().ingest_epub(
+    ingestor = DocumentIngestor()
+    chapters, _skipped, _toc_entries = ingestor.ingest_epub(
         path, MLClassifier(), TextNormalizer(), enable_ocr=enable_ocr,
         selections=selections, book=book, language=language, footnotes=footnotes,
     )
+    if ingestor.unread_pictures:
+        log(OCR_UNAVAILABLE_WARNING)
 
     cover_data: bytes | None = None
     try:
@@ -1599,6 +1605,14 @@ _PDF_MAX_EXTRACT_CHARS: int = 20_000_000
 _PDF_MARGIN_BAND: float = 0.12          # top/bottom share of a page where headers/footers live
 _PDF_HEADING_RATIO: float = 1.15        # type this much larger than body text is a heading
 _PDF_DROPCAP_RATIO: float = 1.5
+_PDF_PICTURE_MIN_SIDE: float = 24.0     # points; thinner pictures are rules and scene-break ornaments
+_PDF_PICTURE_GAP: float = 1.0           # strips of one picture may miss each other by rounding
+_PDF_MAX_PAGE_PICTURES: int = 2_000     # untrusted PDFs: bounds the merging work
+_PDF_OCR_DPI: int = 200
+_PDF_OCR_MAX_SIDE: int = 4_000          # pixels; bounds the memory one huge page can ask for
+_PDF_INDENT_MAX: float = 40.0           # lines whose left edges differ by less share a column
+
+Box = tuple[float, float, float, float]
 _SCANNED_PDF_MESSAGE: str = (
     "This PDF has no text layer (it looks like a scan), so there is nothing to narrate. "
     "Run it through OCR first (e.g. `ocrmypdf in.pdf out.pdf`), or enable OCR with EasyOCR installed."
@@ -1631,6 +1645,7 @@ class _PdfPage:
     height: float
     lines:  list[_PdfLine] | None      # None when only plain text is available
     plain:  str = ""
+    width:  float = 0.0
 
     def char_count(self) -> int:
         if self.lines is None:
@@ -1705,11 +1720,16 @@ def _pdf_load_page(doc, index: int, flags: int) -> _PdfPage:
                     continue
             lines.append(current)
             previous = current
-    return _PdfPage(index, height, lines)
+    return _PdfPage(index, height, lines, width=float(data.get("width") or 0.0))
 
 
 def _running_key(text: str) -> str:
     return _collapse_ws(text).casefold()
+
+
+def _repeat_threshold(page_count: int) -> int:
+    """On how many pages something must appear to count as page furniture."""
+    return 3 if page_count > 5 else 2
 
 
 def _strip_running_lines(pages: list[_PdfPage], body_size: float, context: list[_PdfPage] | None = None) -> None:
@@ -1721,7 +1741,7 @@ def _strip_running_lines(pages: list[_PdfPage], body_size: float, context: list[
     Body text, dialogue and headings outside the bands are never touched.
     """
     sample = [p for p in pages + (context or []) if p.lines is not None]
-    needed = 3 if len(sample) > 5 else 2
+    needed = _repeat_threshold(len(sample))
 
     def _band(page: _PdfPage, line: _PdfLine) -> str:
         if line.y1 <= page.height * _PDF_MARGIN_BAND:
@@ -1786,11 +1806,11 @@ def _pdf_body_size(pages: list[_PdfPage]) -> float:
     return weights.most_common(1)[0][0] if weights else 12.0
 
 
-def _pdf_page_blocks(page: _PdfPage, body_size: float) -> list[tuple[str, float]]:
-    """Paragraphs of one page as (text, font size)."""
+def _pdf_page_blocks(page: _PdfPage, body_size: float) -> list[tuple[str, float, _PdfLine | None]]:
+    """Paragraphs of one page as (text, font size, first line)."""
     if page.lines is None:
-        return [(page.plain, body_size)] if page.plain.strip() else []
-    paragraphs: list[tuple[str, float]] = []
+        return [(page.plain, body_size, None)] if page.plain.strip() else []
+    paragraphs: list[tuple[str, float, _PdfLine | None]] = []
     current: list[_PdfLine] = []
     drop_cap = ""
 
@@ -1812,7 +1832,7 @@ def _pdf_page_blocks(page: _PdfPage, body_size: float) -> list[tuple[str, float]
             else:
                 text = f"{text} {line.text}"
         size = max(current, key=lambda ln: len(ln.text)).size
-        paragraphs.append((text, size))
+        paragraphs.append((text, size, current[0]))
         current.clear()
 
     for line in page.lines:
@@ -1846,8 +1866,146 @@ def _pdf_page_blocks(page: _PdfPage, body_size: float) -> list[tuple[str, float]
         current.append(line)
     _flush()
     if drop_cap:
-        paragraphs.append((drop_cap, body_size))
+        paragraphs.append((drop_cap, body_size, None))
     return paragraphs
+
+
+def _merge_pictures(images: list[dict]) -> list[Box]:
+    """Joins the boxes of pictures that touch (some producers cut one into strips)."""
+    groups: list[Box] = []
+    gap = _PDF_PICTURE_GAP
+    for image in images[:_PDF_MAX_PAGE_PICTURES]:
+        box = tuple(image["bbox"])
+        while True:
+            hit = next((g for g in groups if g[0] <= box[2] + gap and box[0] <= g[2] + gap
+                        and g[1] <= box[3] + gap and box[1] <= g[3] + gap), None)
+            if hit is None:
+                break
+            groups.remove(hit)
+            box = (min(box[0], hit[0]), min(box[1], hit[1]), max(box[2], hit[2]), max(box[3], hit[3]))
+        groups.append(box)
+    return groups
+
+
+def _has_text_on(page: _PdfPage, box: Box) -> bool:
+    """True when real text lines lie on the picture (text layer of a scan, background)."""
+    return any(
+        box[0] <= (line.x0 + line.x1) / 2 <= box[2] and box[1] <= (line.y0 + line.y1) / 2 <= box[3]
+        and any(sum(c.isalpha() for c in word) >= 2 for word in line.text.split())
+        for line in page.lines or []
+    )
+
+
+def _pdf_pictures(
+    doc, pages: list[_PdfPage], context: list[_PdfPage], log,
+) -> dict[int, list[tuple[Box, Any, bool]]]:
+    """Pictures worth reading, per page: (box in text coordinates, area to render, is a scan)."""
+    fitz = _import_fitz()
+    sample = [p for p in pages + context if p.lines is not None]
+    found: dict[int, list[dict]] = {}
+    for page in sample:
+        try:
+            found[page.index] = doc[page.index].get_image_info(hashes=True)
+        except Exception as exc:
+            log(f"[WARN] Could not look for pictures on page {page.index + 1}: {exc}")
+    # A picture shown again and again is a logo or a background. Dropped before
+    # merging, or a background would swallow every illustration lying on it.
+    seen = Counter(d for images in found.values() for d in {image.get("digest") for image in images})
+    needed = _repeat_threshold(len(sample))
+    result: dict[int, list[tuple[Box, Any, bool]]] = {}
+    for page in pages:
+        source = doc[page.index]
+        for box in _merge_pictures([i for i in found.get(page.index, []) if seen[i.get("digest")] < needed]):
+            shown = (fitz.Rect(box) * source.rotation_matrix) & source.rect
+            if min(shown.width, shown.height) < _PDF_PICTURE_MIN_SIDE:
+                continue
+            placed = tuple(shown * source.derotation_matrix)
+            scanned = not page.lines        # nothing but pictures, once headers are gone
+            # A header or page number must not be read back, so only a truly bare page is read whole.
+            if scanned and not source.get_text().strip():
+                result[page.index] = [(placed, source.rect, True)]
+                break
+            if not _has_text_on(page, placed):
+                result.setdefault(page.index, []).append((placed, shown, scanned))
+    return result
+
+
+def _pixmap_array(pix) -> Any:
+    """An RGB (or gray made RGB) numpy array of a pixmap, as EasyOCR wants it."""
+    import numpy as np
+    image = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+    if pix.n == 1:
+        image = np.repeat(image, 3, axis=2)
+    return image[:, :, :3]
+
+
+def _read_paragraphs(reader: Any, image: Any) -> list[str]:
+    """A scanned page as EasyOCR's paragraphs, which keep columns apart."""
+    pieces = reader.readtext(image, detail=0, paragraph=True)
+    return [str(piece).strip() for piece in pieces if str(piece).strip()]
+
+
+def _pdf_picture_texts(
+    doc, pages: list[_PdfPage], context: list[_PdfPage], budget: list[int], log,
+    *, language: str | None, on_unread: Callable[[], None],
+) -> dict[int, list[tuple[Box, str]]]:
+    """Reads the pictures of a selection that has text: {page: [(box, text)]}."""
+    from audiobook_factory.extractor_engine import DocumentIngestor  # type: ignore
+
+    if _pdf_is_textless([line for p in pages for line in p.lines or []], len(pages)):
+        return {}                   # a scan: _pdf_ocr_blocks reads it
+    pictures = _pdf_pictures(doc, pages, context, log)
+    if not pictures:
+        return {}
+    reader = DocumentIngestor.get_ocr_reader(language)
+    if reader is None:
+        on_unread()
+        return {}
+    texts: dict[int, list[tuple[Box, str]]] = {}
+    for index, found in pictures.items():
+        for box, area, scanned in found:
+            if budget[0] <= 0:
+                log("[WARN] Extracted-text limit reached — remaining pictures not read.")
+                return texts
+            try:
+                dpi = min(_PDF_OCR_DPI, int(_PDF_OCR_MAX_SIDE * 72 / max(area.width, area.height)))
+                pix = doc[index].get_pixmap(clip=area, dpi=dpi, alpha=False)
+                image = _pixmap_array(pix)
+                text = DocumentIngestor.read_picture_text(reader, image)
+                # Paragraph mode gives no confidence, so a scan needs a sure word first (art plates).
+                pieces = (_read_paragraphs(reader, image) if scanned else [text]) if text else []
+            except Exception as exc:
+                logger.warning("OCR failed on a picture on page %d: %s", index + 1, exc)
+                log(f"[WARN] Could not read a picture on page {index + 1}: {exc}")
+                continue
+            for piece in pieces:
+                budget[0] -= len(piece)
+                texts.setdefault(index, []).append((box, piece))
+        log(f"  OCR pictures on page {index + 1}")
+    return texts
+
+
+def _picture_position(paragraphs: list, lines: list[_PdfLine], box: Box, page_width: float) -> int:
+    """Index of the first paragraph that is read after the picture."""
+    x0, y0, x1, y1 = box
+
+    def _same_column(first: _PdfLine) -> bool:
+        peers = [ln for ln in lines if abs(ln.x0 - first.x0) <= _PDF_INDENT_MAX]
+        return 2 * sum(ln.x0 < x1 and ln.x1 > x0 for ln in peers) > len(peers)
+
+    firsts = [first for _text, _size, first in paragraphs]
+    same = [first is not None and _same_column(first) for first in firsts]
+    columned = any(same)            # False for a picture in the margin: go by height only
+    for position, first in enumerate(firsts):
+        if first is None:
+            continue
+        if same[position] or not columned:
+            if first.y0 + first.y1 > y0 + y1:
+                return position
+        # shortcut: assumes at most two columns; a third one needs real column detection.
+        elif first.x0 >= max((x0 + x1) / 2, page_width / 2):    # a centred title starts left of the middle
+            return position         # a column to the right comes later
+    return len(paragraphs)
 
 
 def _pdf_blocks(
@@ -1857,6 +2015,7 @@ def _pdf_blocks(
     *,
     budget: list[int] | None = None,
     context_indices=(),
+    read_pictures: Callable[..., dict[int, list[tuple[Box, str]]]] | None = None,
 ) -> tuple[list[_Block], bool]:
     """Reads pages into paragraphs with headers/footers removed.
 
@@ -1873,6 +2032,9 @@ def _pdf_blocks(
         is decremented in place (``_PDF_MAX_EXTRACT_CHARS`` across all ranges).
     context_indices : iterable of int
         Extra pages used only to recognise running headers in short ranges.
+    read_pictures : callable | None
+        ``(doc, pages, context, budget, log)`` -> text of pictures per page;
+        each becomes a paragraph of its own where the picture sits.
 
     Returns
     -------
@@ -1896,24 +2058,42 @@ def _pdf_blocks(
 
     body_size = _pdf_body_size(pages)
     _strip_running_lines(pages, body_size, context)
+    # After the stripping, so picture text is never taken for a running header.
+    pictures = read_pictures(doc, pages, context, budget, log) if read_pictures else {}
 
     blocks: list[_Block] = []
     sizes: list[float] = []
+    last = -1                       # newest block that is not picture text
     for page in pages:
-        first_of_page = True
-        for text, size in _pdf_page_blocks(page, body_size):
-            if first_of_page and blocks and sizes and blocks[-1].page != page.index:
+        paragraphs = _pdf_page_blocks(page, body_size)
+        before: dict[int, list[tuple[Box, str]]] = {}
+        for box, text in sorted(pictures.get(page.index, []), key=lambda p: (p[0][1], p[0][0])):
+            position = _picture_position(paragraphs, page.lines or [], box, page.width)
+            before.setdefault(position, []).append((box, text))
+
+        def _add_pictures(position: int) -> None:
+            first = paragraphs[position][2] if position < len(paragraphs) else None
+            # Before a right column: what lies left of it (the left column) is read first.
+            for _box, text in sorted(before.get(position, []),
+                                     key=lambda p: first is None or p[0][2] > first.x0):
+                blocks.append(_Block(text, page=page.index, picture=True))
+                sizes.append(body_size)         # never large enough to be a heading
+
+        for position, (text, size, _first) in enumerate(paragraphs):
+            if position == 0 and last >= 0 and blocks[last].page != page.index:
                 # A paragraph that runs over the page break is one paragraph.
-                previous = blocks[-1].text
-                same_type = abs(sizes[-1] - size) <= 0.5 and abs(size - body_size) <= 0.5
+                previous = blocks[last].text
+                same_type = abs(sizes[last] - size) <= 0.5 and abs(size - body_size) <= 0.5
                 if same_type and not _PARA_END.search(previous) and _LOWER_START.match(text):
                     joined = previous[:-1] + text if _HYPHEN_END.search(previous) else f"{previous} {text}"
-                    blocks[-1].text = joined
-                    first_of_page = False
+                    blocks[last].text = joined
+                    _add_pictures(position)     # after the sentence, not inside it
                     continue
-            first_of_page = False
+            _add_pictures(position)
+            last = len(blocks)
             blocks.append(_Block(text, page=page.index))
             sizes.append(size)
+        _add_pictures(len(paragraphs))
 
     # Type clearly larger than the body marks a heading; rank the sizes into levels.
     heading_sizes = sorted({
@@ -1992,23 +2172,30 @@ def _pdf_is_textless(blocks: list[_Block], page_count: int) -> bool:
     return letters < max(8, 4 * page_count)
 
 
-def _pdf_ocr_blocks(doc, page_indices, language: str | None, log) -> list[_Block]:
+def _clean_keeping_pictures(blocks: list[_Block]) -> list[_Block]:
+    """PDF cleanup of the text blocks; picture text is left out of it and put back."""
+    from audiobook_factory.pdf_cleanup import clean_blocks
+    for order, block in enumerate(blocks):
+        block.order = order
+    cleaned = clean_blocks([b for b in blocks if not b.picture])
+    return sorted(cleaned + [b for b in blocks if b.picture], key=lambda b: b.order)
+
+
+def _pdf_ocr_blocks(
+    doc, page_indices, language: str | None, log, on_unread: Callable[[], None] | None = None,
+) -> list[_Block]:
     """OCRs scanned pages with EasyOCR. Returns [] when no OCR engine is usable."""
     from audiobook_factory.extractor_engine import DocumentIngestor  # type: ignore
     reader = DocumentIngestor.get_ocr_reader(language)
     if reader is None:
+        if on_unread:
+            on_unread()
         return []
     blocks: list[_Block] = []
     try:
-        import numpy as np
         for index in page_indices:
             pix = doc[index].get_pixmap(dpi=200, alpha=False)
-            image = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
-            if pix.n == 1:
-                image = np.repeat(image, 3, axis=2)
-            for piece in reader.readtext(image[:, :, :3], detail=0, paragraph=True):
-                if str(piece).strip():
-                    blocks.append(_Block(str(piece).strip(), page=index))
+            blocks.extend(_Block(piece, page=index) for piece in _read_paragraphs(reader, _pixmap_array(pix)))
             log(f"  OCR page {index + 1}")
     except Exception as exc:
         logger.warning("PDF OCR failed: %s", exc)
@@ -2029,7 +2216,9 @@ def _extract_pdf_ranges(
 
     ``ingestor`` is unused and only kept so existing callers keep working.
     """
-    from audiobook_factory.pdf_cleanup import clean_blocks
+    from audiobook_factory.extractor_engine import (  # type: ignore
+        OCR_UNAVAILABLE_WARNING, DocumentIngestor,
+    )
     from audiobook_factory.text_processing import smart_sentence_splitter
 
     try:
@@ -2045,14 +2234,24 @@ def _extract_pdf_ranges(
         pages_left = _PDF_MAX_PAGES
         budget = [_PDF_MAX_EXTRACT_CHARS]
 
+        warned: list[bool] = []
+
+        def _warn_unread() -> None:
+            if not warned:
+                log(OCR_UNAVAILABLE_WARNING)
+                warned.append(True)
+
+        read_pictures = partial(_pdf_picture_texts, language=language, on_unread=_warn_unread)
+
         def _read(pages, context=()) -> list[_Block]:
-            blocks, _truncated = _pdf_blocks(doc, pages, log, budget=budget, context_indices=context)
+            blocks, _truncated = _pdf_blocks(doc, pages, log, budget=budget, context_indices=context,
+                                             read_pictures=read_pictures if enable_ocr else None)
             if _pdf_is_textless(blocks, len(pages)):
-                ocr_blocks = _pdf_ocr_blocks(doc, pages, language, log) if enable_ocr else []
+                ocr_blocks = _pdf_ocr_blocks(doc, pages, language, log, _warn_unread) if enable_ocr else []
                 if not ocr_blocks:
                     raise ExtractionError(_SCANNED_PDF_MESSAGE)
                 blocks = ocr_blocks
-            return clean_blocks(blocks) if pdf_cleanup else blocks
+            return _clean_keeping_pictures(blocks) if pdf_cleanup else blocks
 
         if not page_ranges:
             # Whole document, split into chapters where an outline or headings exist.
@@ -2096,6 +2295,8 @@ def _extract_pdf_ranges(
                 break
         return results
     finally:
+        if enable_ocr:
+            DocumentIngestor.release_ocr_reader()
         doc.close()
 
 

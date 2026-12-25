@@ -773,6 +773,10 @@ _BLOCK_TAGS: tuple[str, ...] = (
 _OCR_TOKEN_FMT: str = "OCRIMGTOKEN{:05d}X"
 _OCR_GPU_ENV: str = "AUDIOBOOK_OCR_GPU"
 _OCR_MIN_IMAGE_SIDE: int = 48
+_OCR_MIN_CONFIDENCE: float = 0.3      # below this, EasyOCR is mostly reading texture in photos and logos
+OCR_UNAVAILABLE_WARNING: str = (
+    "[WARN] Text inside pictures was not read: EasyOCR is not available. Install it with: pip install easyocr"
+)
 
 
 @dataclass
@@ -888,6 +892,7 @@ class DocumentIngestor:
         # Docling loads layout models when a converter is built, so that only
         # happens the first time a document is actually converted.
         self._docling_converter = None
+        self.unread_pictures: list[str] = []   # pictures skipped because no OCR reader was available
 
     @property
     def _converter(self):
@@ -1009,6 +1014,14 @@ class DocumentIngestor:
         except Exception as exc:
             logger.debug("Could not empty the CUDA cache after OCR: %s", exc)
 
+    @staticmethod
+    def read_picture_text(reader: Any, image: Any) -> str:
+        """Text of one picture, or "" when what EasyOCR saw is not worth speaking."""
+        read = reader.readtext(image) or []
+        text = " ".join(line for _box, line, sure in read if sure >= _OCR_MIN_CONFIDENCE).strip()
+        # isalpha, not a regex: vowel marks (Hindi, Thai) must not break a word apart.
+        return text if any(sum(c.isalpha() for c in word) >= 2 for word in text.split()) else ""
+
     # ── Phase 1b: HTML pre-processing ─────────────────────────────────────────
 
     @classmethod
@@ -1019,6 +1032,7 @@ class DocumentIngestor:
         epub_item_name: str = "",
         language: str | None = None,
         notes=None,
+        unread: list[str] | None = None,
     ) -> tuple[BeautifulSoup, dict[str, str]]:
         """Parses and cleans one HTML file; returns (soup, ocr_tokens).
 
@@ -1027,7 +1041,8 @@ class DocumentIngestor:
         3. Removes scripts, styles, footnote markers and footnote bodies.
         4. OCRs embedded images (only when ``epub_book`` is given). Each image
            with text is replaced, *in place*, by a placeholder token; the
-           returned dict maps token -> ``"OCR_IMG_TEXT: <text>"``.
+           returned dict maps token -> ``"OCR_IMG_TEXT: <text>"``. Pictures
+           that could not be read for lack of a reader are added to ``unread``.
         """
         soup = make_soup(html_content)
         tokens: dict[str, str] = {}
@@ -1101,41 +1116,42 @@ class DocumentIngestor:
 
         # ── In-flight EPUB Image OCR ──
         if epub_book is not None:
-            images = soup.find_all(["img", "image"])
-            reader = cls.get_ocr_reader(language) if images else None
-            if reader is not None:
-                base = posixpath.dirname(epub_item_name)
-                for img in images:
-                    src = img.get("src") or img.get("xlink:href") or img.get("href")
-                    if not src or src.startswith("data:"):
-                        continue
-                    full_src = normalize_href(src, base)[0]
-                    img_item = epub_book.get_item_with_href(full_src) or epub_book.get_item_with_href(src)
-                    if not img_item:
-                        continue
-                    try:
-                        import io
-                        from PIL import Image
-                        import numpy as np
+            base = posixpath.dirname(epub_item_name)
+            for img in soup.find_all(["img", "image"]):
+                src = img.get("src") or img.get("xlink:href") or img.get("href")
+                if not src or src.startswith("data:"):
+                    continue
+                full_src = normalize_href(src, base)[0]
+                img_item = epub_book.get_item_with_href(full_src) or epub_book.get_item_with_href(src)
+                if not img_item:
+                    continue
+                try:
+                    import io
+                    from PIL import Image
+                    import numpy as np
 
-                        img_obj = Image.open(io.BytesIO(img_item.get_content()))
-                        if min(img_obj.size) < _OCR_MIN_IMAGE_SIDE:
-                            continue   # ornaments and scene-break glyphs
-                        # Convert to RGB if it's not (e.g. RGBA or Grayscale) to prevent easyocr/cv2 errors
-                        if img_obj.mode != "RGB":
-                            img_obj = img_obj.convert("RGB")
-                        res = reader.readtext(np.array(img_obj))
-                        extracted_text = " ".join(line[1] for line in res).strip() if res else ""
-                        if extracted_text:
-                            # The token survives Docling untouched (plain letters and
-                            # digits) and is swapped for the text afterwards, so image
-                            # text stays where the image was instead of at the chapter end.
-                            token = _OCR_TOKEN_FMT.format(len(tokens))
-                            tokens[token] = f"OCR_IMG_TEXT: {extracted_text}"
-                            holder = img.parent if img.parent is not None and img.parent.name == "svg" else img
-                            holder.replace_with(NavigableString(f" {token} "))
-                    except Exception as e:
-                        logger.warning("OCR failed on image %s: %s", src, e)
+                    img_obj = Image.open(io.BytesIO(img_item.get_content()))
+                    if min(img_obj.size) < _OCR_MIN_IMAGE_SIDE:
+                        continue   # ornaments and scene-break glyphs
+                    # Convert to RGB if it's not (e.g. RGBA or Grayscale) to prevent easyocr/cv2 errors
+                    if img_obj.mode != "RGB":
+                        img_obj = img_obj.convert("RGB")
+                    reader = cls.get_ocr_reader(language)   # cached; opened only for a real picture
+                    if reader is None:
+                        if unread is not None:
+                            unread.append(src)
+                        continue
+                    extracted_text = cls.read_picture_text(reader, np.array(img_obj))
+                    if extracted_text:
+                        # The token survives Docling untouched (plain letters and
+                        # digits) and is swapped for the text afterwards, so image
+                        # text stays where the image was instead of at the chapter end.
+                        token = _OCR_TOKEN_FMT.format(len(tokens))
+                        tokens[token] = f"OCR_IMG_TEXT: {extracted_text}"
+                        holder = img.parent if img.parent is not None and img.parent.name == "svg" else img
+                        holder.replace_with(NavigableString(f" {token} "))
+                except Exception as e:
+                    logger.warning("OCR failed on image %s: %s", src, e)
 
         return soup, tokens
 
@@ -1631,7 +1647,9 @@ class DocumentIngestor:
 
         for doc, frag in section.parts:
             # Parsed (and OCR'd) exactly once, whichever converter ends up being used.
-            soup, tokens = self._preprocess_soup(frag, ocr_book, doc.name, language, session)
+            soup, tokens = self._preprocess_soup(
+                frag, ocr_book, doc.name, language, session, self.unread_pictures,
+            )
             raw_md, ir_dict, ocr_texts = "", {}, []
             if DOCLING_AVAILABLE and self._converter is not None:
                 raw_md, ir_dict, ocr_texts = self._docling_convert(str(soup), tokens)

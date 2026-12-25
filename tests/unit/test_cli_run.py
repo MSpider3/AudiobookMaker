@@ -379,6 +379,29 @@ class TestEmptyChapterList:
         assert "Full Book" in text
 
 
+    @pytest.mark.parametrize("flags, expected", [([], False), (["--ocr"], True)])
+    def test_ocr_flag_reaches_the_extractor(self, tmp_path, monkeypatch, no_pipeline, flags, expected):
+        from audiobook_factory import text_extractor
+
+        seen = {}
+
+        def _extract(path, **kwargs):
+            seen.update(kwargs)
+            return [text_extractor.ExtractedChapter(1, "One", "The tide.", ["The tide."])], None
+
+        monkeypatch.setattr(text_extractor, "extract", _extract)
+        book = tmp_path / "story.txt"
+        book.write_text("The tide went out at noon.", encoding="utf-8")
+        path, _out = _job(tmp_path, chapters=[])
+        assert cli.main([path, "--book-path", str(book), "--dry-run", *flags]) == 0
+        assert seen["enable_ocr"] is expected
+
+    def test_ocr_with_cached_text_says_it_does_nothing(self, tmp_path, capsys, no_pipeline):
+        path, _out = _job(tmp_path)
+        assert cli.main([path, "--dry-run", "--ocr", "--force-reprocess"]) == 0
+        assert "--ocr has no effect" in capsys.readouterr().out
+
+
 # ── --dry-run ─────────────────────────────────────────────────────────────────
 
 class TestDryRun:

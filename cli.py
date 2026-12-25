@@ -714,6 +714,9 @@ def _build_parser() -> argparse.ArgumentParser:
                           "or read them under 'Notes.' at the end of the chapter.")
     nar.add_argument("--no-pdf-cleanup", action="store_true", default=False,
                      help="Keep PDF page numbers, running headers and line-end hyphenation as extracted.")
+    nar.add_argument("--ocr", action="store_true", default=False,
+                     help="Also read text inside pictures and scanned pages of a book (EPUB, PDF). "
+                          "Needs EasyOCR; slow, so off by default.")
 
     nar.add_argument("--preset", choices=list(QUALITY_PRESETS), default=None,
                      help="Quality preset; your own flags win over it. "
@@ -1570,6 +1573,7 @@ def _load_chapters(
     meta: dict,
     cfg: AudiobookConfig,
     only_nums: list[int] | None = None,
+    enable_ocr: bool = False,
 ) -> list[ExtractedChapter]:
     """
     Return a list of ExtractedChapter objects.
@@ -1590,6 +1594,8 @@ def _load_chapters(
 
     if has_text:
         print(_info("  📦 Using cached chapter text from JSON (no book re-parsing needed)."))
+        if enable_ocr:
+            print(_warn("  --ocr has no effect: the JSON already holds chapter text, so pictures are not read."))
         entries = _filter_by_selection(chapters_raw, selected)
         if selected and not entries:
             raise _CliError(
@@ -1636,7 +1642,7 @@ def _load_chapters(
                 book_path,
                 selections=selection_titles or None,
                 log_fn=lambda message: print(" ", message),
-                footnotes=cfg.footnotes, pdf_cleanup=cfg.pdf_cleanup,
+                footnotes=cfg.footnotes, pdf_cleanup=cfg.pdf_cleanup, enable_ocr=enable_ocr,
             )
         except Exception as exc:
             raise _CliError(f"Could not extract chapters from '{book_path}': {exc}") from exc
@@ -2254,7 +2260,10 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     from audiobook_factory.pipeline import _number_chapters
 
     has_text = bool(chapters_raw) and all(str(c.get("text") or "").strip() for c in chapters_raw)
-    chapters = without_credits(_load_chapters(chapters_raw, meta, cfg, only_nums=getattr(args, "chapters", None)))
+    chapters = without_credits(_load_chapters(
+        chapters_raw, meta, cfg,
+        only_nums=getattr(args, "chapters", None), enable_ocr=bool(getattr(args, "ocr", False)),
+    ))
     if not chapters:
         raise _CliError(
             "No chapters to generate: the book yielded no chapter text. "

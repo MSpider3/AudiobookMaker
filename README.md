@@ -42,7 +42,7 @@ An end-to-end AI audiobook generator with a **Gradio web UI** and a **Headless C
 - **Chapter selection memory** — Selected chapters are saved into `generation_progress.json` and automatically restored when you resume a session — no need to re-select every time. Uploading a book after restoring JSON settings preserves your selected chapter subset automatically.
 - **JSON-First UI Workflow** — Progress file upload placed at the very top of the app interface for immediate session restore before touching book uploads.
 - **AI text extraction** — 5-phase pipeline (Docling + OCR + ML classification + heuristic normalization) produces clean, TTS-ready text.
-- **EPUB image OCR** — EasyOCR reads text embedded in images inside EPUBs.
+- **Text in pictures (OCR)** — optional: EasyOCR reads words written on pictures in EPUB and PDF books, and scanned PDF pages, so they are narrated too. Off by default because it is slow.
 - **Voice Design & Cloning** — Clone from a reference WAV or prompt an entire new voice using Qwen3-TTS. Qwen3-TTS speaks **10 languages** (English, Chinese, Japanese, Korean, German, French, Russian, Portuguese, Spanish, Italian); other engines add more, including Hindi.
 - **Voice preprocessing** — 7-step audio cleaning pipeline: noise reduction, noise gate, high-pass filter, silence removal, normalization, formant shifting, resampling.
 - **Voice test tab** — Type any sentence and preview the cloned voice before generating. Includes language-labeled premium timbres for optimized results.
@@ -461,6 +461,7 @@ python cli.py generation_progress.json --force-reprocess
 | `--verify-voice` / `--min-voice-similarity` | Also re-make chunks that stop sounding like the narrator clip (off by default); similarity floor (default 0.5, ECAPA). |
 | `--footnotes` | EPUB footnotes: `skip` (default), `inline` (after their sentence) or `end` (under "Notes." at chapter end). |
 | `--no-pdf-cleanup` | Keep PDF page numbers, running headers and line-end hyphenation as extracted. |
+| `--ocr` | Also read text inside pictures and scanned pages (EPUB, PDF). Needs EasyOCR; off by default and slower. It only works when the book is read from the file: a JSON that already holds chapter text is used as it is. Pass it again when you resume a `--book` run that has no saved chapter text. |
 | `--book-credits` / `--retail-check` | Spoken opening and closing credits / write the ACX-style retail report. |
 | `--abs-library-dir` | Also place the finished book in this Audiobookshelf library as `Author/Series/Title`. |
 | `--gpu-count`, `--batch-size` | GPUs to use and chunks per batch (0 = automatic). |
@@ -587,7 +588,7 @@ Click **▶ Preview Processed Audio** to hear the result, then **💾 Use as nar
 - **Max chunk length** — TTS input character limit per sentence chunk (default 399).
 - **TTS Provider** — Qwen3-TTS by default; IndexTTS-2.5, MOSS-TTS, OmniVoice, Fish Audio S2 Pro, Higgs Audio v3, Breeze TTS 2, Ming-3.0-TTS, F5-TTS and the newer engines in the table above once installed (see [TTS engines](#-tts-engines)).
 - **Parallelism** — How several GPUs are used. `chunks`: every GPU shares one chapter (default). `chapters`: one chapter per GPU. `auto`: short chapters one per GPU, long ones shared.
-- **EasyOCR** — Enable to extract text from images embedded inside EPUB files.
+- **EasyOCR** — Also read text inside pictures in EPUB and PDF books, and scanned PDF pages. Off by default and slower. Needs `pip install easyocr`; if it is missing the log says so and the rest of the book is still read.
 - **Force reprocess** — Re-extract text even if cached output exists.
 - **Export chapter text / Subtitles** — Option to write `.txt` chapter text, `.lrc` timed lyrics, `.srt` subtitles, and `.vtt` WebVTT subtitles alongside audio.
 - **Pronunciation fix file** — Upload a `.txt` with one fix per line in `search==replace` format (regex supported). Comments start with `#`.
@@ -599,7 +600,7 @@ Click **▶ Preview Processed Audio** to hear the result, then **💾 Use as nar
   ```
 - **Check each chunk / Voice consistency check** — see [Voice consistency check](#-voice-consistency-check).
 - **Footnotes (EPUB)** — `skip` (default) leaves them out, `inline` reads each right after its sentence, `end` reads them under "Notes." at the end of the chapter.
-- **Clean PDF text** (on by default) — drops page numbers and running headers, joins words hyphenated across lines and rejoins paragraphs broken across pages. Turn it off to keep the text as extracted. Scanned PDFs still need OCR first.
+- **Clean PDF text** (on by default) — drops page numbers and running headers, joins words hyphenated across lines and rejoins paragraphs broken across pages. Turn it off to keep the text as extracted. Scanned PDFs need EasyOCR switched on, or OCR run first.
 - **Per-book pronunciation table** — the *Pronunciation fixes* accordion holds a table of `find -> say` rules saved with the book (the `.txt` file above is merged in; the table wins). Before a run, rules that are not valid regular expressions or never match the book's text are warned about in the log. With the transcript check (`asr`), repeated word mix-ups are listed at the end of the run as suggestions; they are never applied for you. *Audition* speaks a sentence with the rules applied.
 - **Resume / Sync Progress** — Upload an existing `generation_progress.json` to resume a previous session. All settings (voice, model, format, chapter selection) are automatically restored to the UI.
 

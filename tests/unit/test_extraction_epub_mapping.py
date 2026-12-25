@@ -443,6 +443,19 @@ class TestImageOcr:
         assert "PAINTED SIGN" in chapters[0].text
         assert [r.languages for r in fake_easyocr.instances] == [["en"]]
 
+    def test_unsure_reads_are_not_spoken(self, fake_easyocr, picture_book, monkeypatch):
+        monkeypatch.setattr(fake_easyocr, "readtext", lambda self, image, **kw: [((0, 0), "PAINTED SIGN", 0.1)])
+        chapters, _ = extract(picture_book, enable_ocr=True, log_fn=_quiet)
+        assert "PAINTED SIGN" not in chapters[0].text
+
+    def test_missing_easyocr_warns_once_and_keeps_the_text(self, picture_book, monkeypatch):
+        pytest.importorskip("PIL")
+        monkeypatch.setitem(sys.modules, "easyocr", None)      # import raises ImportError
+        log: list[str] = []
+        chapters, _ = extract(picture_book, enable_ocr=True, log_fn=log.append)
+        assert "BEFORE" in chapters[0].text and "AFTER" in chapters[0].text
+        assert sum("EasyOCR is not available" in line for line in log) == 1
+
     def test_no_ocr_without_the_flag(self, fake_easyocr, picture_book):
         chapters, _ = extract(picture_book, log_fn=_quiet)
         assert "PAINTED SIGN" not in chapters[0].text and fake_easyocr.instances == []

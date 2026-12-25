@@ -404,7 +404,10 @@ def advanced_tab(C: dict[str, Any], d: SimpleNamespace) -> None:
 
         gr.Markdown("### Book processing")
         with gr.Row():
-            C["epub_ocr"] = gr.Checkbox(label="OCR text inside images / scanned pages (EasyOCR)", value=False)
+            C["epub_ocr"] = gr.Checkbox(
+                label="Read text inside pictures and scanned pages (EPUB, PDF)", value=False,
+                info="Uses EasyOCR. Slower, so it is off by default.",
+            )
             C["footnotes"] = gr.Dropdown(
                 choices=list(shared._FOOTNOTE_MODES), value=d.base.footnotes, label="Footnotes (EPUB)",
                 info="skip: leave out. inline: read after the sentence. end: read under 'Notes.' at chapter end.",
