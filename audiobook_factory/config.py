@@ -342,8 +342,9 @@ def validate(config: AudiobookConfig) -> None:
     """
     if getattr(config, "narration_script", None) is not None and not isinstance(config.narration_script, list):
         raise ValueError("narration_script must be a list of reviewed rows")
-    if type(getattr(config, "contextual_pronunciation", False)) is not bool:
-        raise ValueError("contextual_pronunciation must be a boolean")
+    for name in ("contextual_pronunciation", "narration_pacing"):
+        if type(getattr(config, name, False)) is not bool:
+            raise ValueError(f"{name} must be a boolean")
     if getattr(config, "narration_dictionary", []) != []:
         from .narration_pronunciation import validate_entries
         validate_entries(config.narration_dictionary)

@@ -66,6 +66,7 @@ class TestValidate:
         ("top_k", -1),
         ("repetition_penalty", -1.0),
         ("max_len", 0), ("max_len", -5),
+        ("narration_pacing", "false"), ("contextual_pronunciation", 1),
         ("pause", -0.1), ("para_pause", -1),
         ("lufs", -99), ("lufs", 0),
         ("true_peak", 1.0), ("true_peak", -10),
