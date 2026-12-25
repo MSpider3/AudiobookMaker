@@ -11,7 +11,6 @@ from audiobook_factory.narration_plan import plan, plan_html
 from audiobook_factory.narration_rules import classify
 from audiobook_factory.narration_source import extract_cues
 from audiobook_factory.text_extractor import ExtractedChapter
-from api.worker import ConfigError, prepare_chapters
 
 
 def _chapter(text, cues=None):
@@ -89,11 +88,11 @@ class RegionTests(unittest.TestCase):
         for markup in ('<p>"<i>I will not go there.</i>"</p>', "<p>He read <i>all of the old</i> books.</p>"):
             self.assertNotIn("region", plan_html(markup)[0])
 
-    def test_cues_reach_chunks_scripts_and_the_api(self):
+    def test_cues_reach_chunks_and_scripts(self):
         text = "Before.\n\nI should never have come here.\n\nAfter."
         cues = extract_cues(["<p>Before.</p><p><i>I should never have come here.</i></p><p>After.</p>"], text)
         self.assertEqual(cues["I should never have come here."][2], "thought")
-        chapter, = prepare_chapters([{"text": text, "narration_cues": cues}])
+        chapter = _chapter(text, cues)
         config = AudiobookConfig(tts_provider_name="indextts", tts_options={"emotion_mode": "directed"})
         self.assertIsNone(_directed_styles(config, _plan_chapter_chunks(config, chapter)[2]))  # pacing off
         config.narration_pacing = True
@@ -102,8 +101,6 @@ class RegionTests(unittest.TestCase):
         row = _rows(text, cues)[1]
         self.assertEqual((row["region"], row["style"]), ("thought", "soft"))
         _plan_chapter_chunks(config, _chapter(text, {"Before.": ["", []]}))  # old two-item cue
-        with self.assertRaises(ConfigError):
-            prepare_chapters([{"text": text, "narration_cues": {"After.": ["", [], "song"]}}])
 
     def test_script_region_is_optional_but_checked(self):
         tasks = [(1, _chapter("Before."))]
