@@ -172,7 +172,9 @@ def _ffmetadata_escape(value: str) -> str:
     out = str(value or "")
     for ch in ("\\", "=", ";", "#"):
         out = out.replace(ch, "\\" + ch)
-    return out.replace("\n", " ")
+    out = " ".join(out.splitlines())
+    # A backslash ending the line, even an escaped one, joins it with the next.
+    return out + " " if out.endswith("\\") else out
 
 
 def _vorbis_chapter_tags(number: int, start_ms: int, title: str) -> str:
@@ -266,6 +268,8 @@ def _combine_chapters(
         if include_cover and cover:
             cmd += ["-i", cover]
         cmd += ["-map", "0:a", "-map_metadata", "1"]
+        if fmt == "ogg":  # tags belong to the stream, which would keep the first chapter's title
+            cmd += ["-map_metadata:s:a", "1:g"]
         cmd += ["-map_chapters", "1"] if with_chapters else ["-map_chapters", "-1"]
         if include_cover and cover:
             cmd += ["-map", "2:v", "-c:v", "copy", "-disposition:v", "attached_pic"]

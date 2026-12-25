@@ -348,7 +348,9 @@ def probe_full(path: str) -> tuple[float, str, int, int, int]:
 
 def _metadata_escape(value: str) -> str:
     """Escapes a value for an FFmpeg metadata file."""
-    return re.sub(r"([=;#\\\n])", r"\\\1", value or "")
+    escaped = re.sub(r"([=;#\\\n])", r"\\\1", value or "")
+    # A backslash ending the line, even an escaped one, joins it with the next.
+    return escaped + " " if escaped.endswith("\\") else escaped
 
 
 def _write_metadata(path: str, book: Book, chapters: list[Chapter], with_chapters: bool, vorbis: bool = False) -> None:
@@ -467,6 +469,8 @@ def combine_audio(chapters: list[Chapter], book: Book, output: str, cover: str, 
             joined = "".join(f"[{i}:a:0]" for i in range(audio_inputs))
             cmd += ["-filter_complex", f"{joined}concat=n={audio_inputs}:v=0:a=1[book]", "-map", "[book]"]
         cmd += ["-map_metadata", str(metadata_index), "-map_chapters", str(metadata_index) if with_chapters else "-1"]
+        if output_format in ("ogg", "opus"):  # tags belong to the stream, which would keep the first chapter's title
+            cmd += ["-map_metadata:s:a", f"{metadata_index}:g"]
         if include_cover:
             cmd += ["-map", f"{metadata_index + 1}:v", "-c:v", "copy", "-disposition:v", "attached_pic"]
             if output_format == "mp3":

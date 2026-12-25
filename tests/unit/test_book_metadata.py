@@ -278,6 +278,22 @@ class TestTagsReadBack:
         assert [c["tags"]["title"] for c in chapters] == ["One", "Two"]
         assert float(chapters[0]["start_time"]) == 0 and float(chapters[1]["start_time"]) > 0
 
+    def test_combined_ogg_has_the_books_title_and_every_chapter(self, tmp_path):
+        """Its tags sit on the audio stream, where the first chapter's used to win."""
+        cfg = _cfg(tmp_path, output_format="ogg")
+        os.makedirs(cfg.output_dir)
+        files = [os.path.join(cfg.output_dir, f"c{i}.ogg") for i in (1, 2, 3)]
+        for i, path in enumerate(files, 1):
+            _tone(path, ["-c:a", "libvorbis", "-metadata", f"title=Chapter {i}", "-metadata", f"track={i}"])
+        path = _combine_chapters(cfg, files, ["Ends in a backslash\\", "Two; #2 =\r\nmore", "三"])
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_chapters", "-of", "json", path],
+                             check=True, capture_output=True, text=True).stdout
+        data = json.loads(out)
+        tags = {k.lower(): v for k, v in data["streams"][0]["tags"].items()}
+        assert tags["title"] == "My Book" and "track" not in tags
+        assert [c["tags"]["title"].strip() for c in data["chapters"]] == [
+            "Ends in a backslash\\", "Two; #2 = more", "三"]
+
     def test_combined_mp3_has_one_chap_frame_per_chapter(self, tmp_path):
         mutagen_id3 = pytest.importorskip("mutagen.id3")
         path = _combined(tmp_path, "mp3", ["-c:a", "libmp3lame"])

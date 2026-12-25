@@ -38,11 +38,12 @@ cb = _load()
 _TITLES = {1: "Prologue", 2: "Chapter 1: The Salt Road", 3: "Chapter 2: Plan B"}
 
 
-def _tone(path, seconds: float, extension: str = "mp3") -> None:
+def _tone(path, seconds: float, extension: str = "mp3", title: str = "") -> None:
     codec = {"mp3": ["-c:a", "libmp3lame", "-b:a", "64k"], "m4b": ["-c:a", "aac", "-b:a", "64k", "-f", "mp4"],
              "wav": ["-c:a", "pcm_s16le"], "ogg": ["-c:a", "libvorbis"]}[extension]
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
-                    f"sine=frequency=440:duration={seconds}", "-ac", "1", "-ar", "24000", *codec, str(path)],
+                    f"sine=frequency=440:duration={seconds}", "-ac", "1", "-ar", "24000", "-metadata", f"title={title}",
+                    *codec, str(path)],
                    check=True)
 
 
@@ -66,6 +67,12 @@ def _chapters_of(path) -> list[tuple[str, float, float]]:
                          capture_output=True, text=True, check=True).stdout
     data = json.loads(out)
     return [(c["tags"]["title"], float(c["start_time"]), float(c["end_time"])) for c in data["chapters"]], data["format"]
+
+
+def _stream_tags(path) -> dict[str, str]:
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(path)],
+                         capture_output=True, text=True, check=True).stdout
+    return {k.lower(): v for k, v in json.loads(out)["streams"][0].get("tags", {}).items()}
 
 
 @pytest.fixture
@@ -194,13 +201,14 @@ class TestWithoutProgressFile:
     def test_copied_vorbis_chapters_keep_their_marks(self, tmp_path):
         """FFmpeg writes no chapter list for Vorbis, only for Opus."""
         for number, name in enumerate(("One", "Two"), 1):
-            _tone(tmp_path / f"Chapter {number} - {name}.ogg", number, "ogg")
+            _tone(tmp_path / f"Chapter {number} - {name}.ogg", number, "ogg", title=name)
         out = tmp_path / "out" / "book.ogg"
         out.parent.mkdir()
-        assert cb.combine([str(tmp_path), "-o", str(out)]) == 0
+        assert cb.combine([str(tmp_path), "--title", "My Book", "-o", str(out)]) == 0
         marks, _ = _chapters_of(out)
         assert [m[0] for m in marks] == ["One", "Two"]
         assert marks[1][1] == pytest.approx(1.0, abs=0.05)
+        assert _stream_tags(out)["title"] == "My Book"
 
     def test_mixed_formats_are_re_encoded(self, tmp_path):
         _tone(tmp_path / "Chapter 1 - One.mp3", 1)
