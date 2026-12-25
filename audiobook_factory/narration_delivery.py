@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from collections.abc import Iterable, Iterator, Sequence
 
-from .narration_rules import classify
+from .narration_rules import classify, cue_code
 
 # A style, or a style with the words to stress: ``("neutral", ["second"])``.
 Direction = str | tuple[str | None, list[str]]
@@ -79,6 +79,9 @@ _STRESS = {"fish": "[emphasis] {}", "kitten": "((({})))"}
 
 # A very small pace change on the engine's own speed control; a shout has no pace of its own.
 _PACE = {"soft": 0.95, "tense": 1.04, "angry": 1.04}
+# Numbers, not words, so they direct any language that has cue rules and that the engine speaks.
+_LANGUAGE_FREE = frozenset({"indextts", "chatterbox", "kokoro", "f5tts"})
+_LANGUAGE_NAMES = {"es": "Spanish", "fr": "French", "de": "German", "it": "Italian", "pt": "Portuguese"}
 # Engines that take a line's style beside its text. A missing style is read plainly.
 _CONTROLS = {
     # Breeze "voice direction" reads the same kind of written instruction as Qwen.
@@ -96,13 +99,27 @@ _CONTROLS = {
 
 
 def uses_tags(engine: str, language: str | None) -> bool:
-    """Whether *engine* takes delivery tags in its text. The cues are English, like the rules."""
+    """Whether *engine* takes delivery tags in its text. The tags are English."""
     return engine in _TAGS and _english(language)
 
 
 def takes_style(engine: str, language: str | None) -> bool:
-    """Whether *engine* can read a line's style, as a tag or a setting, in this language."""
-    return (engine in _TAGS or engine in _CONTROLS) and _english(language)
+    """Whether *engine* can read a line's style, as a tag, setting or emotion vector, in this language.
+
+    Written instructions and tags stay English: neither Fish nor Higgs documents its tags for
+    other languages (docs.fish.audio/developer-guide/core-features/emotions,
+    docs.boson.ai/models/higgs-tts/languages; both only say speech is multilingual).
+    """
+    if engine not in _TAGS and engine not in _CONTROLS and engine != "indextts":
+        return False
+    if _english(language):
+        return True
+    code = cue_code(language)
+    if engine not in _LANGUAGE_FREE or code is None:
+        return False
+    from .tts_providers.registry import provider_info
+
+    return _LANGUAGE_NAMES[code] in provider_info(engine).languages
 
 
 def _english(language: str | None) -> bool:
@@ -111,9 +128,9 @@ def _english(language: str | None) -> bool:
 
 def line_control(engine: str, language: str | None, text: str) -> str | float | dict | None:
     """What *engine* is given beside *text* to read it in its style, or None to read it as usual."""
-    if engine not in _CONTROLS or not _english(language):
+    if engine not in _CONTROLS or not takes_style(engine, language):
         return None
-    control = _CONTROLS[engine].get(direction(text)[0])
+    control = _CONTROLS[engine].get(direction(text, language)[0])
     return dict(control) if isinstance(control, dict) else control
 
 
@@ -148,7 +165,7 @@ def _can_direct(engine: str, model: str | None, language: str | None) -> bool:
         return supports_dialogue_direction(model, language or "English")
     if engine == "kitten" and model != info.default_model:
         return False
-    return _english(language)
+    return takes_style(engine, language)
 
 
 def mode_tts_options(settings: dict, directed: bool) -> tuple[dict, str | None]:
@@ -191,26 +208,26 @@ def tagged_line(engine: str, text: str, spoken: str) -> str:
     return _TAGS[engine].get(style, "") + spoken
 
 
-def line_style(style: str | None, text: str) -> str:
+def line_style(style: str | None, text: str, language: str | None = "English") -> str:
     """A known *style* as given; otherwise the one the rules read from dialogue in *text*."""
     if style == "neutral" or style in _EMOTIONS:
         return style
-    role, style = classify(text)
+    role, style = classify(text, language)
     return style if role == "dialogue" else "neutral"
 
 
-def direction(text: str) -> tuple[str, list[str]]:
+def direction(text: str, language: str | None = "English") -> tuple[str, list[str]]:
     """Return the style of one line and the words to stress in it."""
     scoped = _DIRECTIONS.get()
     if isinstance(scoped, dict):
         scoped = scoped.get(text)
     style, words = (scoped, []) if scoped is None or isinstance(scoped, str) else scoped
-    return line_style(style, text), [word for word in words if word in text]
+    return line_style(style, text, language), [word for word in words if word in text]
 
 
-def index_emotion(text: str) -> list[float] | None:
+def index_emotion(text: str, language: str | None = "English") -> list[float] | None:
     """Return a fresh emotion vector for dialogue with a delivery cue."""
-    vector = _EMOTIONS.get(direction(text)[0])
+    vector = _EMOTIONS.get(direction(text, language)[0])
     return list(vector) if vector is not None else None
 
 

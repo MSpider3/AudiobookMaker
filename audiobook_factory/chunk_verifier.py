@@ -15,6 +15,9 @@ defects, so each chunk is checked before it is accepted:
     Also transcribes the chunk with Whisper and compares the transcript with
     the text. Catches skipped or substituted words, at the cost of an ASR pass
     (a few percent of total run time on a GPU) and roughly 2 GB of VRAM.
+``"difficult"``
+    The duration check for every chunk, and the transcript check only for
+    chunks that carry a risk (see :func:`risky`).
 ``"off"``
     No checks.
 
@@ -28,6 +31,7 @@ import os
 import re
 import threading
 import unicodedata
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,7 +40,24 @@ from audiobook_factory.speech_words import _say_number
 
 logger = logging.getLogger(__name__)
 
-VERIFY_MODES: tuple[str, ...] = ("off", "duration", "asr")
+VERIFY_MODES: tuple[str, ...] = ("off", "duration", "asr", "difficult")
+_TRANSCRIPT_MODES: tuple[str, ...] = ("asr", "difficult")
+
+# A line meant to be soft, tense, angry or projected may be slower, faster or less like
+# the neutral clip: modest extra room, on the ECAPA scale for the voice.
+_EXPRESSIVE_STRETCH: float = 1.15
+_EXPRESSIVE_VOICE_ALLOWANCE: float = 0.07
+
+# What makes a chunk worth transcribing in "difficult" mode.
+_SHORT_SECONDS: float = 1.5    # about four words
+_MANY_NUMBERS: int = 3
+_MANY_NAMES: int = 3
+_NUMBER_WORDS = re.compile(
+    r"\d+|\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen"
+    r"|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundred|thousand|million|billion)\b", re.IGNORECASE)
+# A capitalised word after a lower-case word or a comma is a name, not the start of a sentence.
+_NAME = re.compile(r"(?<=[a-z,;] )[A-Z][\w'’-]+")
+_ODD_NAME = re.compile(r"[^\x00-\x7f’]|\w['’](?!s\b|d\b|ll\b)\w|-")
 
 _LATIN_CHARS_PER_SECOND: float = 15.0
 # Narration runs at roughly 150 words a minute ≈ 15 characters a second.
@@ -126,6 +147,20 @@ def expected_seconds(text: str, speed: float = 1.0) -> float:
         + hangul / _HANGUL_CHARS_PER_SECOND + other / (_LATIN_CHARS_PER_SECOND * 0.85)
     )
     return seconds / max(0.25, float(speed or 1.0))
+
+
+def risky(text: str, renderings: Collection[str] = ()) -> bool:
+    """True for a chunk an engine is likelier to get wrong: a pronunciation was applied, it is
+    very short, or it holds many numbers or unusual names.
+
+    shortcut: names are guessed from capitals, so only English-like text has any.
+    """
+    if expected_seconds(text) < _SHORT_SECONDS or len(_NUMBER_WORDS.findall(text)) >= _MANY_NUMBERS:
+        return True
+    names = {n for n in _NAME.findall(text) if not n.startswith(("I'", "I’"))}  # I'm is not a name
+    if len(names) >= _MANY_NAMES or any(_ODD_NAME.search(name) for name in names):
+        return True
+    return any(re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.IGNORECASE) for word in renderings)
 
 
 _COMPARE_WORDS: str = "words"
@@ -244,13 +279,13 @@ def _normalize_for_compare(text: str, mode: str | None = None) -> list[str]:
     return tokens
 
 
-def error_rate(reference: str, hypothesis: str) -> float:
+def error_rate(reference: str, hypothesis: str, fold: dict[str, str] | None = None) -> float:
     """Token error rate between a text and a transcript of it.
 
     English and other space-delimited text is compared word by word; Chinese
     by syllable sound and Japanese by reading (when ``pypinyin`` /
     ``pykakasi`` are installed), other scripts by character. See
-    :func:`_comparison_mode`.
+    :func:`_comparison_mode`. *fold* maps words that count as the same.
 
     Returns
     -------
@@ -261,6 +296,8 @@ def error_rate(reference: str, hypothesis: str) -> float:
     mode = _comparison_mode(reference)
     ref = _normalize_for_compare(reference, mode)
     hyp = _normalize_for_compare(hypothesis, mode)
+    if fold:
+        ref, hyp = [fold.get(t, t) for t in ref], [fold.get(t, t) for t in hyp]
     if not ref:
         return 0.0 if not hyp else 1.0
     previous = list(range(len(hyp) + 1))
@@ -298,6 +335,10 @@ class ChunkVerifier:
         *voice_file* than *min_voice_similarity*. Independent of *mode*.
     min_voice_similarity : float
         Cosine floor for the voice check.
+    fold : dict[str, str] | None
+        Respellings that count as the word they stand for in a transcript.
+    renderings : Collection[str]
+        Pronunciations applied to the book; ``"difficult"`` transcribes chunks holding one.
     """
 
     def __init__(
@@ -310,6 +351,8 @@ class ChunkVerifier:
         voice_file: str | None = None,
         check_voice: bool = False,
         min_voice_similarity: float = 0.5,
+        fold: dict[str, str] | None = None,
+        renderings: Collection[str] = (),
     ) -> None:
         mode = (mode or "off").lower().strip()
         self.mode: str = mode if mode in VERIFY_MODES else "duration"
@@ -319,6 +362,11 @@ class ChunkVerifier:
         self.max_error_rate: float = float(max_error_rate)
         self.min_voice_similarity: float = float(min_voice_similarity)
         self.voice_file: str | None = voice_file
+        self.fold: dict[str, str] = dict(fold or {})
+        self.renderings: tuple[str, ...] = tuple(renderings)
+        # Informational counts for "difficult" mode; a lost update between workers does not matter.
+        self.checked: int = 0
+        self.transcribed: int = 0
         self.check_voice: bool = bool(check_voice)
         if self.check_voice and not (voice_file and os.path.isfile(voice_file)):
             logger.info("[verify] Voice check skipped: no narrator clip.")
@@ -327,6 +375,7 @@ class ChunkVerifier:
         self._voice_ref: Any = None
         self._voice_failed: bool = False
         self._voice_floor: float | None = None   # the loaded model's floor; None until it is known
+        self._expressive_floor: float | None = None
         # One Whisper per device, each behind its own lock: with a single
         # shared model every GPU worker queued behind the others' transcripts.
         self._models: dict[str, tuple[Any, str]] = {}
@@ -363,6 +412,8 @@ class ChunkVerifier:
                 if self._voice_floor is None:
                     floor = getattr(model, "floor", None)
                     self._voice_floor = floor(self.min_voice_similarity) if floor else self.min_voice_similarity
+                    soft = self.min_voice_similarity - _EXPRESSIVE_VOICE_ALLOWANCE
+                    self._expressive_floor = floor(soft) if floor else soft
                 return score
             except Exception as exc:
                 self._voice_failed = True  # log once, accept every chunk from here on
@@ -371,7 +422,8 @@ class ChunkVerifier:
 
     # ── Duration / silence ───────────────────────────────────────────────────
 
-    def _check_signal(self, text: str, wav_bytes: bytes, duration: float) -> tuple[ChunkVerdict, Any, int]:
+    def _check_signal(self, text: str, wav_bytes: bytes, duration: float,
+                      stretch: float = 1.0) -> tuple[ChunkVerdict, Any, int]:
         """Runs the free checks and returns (verdict, samples, sample_rate)."""
         import numpy as np
         import soundfile as sf
@@ -391,13 +443,13 @@ class ChunkVerifier:
 
         actual = float(duration) if duration and duration > 0 else samples.size / float(rate)
         expected = expected_seconds(text, self.speed)
-        if expected > _MIN_RATIO_APPLIES_ABOVE_SEC and actual < expected * _MIN_RATIO:
+        if expected > _MIN_RATIO_APPLIES_ABOVE_SEC and actual < expected * _MIN_RATIO / stretch:
             return (
                 ChunkVerdict(False, f"too short ({actual:.1f}s for ~{expected:.1f}s of text)",
                              min(_MAX_SCORE, expected / max(actual, 0.05))),
                 samples, rate,
             )
-        limit = max(expected * _MAX_RATIO + _MAX_SLACK_SEC, _MIN_LONG_LIMIT_SEC)
+        limit = max(expected * _MAX_RATIO + _MAX_SLACK_SEC, _MIN_LONG_LIMIT_SEC) * stretch
         if actual > limit:
             # Scaled so a take just over the limit scores about _MAX_RATIO.
             return (
@@ -488,7 +540,7 @@ class ChunkVerifier:
         A GPU worker calls this before measuring free memory for its batch
         size, so the batches leave room for Whisper.
         """
-        if self.mode != "asr":
+        if self.mode not in _TRANSCRIPT_MODES:
             return
         device = device or self._freest_device()
         with self._lock_for(device):
@@ -538,12 +590,15 @@ class ChunkVerifier:
 
     # ── Public API ───────────────────────────────────────────────────────────
 
-    def check(self, text: str, wav_bytes: bytes, duration: float, device: str | None = None) -> ChunkVerdict:
+    def check(self, text: str, wav_bytes: bytes, duration: float, device: str | None = None, *,
+              expressive: bool = False, transcribe: bool = False) -> ChunkVerdict:
         """Judges one synthesized chunk.
 
         *device* is the GPU that made the chunk; its own Whisper transcribes
         it (None: the freest GPU). Never raises: a verifier failure accepts
-        the chunk rather than failing the chapter.
+        the chunk rather than failing the chapter. *expressive* marks a line
+        meant to sound unlike neutral narration; *transcribe* forces the
+        transcript check of ``"difficult"`` mode.
         """
         if not self.enabled:
             return ChunkVerdict(True)
@@ -553,11 +608,17 @@ class ChunkVerifier:
                 samples, rate = sf.read(io.BytesIO(wav_bytes), dtype="float32")
                 verdict = ChunkVerdict(True)
             else:
-                verdict, samples, rate = self._check_signal(text, wav_bytes, duration)
-            if verdict.ok and self.mode == "asr" and samples is not None:
+                stretch = _EXPRESSIVE_STRETCH if expressive else 1.0
+                verdict, samples, rate = self._check_signal(text, wav_bytes, duration, stretch)
+            wanted = self.mode == "asr"
+            if self.mode == "difficult":
+                wanted = expressive or transcribe or risky(text, self.renderings)
+                self.checked += 1
+                self.transcribed += wanted
+            if verdict.ok and wanted and samples is not None:
                 verdict = self._check_transcript(text, samples, rate, device, verdict)
             if verdict.ok and self.check_voice and samples is not None:
-                verdict = self._check_voice(samples, rate, device, verdict)
+                verdict = self._check_voice(samples, rate, device, verdict, expressive)
             return verdict
         except Exception as exc:
             logger.warning("[verify] Chunk check failed (%s); accepting the chunk.", exc)
@@ -568,10 +629,11 @@ class ChunkVerifier:
         transcript = self._transcribe(samples, rate, device)
         if transcript is None:
             return verdict
-        rate_of_error = error_rate(text, transcript)
+        rate_of_error = error_rate(text, transcript, self.fold)
         mode = _comparison_mode(text)
         if mode == _COMPARE_WORDS:
-            self.mismatches.record(_normalize_for_compare(text, mode), _normalize_for_compare(transcript, mode))
+            self.mismatches.record(*([self.fold.get(t, t) for t in _normalize_for_compare(side, mode)]
+                                     for side in (text, transcript)))
         if rate_of_error > self.max_error_rate:
             return ChunkVerdict(
                 False, f"transcript mismatch ({rate_of_error:.0%} of the text differs)",
@@ -579,12 +641,16 @@ class ChunkVerifier:
             )
         return ChunkVerdict(True, "", rate_of_error)
 
-    def _check_voice(self, samples: Any, rate: int, device: str | None, verdict: ChunkVerdict) -> ChunkVerdict:
+    def _check_voice(self, samples: Any, rate: int, device: str | None, verdict: ChunkVerdict,
+                     expressive: bool = False) -> ChunkVerdict:
         if len(samples) / float(rate) < MIN_VOICE_CHECK_SECONDS:
             logger.debug("[verify] Chunk under %.1f s: voice check skipped, counted as passed.", MIN_VOICE_CHECK_SECONDS)
             return verdict
         similarity = self._voice_score(samples, rate, device)
         floor = self._voice_floor if self._voice_floor is not None else self.min_voice_similarity
+        if expressive:
+            floor = self._expressive_floor if self._expressive_floor is not None \
+                else floor - _EXPRESSIVE_VOICE_ALLOWANCE
         if similarity is None or similarity >= floor:
             return verdict
         # Badness grows with the gap below the floor; capped like every other score.

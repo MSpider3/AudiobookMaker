@@ -59,6 +59,7 @@ def _preview_chunks(text: str, config: AudiobookConfig) -> list:
             text, None, config.max_len, config.pause, getattr(config, "para_pause", config.pause),
             pack_sentences=getattr(config, "pack_sentences", True),
             narration_pacing=getattr(config, "narration_pacing", False),
+            language=config.language,
         )
     except Exception as exc:
         logger.debug("[preview_tts] Could not plan chunks (%s); speaking the text in one piece.", exc)

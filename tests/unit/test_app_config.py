@@ -86,11 +86,13 @@ def _non_default_ui(tmp_path, **overrides) -> dict:
         "pronunciation_file": str(fixes), "pronunciation_table": [["Hale", "Hayl"], ["", ""]],
         "use_narration_script": True, "narration_file": None,
         "narration_settings": {
+            "series_dictionary": False,
             "narration_script": [{"chapter": 2, "id": "2:example", "text": "Hale spoke."}],
             "narration_dictionary": [{"term": "Hale", "locale": "en", "rendering": "Hayl", "source": "book",
                                       "approved": True, "locked": True, "confidence": 1}],
         },
         "narration_pacing": True, "contextual_pronunciation": True, "emotional_continuity": True,
+        "extended_pronunciation": True,
         "audio_repair": True, "room_tone": "auto", "voice_polish": "light",
     }
     ui.update(overrides)

@@ -371,6 +371,11 @@ def advanced_tab(C: dict[str, Any], d: SimpleNamespace) -> None:
                 label="Mood continuity", value=d.base.emotional_continuity,
                 info="Carries a speaker's mood over their next lines.",
             )
+            C["extended_pronunciation"] = gr.Checkbox(
+                label="Extra pronunciation rules", value=d.base.extended_pronunciation,
+                info="Needs contextual pronunciation. Also covers clear cases of tear, bow, live, close, "
+                     "wound, row and more.",
+            )
 
         gr.Markdown("### Studio sound")
         with gr.Row():

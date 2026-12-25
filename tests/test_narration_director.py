@@ -233,6 +233,54 @@ class SceneWindowTests(unittest.TestCase):
             self.assertEqual([p["rows"][0]["text"] for p in rest.prompts], ["One.", "Five."])
 
 
+class ExtraNotesTests(unittest.TestCase):
+    """The optional notes are validated one field at a time."""
+
+    def _direct(self, rows: list, *entries: dict, **options: object) -> tuple[list, FakeModel]:
+        model = FakeModel([json.dumps({"annotations": list(entries)})])
+        return list(direct_rows(rows, model, batch_size=8, extra_notes=True, **options)), model
+
+    def test_bad_fields_are_dropped_one_by_one(self) -> None:
+        rows = _book("Run to the red door.", "Oh no no, never.", "He kept it.", "Keep still.")
+        for row in rows:
+            del row["emphasis"]
+        rows[2]["region"] = "letter"
+        directed, _ = self._direct(
+            rows,
+            {"index": 0, "style": "loud", "stress": ["red", "Run to the"], "region": "poem", "x": 1},
+            {"index": 1, "style": "tense", "stress": ["no", "never"], "region": "song", "takes": 3},
+            {"index": 2, "stress": "kept it", "region": "poem"},
+            {"index": 3, "style": "angry", "confidence": 0.2},
+        )
+        self.assertEqual([r["style"] for r in directed], ["neutral", "tense", "neutral", "neutral"])
+        self.assertEqual(directed[0]["emphasis"], [[11, 14]])
+        self.assertEqual(directed[1]["emphasis"], [[10, 15]])
+        self.assertEqual([r.get("region") for r in directed], ["poem", None, "letter", None])
+        self.assertEqual(directed[2]["emphasis"], [[3, 10]])
+        self.assertFalse(any("takes" in r for r in directed))
+
+    def test_takes_are_rare_and_can_be_switched_off(self) -> None:
+        def run(**options: object) -> int:
+            rows = _book(*(f"Line {number}." for number in range(100)))
+            replies = json.dumps({"annotations": [{"index": i, "takes": 2} for i in range(8)]})
+            model = FakeModel([replies] * 13)
+            directed = direct_rows(rows, model, batch_size=8, extra_notes=True, **options)
+            return sum(row.get("takes") == 2 for row in directed)
+
+        self.assertEqual(run(), 2)
+        self.assertEqual(run(takes=False), 0)
+
+    def test_previous_styles_and_genre_reach_only_the_richer_prompt(self) -> None:
+        rows = _book("\u201cGo,\u201d said Rosa.", "\u201cStay,\u201d said Rosa.")
+        model = FakeModel([_reply("soft"), _reply()])
+        list(direct_rows(rows, model, batch_size=1, extra_notes=True, genre="thriller"))
+        self.assertEqual(model.prompts[1]["last_styles"], {"Rosa": "soft"})
+        self.assertEqual(model.prompts[1]["genre"], "thriller")
+        plain = FakeModel([_reply("soft"), _reply()])
+        list(direct_rows(rows, plain, batch_size=1))
+        self.assertFalse({"last_styles", "genre"} & plain.prompts[1].keys())
+
+
 class NarrationDirectorTests(unittest.TestCase):
     """Check annotation validation, chapter memory and model lifetime."""
 

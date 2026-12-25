@@ -6,7 +6,7 @@ import re
 
 from .narration_delivery import line_style
 from .narration_memory import infer_speaker
-from .narration_rules import _ATTRIBUTION, _QUOTE, classify
+from .narration_rules import _ATTRIBUTION, _QUOTE, classify, cue_code
 
 _DOUBLE_QUOTE = re.compile(r'"[^"“”]+"|“[^"“”]+”')
 _QUOTE_MARK = re.compile(r'["“”]')
@@ -188,8 +188,32 @@ def _carry_over_chunks(chunks: list, styles: list[str | None]) -> list[str | Non
     return result
 
 
-def chunk_styles(chunks: list, continuity: bool = False) -> list[str | None]:
-    """Styles for chunks of an unreviewed chapter. None lets the engine read the rules from the text."""
+def _foreign_styles(chunks: list, code: str) -> list[str | None]:
+    """Each chunk's style in a language with its own rules. A chunk without a cue stays None."""
+    from .narration_languages import analyse, compose
+
+    styles: list[str | None] = [None] * len(chunks)
+    for group in _paragraphs(chunks):
+        texts = [compose(chunks[i].text) for i in group]
+        _, style, spans = analyse(" ".join(texts).strip(), code)
+        offset = 0
+        for i, text in zip(group, texts):
+            stop = offset + len(text)
+            if style != "neutral" and any(offset < right and stop > left for left, right in spans):
+                styles[i] = style
+            elif getattr(chunks[i], "region", "") in _GENTLE_REGIONS:
+                styles[i] = "soft"
+            offset = stop + 1
+    return styles
+
+
+def chunk_styles(chunks: list, continuity: bool = False, language: str | None = "English") -> list[str | None]:
+    """Styles for chunks of an unreviewed chapter. None lets the engine read the rules from the text.
+
+    Speakers are only named in English, so mood does not carry over in other languages.
+    """
+    if code := cue_code(language):
+        return _foreign_styles(chunks, code)
     styles = dialogue_styles([c.text for c in chunks], [c.paragraph_end for c in chunks])
     styles = [
         "soft" if getattr(chunk, "region", "") in _GENTLE_REGIONS

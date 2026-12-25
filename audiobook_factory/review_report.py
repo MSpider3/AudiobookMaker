@@ -198,6 +198,7 @@ def _plan(config: AudiobookConfig, entry: dict) -> list[dict[str, Any]]:
     owners: list[int] = []
     texts = _expand_chunks([c.text for c in chunks], config.max_len, float(config.pause), owners=owners)[0]
     overrides = chunk_store.resolve_overrides(chunk_store.edits_of(entry, config.max_len), texts)[0]
+    recorded = _recorded_plainly(config, chunks)
     plan = []
     for index, (text, owner) in enumerate(zip(texts, owners)):
         chunk = chunks[owner]
@@ -208,9 +209,21 @@ def _plan(config: AudiobookConfig, entry: dict) -> list[dict[str, Any]]:
             "row_id": chunk.row_id if reviewed else "",
             "speaker": speakers.get(chunk.row_id, "") if reviewed else "",
             "style": chunk.style if reviewed else "",
-            "neutral": _neutral(directed[owner]) and (not reviewed or _neutral(chunk.style)),
+            "neutral": _neutral(directed[owner]) and (not reviewed or _neutral(chunk.style)) and recorded[owner],
         })
     return plan
+
+
+def _recorded_plainly(config: AudiobookConfig, chunks: list) -> list[bool]:
+    """False per chunk that the voice palette reads with a recording other than neutral."""
+    if config.voice_palette:
+        from audiobook_factory import voice_palette
+
+        try:
+            return [Path(v[0]).stem == "neutral" for v in voice_palette.line_references(config, chunks)]
+        except OSError as exc:  # recordings gone: judge by the directed styles only
+            logger.debug("Voice palette not readable for the review report: %s", exc)
+    return [True] * len(chunks)
 
 
 def _clip_flags(temp_dir: str, num: int, plan: list[dict]) -> dict[int, list[str]]:
@@ -354,6 +367,31 @@ def _worst(chapters: list[dict], files: list[dict]) -> list[str]:
     return out[:_WORST_LIMIT]
 
 
+def _revisions(entries: list[dict]) -> str:
+    """One line when chapters of one model were spoken by different revisions of it, else ""."""
+    spoken: dict[str, dict[str, list[str]]] = {}
+    for entry in entries:
+        model, _, commit = str(entry.get("model_revision") or "").rpartition("@")
+        if model:
+            spoken.setdefault(model, {}).setdefault(commit[:8], []).append(str(entry.get("num")))
+    return "; ".join(
+        f"{model} changed between chapters: " + ", ".join(
+            f"revision {commit} spoke chapter(s) {', '.join(nums)}" for commit, nums in found.items())
+        for model, found in spoken.items() if len(found) > 1
+    )
+
+
+def _palette_rows(folder: str) -> list[tuple[str, str, str]]:
+    """The saved comparison of the palette recordings with neutral.wav (see ``voice_palette.compare``)."""
+    try:
+        with open(os.path.join(folder, "voice", "palette_scores.json"), encoding="utf-8") as fh:
+            saved = json.load(fh)
+        return [(name, f"{v['score']:.2f}", "may be another speaker" if v["score"] < v["floor"] else "fine")
+                for name, v in saved.items()]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
 def build_report(folder: str, progress_path: str = "") -> dict[str, Any]:
     """Everything the report shows, for the book in *folder*.
 
@@ -379,10 +417,14 @@ def build_report(folder: str, progress_path: str = "") -> dict[str, Any]:
     done = sum(c["status"] == "completed" and not c["no_audio"] for c in chapters)
     failed = sum(c["status"] == "failed" for c in chapters)
     total = book["seconds"] if book else sum(c["seconds"] or 0 for c in chapters)
+    mixed, palette = _revisions(entries), _palette_rows(folder) if config.voice_palette else []
+    worst = ([mixed] if mixed else []) + [f"{name} {verdict} (voice similarity {score} with neutral.wav)"
+                                          for name, score, verdict in palette if verdict != "fine"]
     return {
         "title": config.book_title, "chapters": chapters, "files": files, "combined": book,
+        "palette": palette,
         "done": done, "failed": failed, "missing": len(chapters) - done - failed,
-        "seconds": total, "places": sum(len(c["places"]) for c in chapters), "worst": _worst(chapters, files),
+        "seconds": total, "places": sum(len(c["places"]) for c in chapters), "worst": (worst + _worst(chapters, files))[:_WORST_LIMIT],
     }
 
 
@@ -463,6 +505,8 @@ def render(data: dict) -> str:
         f"<h2>Look at these first</h2><ul>{worst}</ul>"
         f"<h2>Chapters</h2>{''.join(map(_chapter_html, data['chapters']))}"
         f"<h2>Final files</h2>{_files_html(data)}"
+        + ("<h2>Voice recordings compared with neutral.wav</h2>"
+           + _table(("Recording", "Similarity", "Result"), data["palette"]) if data.get("palette") else "") +
         "<p>Loudness and peak are compared with this book's own settings, not with any shop's rules.</p>"
         "</body></html>"
     )

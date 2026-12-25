@@ -202,4 +202,6 @@ class TestDialogueDelivery:
 
     def test_off_and_non_english_keep_the_chosen_speed(self, kokoro):
         assert self._speed("angry", speed=1.2) == 1.2
-        assert self._speed("angry", language="French", tts_options={"dialogue_delivery": "directed"}) == 1.0
+        directed = {"dialogue_delivery": "directed"}
+        assert self._speed("angry", language="Hindi", tts_options=directed) == 1.0  # no cue rules
+        assert self._speed("angry", language="French", tts_options=directed) == pytest.approx(1.04)

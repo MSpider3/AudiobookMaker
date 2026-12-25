@@ -71,7 +71,7 @@ _RESTORE_SLOTS: tuple[str, ...] = (
     "chapter_panel", "selected_chapters", "all_choices", "json_selected",
     "use_narration_script", "narration_file", "narration_settings",
     "narration_pacing", "contextual_pronunciation", "emotional_continuity", "narration_mode", "reading_note",
-    "audio_repair", "room_tone", "voice_polish",
+    "audio_repair", "room_tone", "voice_polish", "extended_pronunciation",
 )
 
 
@@ -566,6 +566,7 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
             "narration_file": gr.update(value=None),
             "narration_settings": narration,
             **{key: flag(key) for key in ("narration_pacing", "contextual_pronunciation", "emotional_continuity")},
+            "extended_pronunciation": flag("extended_pronunciation"),
             "narration_mode": gr.update(value=_PRESET_CUSTOM),   # the file stores settings, not a style
             "audio_repair": flag("audio_repair"),
             "room_tone": gr.update(value=shared._one_of(saved("room_tone"), _VALID_ROOM_TONE_MODES, base.room_tone)),

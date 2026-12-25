@@ -124,7 +124,9 @@ def _directed_styles(config: AudiobookConfig, chunks: list) -> list[Direction | 
         styles = [chunk.style for chunk in chunks]
     else:
         from audiobook_factory.narration_continuity import chunk_styles
-        styles = chunk_styles(chunks, getattr(config, "emotional_continuity", False))
+        # An engine without delivery in this language keeps the English reading, and so its cache keys.
+        language = config.language if takes_style(name, config.language) else "English"
+        styles = chunk_styles(chunks, getattr(config, "emotional_continuity", False), language)
     if stresses_words(name):
         styles = [with_emphasis(style, c.text, c.emphasis) for style, c in zip(styles, chunks)]
     return styles if any(styles) else None
@@ -250,6 +252,7 @@ def _plan_chapter_chunks(config: AudiobookConfig, chapter: ExtractedChapter) -> 
         narration_pacing=getattr(config, "narration_pacing", False),
         narration_cues=getattr(chapter, "narration_cues", None),
         source_text=chapter.text,
+        language=config.language,
     )
     return text, sentences, chunks
 
@@ -280,7 +283,10 @@ def _prepare_speech_text(text: str, config: AudiobookConfig, *, contextual: bool
         text = _apply_pronunciation(text, config.pronunciation_map)
     if contextual and (config.contextual_pronunciation or config.narration_dictionary):
         from .narration_pronunciation import resolve_pronunciation
-        text = resolve_pronunciation(text, config.language, config.narration_dictionary)
+        text = resolve_pronunciation(
+            text, config.language, config.narration_dictionary,
+            extended=config.contextual_pronunciation and config.extended_pronunciation,
+        )
     if getattr(config, "normalize_speech_text", True):
         try:
             from audiobook_factory.speech_text import normalize_for_speech

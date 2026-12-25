@@ -432,6 +432,18 @@ def _as_wav_bytes(audio: bytes | str, chunk_index: int) -> bytes:
     return data
 
 
+def _check_hints(config: AudiobookConfig, text: str) -> dict[str, bool]:
+    """``{"expressive": True}`` for a line directed or recorded as soft, tense, angry or projected."""
+    from audiobook_factory.narration_delivery import current_directions, line_style
+
+    scoped = current_directions()
+    style = scoped.get(text) if isinstance(scoped, dict) else scoped
+    if "directed" in (getattr(config, "tts_options", None) or {}).values():
+        style = line_style(style if style is None or isinstance(style, str) else style[0], text)
+    voice = (config.voice_file, "", b"") if getattr(config, "voice_palette", "") else None
+    return {} if _spoken_plainly(style, voice) else {"expressive": True}
+
+
 def _verify_and_repair(
     provider: BaseTTSProvider,
     verifier: "ChunkVerifier",
@@ -454,7 +466,8 @@ def _verify_and_repair(
     Raises:
         RuntimeError: If every attempt produced no usable audio at all.
     """
-    verdict = verifier.check(text, audio, duration, device=device)
+    hints = _check_hints(config, text)
+    verdict = verifier.check(text, audio, duration, device=device, **hints)
     if verdict.ok:
         return audio, duration, None
 
@@ -481,7 +494,7 @@ def _verify_and_repair(
             continue
         finally:
             provider.config = config
-        new_verdict = verifier.check(text, new_audio, new_duration, device=device)
+        new_verdict = verifier.check(text, new_audio, new_duration, device=device, **hints)
         if new_verdict.ok:
             return new_audio, new_duration, None
         if new_verdict.score < best[0]:
@@ -560,7 +573,10 @@ def _synthesize_takes(
         flags = report["flags"]
         score = 0.0
         if verifier is not None and verifier.enabled:
-            verdict = verifier.check(text, data, duration, device=device)
+            hints = _check_hints(config, text)
+            if getattr(verifier, "mode", "") == "difficult":
+                hints["transcribe"] = True  # several takes: the line was worth a closer look
+            verdict = verifier.check(text, data, duration, device=device, **hints)
             if verdict.score >= _FATAL_VERDICT_SCORE:
                 failures[take] = verdict.reason
                 path.unlink(missing_ok=True)

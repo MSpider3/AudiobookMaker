@@ -54,6 +54,7 @@ _VERIFY_CHOICES: tuple[tuple[str, str], ...] = (
     ("Off", "off"),
     ("Duration check (free)", "duration"),
     ("Whisper transcript check (slower, ~2 GB VRAM)", "asr"),
+    ("Whisper check of difficult chunks only (much cheaper on long books, ~2 GB VRAM)", "difficult"),
 )
 _ASR_MODELS: tuple[str, ...] = (
     "openai/whisper-large-v3-turbo",

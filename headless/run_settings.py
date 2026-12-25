@@ -51,6 +51,7 @@ _VALUE_FLAGS: tuple[tuple[str, str], ...] = (
     ("batch_size", "batch_size"),
     ("gpu_count", "gpu_count"),
     ("verify", "verify_chunks"),
+    ("extended_pronunciation", "extended_pronunciation"),
     ("min_voice_similarity", "verify_min_voice_similarity"),
     ("footnotes", "footnotes"),
     ("contextual_pronunciation", "contextual_pronunciation"),
@@ -74,6 +75,7 @@ _SWITCH_FLAGS: tuple[tuple[str, str, bool], ...] = (
     ("retail_check", "retail_check", True),
     ("review_report", "review_report", True),
     ("verify_voice", "verify_voice", True),
+    ("no_series_dictionary", "series_dictionary", False),
 )
 
 # Settings allowlist for the progress JSON (BUG-R4-C1-A4-H1).

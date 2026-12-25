@@ -17,6 +17,7 @@ from .narration_continuity import carried_styles, turn_speakers
 from .narration_delivery import Direction
 from .narration_plan import plan
 from .narration_render import validate_rows
+from .narration_rules import classify, cue_code
 from .narration_timing import region_gaps
 from .text_extractor import ExtractedChapter
 
@@ -56,15 +57,20 @@ def read_book_script(path: str | Path) -> list[dict]:
     return rows
 
 
-def _chapter_rows(num: int, chapter: ExtractedChapter, english: bool, continuity: bool) -> list[dict]:
-    """Rows of one chapter with its markup cues, speakers and (optionally) fading moods."""
-    rows = plan(chapter.text if (chapter.text or "").strip() else " ".join(chapter.sentences or []))
+def _chapter_rows(num: int, chapter: ExtractedChapter, language: str, continuity: bool) -> list[dict]:
+    """Rows of one chapter with its markup cues, speakers and (optionally) fading moods.
+
+    Speakers and moods are read in English only.
+    """
+    english = language.lower().split("-")[0] in ("english", "en", "eng")
+    cued = english or cue_code(language) is not None
+    rows = plan(chapter.text if (chapter.text or "").strip() else " ".join(chapter.sentences or []), language)
     counts = Counter(r["text"] for r in rows)
     result = []
     for i, source in enumerate(rows):
         text = source["text"]
         row = dict(source, chapter=num, id=f"{num}:{source['id']}")
-        if not english:
+        if not cued:
             row["style"] = "neutral"
         cues = chapter.narration_cues
         if counts[text] == 1 and text in cues:
@@ -75,7 +81,7 @@ def _chapter_rows(num: int, chapter: ExtractedChapter, english: bool, continuity
                 row["emphasis"] = spans
             if region:
                 row["region"] = region[0]
-                if english and region[0] in ("thought", "letter") and row["style"] == "neutral":
+                if cued and region[0] in ("thought", "letter") and row["style"] == "neutral":
                     row["style"] = "soft"
         result.append(row)
     region_gaps(result)
@@ -93,8 +99,7 @@ def _chapter_rows(num: int, chapter: ExtractedChapter, english: bool, continuity
 def book_rows(tasks: list[tuple[int, ExtractedChapter]], language: str = "English",
               *, continuity: bool = False) -> list[dict]:
     """Generate chapter-scoped anchors from the actual extraction, excluding credits."""
-    english = language.lower().split("-")[0] in ("english", "en", "eng")
-    return [row for num, chapter in tasks for row in _chapter_rows(num, chapter, english, continuity)]
+    return [row for num, chapter in tasks for row in _chapter_rows(num, chapter, language, continuity)]
 
 
 def validate_book(tasks: list[tuple[int, ExtractedChapter]], edits: list[dict],
@@ -131,8 +136,10 @@ def validate_book(tasks: list[tuple[int, ExtractedChapter]], edits: list[dict],
         # Only a tag before the quote could have read as narration then.
         older = (row["role"] == "dialogue" and edit.get("role") == "narration"
                  and not row["text"].startswith(('"', "“", "‘", "'")))
-        if older:
-            row["role"] = "narration"
+        # Scripts exported before this language had its own rules carry the role the English rules gave.
+        was_english = cue_code(language) is not None and edit.get("role") == classify(row["text"])[0]
+        if older or was_english:
+            row["role"] = edit["role"]
         elif edit.get("role", row["role"]) != row["role"]:
             raise ValueError(f"Cannot change source role at {row['id']}")
         for key in ("locked", "character_id"):

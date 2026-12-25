@@ -11,13 +11,13 @@ python -m audiobook_factory.narration_plan chapter.html > chapter.jsonl
 python -m unittest discover -s tests -p test_narration_plan.py
 ```
 
-Use UTF-8 English text with blank lines between paragraphs. Put chapter headings and `***` scene dividers on their own paragraphs. The preview prints one JSON object per spoken paragraph. It keeps dialogue and attribution together. The speaking verbs and words beside them suggest a style (see the table below). Conflicting styles fall back to neutral.
+Use UTF-8 text (English, or add `--language` for [another language with cue rules](#other-languages)) with blank lines between paragraphs. Put chapter headings and `***` scene dividers on their own paragraphs. The preview prints one JSON object per spoken paragraph. It keeps dialogue and attribution together. The speaking verbs and words beside them suggest a style (see the table below). Conflicting styles fall back to neutral.
 
 Each ID combines a digest of trimmed text with its occurrence number within this input. Inserting identical paragraphs can renumber duplicates. The pause is a target total gap in milliseconds. A scene divider replaces the normal gap and never becomes speech.
 
 ## What the built-in rules read
 
-English only. Anything unclear stays neutral. The rules run without a model. None of this has been judged by a listener on a real engine yet.
+English, and [Spanish, French, German, Italian and Portuguese](#other-languages). Anything unclear stays neutral. The rules run without a model. None of this has been judged by a listener on a real engine yet.
 
 | Style | Speaking verbs | Words right beside the verb |
 |---|---|---|
@@ -29,6 +29,40 @@ English only. Anything unclear stays neutral. The rules run without a model. Non
 Verbs such as said, asked, told, added, continued, went on, remarked and explained only show who spoke. “Not angrily”, “she called her mother” or “the man who screamed” give no style. Words inside the quotation are never read as instructions. A shout said angrily is angry.
 
 A script exported by an older version still loads. Some of its lines may say `narration` where a new export says `dialogue`.
+
+## Other languages
+
+The book's language setting (`--language`, or the language box) picks the rules. Spanish, French, German, Italian and Portuguese books get the same four styles, only from a speaking verb beside the speech, with or without a manner word. Nobody who speaks these languages has checked the word lists, and none of it has been listened to on a real engine.
+
+| Language | soft | tense | angry | projected |
+|---|---|---|---|---|
+| Spanish | susurró, murmuró, musitó | suplicó, balbuceó, tartamudeó | gruñó, espetó, bramó | gritó, chilló, vociferó |
+| French | chuchota, murmura, souffla | supplia, implora, balbutia, bégaya | gronda, grogna, siffla | cria, hurla, s'écria |
+| German | flüsterte, murmelte, hauchte | flehte, stammelte, stotterte | knurrte, zischte, fauchte, fuhr … an | schrie, rief, brüllte |
+| Italian | sussurrò, mormorò, bisbigliò | supplicò, implorò, balbettò | ringhiò, sibilò, sbottò | gridò, urlò, strillò |
+| Portuguese | sussurrou, murmurou, cochichou | implorou, suplicou, gaguejou | rosnou, sibilou, ralhou | gritou, berrou, bradou |
+
+Manner words such as "en voz baja", "à voix basse", "leise", "sottovoce" or "baixinho" count when a speaking verb is there too. The other past and present forms that novels use are included.
+
+Read as speech: « », “ ”, "…" and ‘ ’; in German also „ “, ‚ ‘ and » «; in Spanish, French, Italian and Portuguese also a paragraph that opens with a dash, with the tag after a second dash (or, in French, after a comma: "— Viens, dit-il."). Beside or after speech the tag must start with its verb. A negation, "the wind whispered", a German "rief an" (a phone call) or anything else unclear stays neutral.
+
+What changes for these books:
+
+- With narration pacing on, or a reviewed script, dash, „ “ and « » speech (and speech after "Ana dijo:") is now dialogue. Dialogue followed by dialogue pauses 0.3 s where it paused 0.7 s. The rapid-talk 0.2 s pause and the cut-off pause are still English-punctuation only.
+- Exported scripts carry these styles, and thoughts and letters are marked soft. Older scripts still load and keep their old roles and styles.
+- Speakers are not named and mood does not carry over (both are English only).
+- A voice-style folder (below) picks its recordings by these cues.
+
+Which engines can use a cue depends on the engine, not on the rules:
+
+| Engine | Languages that are directed |
+|---|---|
+| Chatterbox | English, Spanish, French, German, Italian, Portuguese |
+| Kokoro (pace only) | English, Spanish, French, Italian, Portuguese |
+| IndexTTS (emotion vectors) | English, Spanish |
+| Qwen, Breeze, VoxCPM2, Fish, Higgs, Kitten | English only. Their instructions and tags are English, and their documentation does not say these work with other languages (Fish and Higgs document multilingual speech only) |
+
+F5-TTS does not speak any of the five. Stress from italics stays with Fish and Kitten, so it is English only.
 
 ## Pauses
 
@@ -75,7 +109,7 @@ One choice sets how the book is read. In the web page, pick **Reading style** on
 | `expressive` | on | on | on | on | |
 | `studio` | on | on | on | on | Whisper transcript check, review report, [audio repair and light voice polish](#studio-sound) |
 
-The engine's own delivery is **Emotion source → directed** on IndexTTS, and **Dialogue delivery → directed** on the other engines that have it (see [Delivery for each engine](#delivery-for-each-engine)). It works for English books. With another engine, model or language, the rest of the style still applies and you are told so. An emotion source you set yourself (for example IndexTTS `script`, or your own emotion vector) is kept. `classic` and `natural` turn delivery off only if it was `directed`.
+The engine's own delivery is **Emotion source → directed** on IndexTTS, and **Dialogue delivery → directed** on the other engines that have it (see [Delivery for each engine](#delivery-for-each-engine)). It works for English books, and for some engines in [other languages](#other-languages). With another engine, model or language, the rest of the style still applies and you are told so. An emotion source you set yourself (for example IndexTTS `script`, or your own emotion vector) is kept. `classic` and `natural` turn delivery off only if it was `directed`.
 
 Your own command-line flags win over the style, and the style wins over the saved settings file. The style itself is not saved, only the settings it changed, so a restored progress file shows **Custom**. Only `studio` changes the chunk check, the review report, audio repair and voice polish (not room tone); picking another style afterwards leaves them as they are.
 
@@ -83,7 +117,7 @@ The expressive parts have not been judged by ear as a whole on a real engine. Li
 
 ## Delivery for each engine
 
-The narrator stays the same on every line: no engine switches speaker, recording or voice for a style. Delivery is off by default, works for English books only, and leaves neutral lines and narration as they were. Turn it on with a reading style (`expressive`, `studio`), with **Dialogue delivery → directed** (IndexTTS: **Emotion source → directed**), or with `"dialogue_delivery": "directed"` in `tts_options`.
+The narrator stays the same on every line: no engine switches speaker, recording or voice for a style. Delivery is off by default, works for English books (and [some engines in other languages](#other-languages)), and leaves neutral lines and narration as they were. Turn it on with a reading style (`expressive`, `studio`), with **Dialogue delivery → directed** (IndexTTS: **Emotion source → directed**), or with `"dialogue_delivery": "directed"` in `tts_options`.
 
 | Engine | What a styled line uses | Not possible |
 |---|---|---|
@@ -124,6 +158,27 @@ An ornament line is a paragraph holding only marks such as `* * *`, `***`, `#`, 
 
 Matching is conservative. The planner aligns source and speech paragraphs in order when the paragraph count stays the same. Scene gaps can survive substitutions on either side. Emphasis follows whole-token expansions and whitespace changes during packing. Duplicate paragraphs, ambiguous edits and changed paragraphs over 500 tokens may lose emphasis. Keep paragraph boundaries intact in pronunciation rules. The pipeline does not reinsert removed content. Existing exports need fresh extraction to recover markup.
 
+## The director from the normal command
+
+Add `--director-model` and a small local AI model reads the chosen chapters before anything is spoken, then the book is spoken from its notes. It needs `llama-cpp-python` and an instruction model in GGUF form. It works for English books.
+
+```sh
+python cli.py --book book.epub --voice-file narrator.wav \
+    --director-model /path/to/instruct.gguf --narration-mode expressive --genre thriller
+```
+
+- The model runs in its own process and is closed before the voice engine loads. On a CPU a whole book can take hours. If you stop it, run the same command again and it continues.
+- The notes are saved as `director_script.jsonl` in the output folder. You can edit it like any [reviewed script](narration-local.md#edit-and-rerun). Keep each row's `chapter`, `id`, `text`, `role` and order.
+- A later run uses the saved notes without loading the model. A chapter is read again only if its text, the model file, `--genre` or a switch to or from a VoiceDesign model changes it. What you edited in a line is kept, and a line marked `"locked": true` is kept whole. Rows you edited in the progress JSON instead stop the run; `--no-narration-script` drops them. If an edited line is no longer in the book, the old script is first copied to `director_script.jsonl.1.bak`. Delete `director_script.state.json` only if you want every saved line treated as your own.
+- The director's styles and stressed words are heard only with the engine's [dialogue delivery](#delivery-for-each-engine) on, for example with `--narration-mode expressive`. It is never switched on for you. Its pauses and extra takes apply either way, as with any reviewed script. Stressed words are only spoken differently by engines that can stress a word.
+- Besides style, the director may note one or two words to stress, mark a thought, letter, poem or quotation, and ask for two takes at a turning point (at most about 2 lines in 100, never with VoiceDesign). Stress and regions already set by the book are kept. Anything it writes that does not fit is ignored.
+- `--genre` is a short hint such as `romance` or `nonfiction`. Only the director reads it.
+- If `llama-cpp-python` or the model file is missing or broken, the model stops, or it fails to answer more than half of the requests, the run ends before any speech.
+- `--dry-run` says whether the model would run, without loading it. `--preview-passages` works too: the chosen chapters are read by the director first, and the notes are reused by the full run.
+- It cannot be combined with `--narration-script`, `--export-narration-script`, `--embed-cover-only` or `--update-tags-only`. If the progress JSON holds your own reviewed script, add `--no-narration-script` to replace it.
+
+The notes of a real model have not been judged by ear. Read the script and listen to one chapter first.
+
 ## Reviewed continuity
 
 Run the director on a chapter-anchored export, review its result and use that JSONL for generation. The rules pass runs without a model. The optional GGUF pass requires `llama-cpp-python` and a local instruction model with a suitable chat template. Choose one pass.
@@ -134,6 +189,8 @@ python -m audiobook_factory.narration_director book.jsonl directed.jsonl --model
 ```
 
 A model pass over a whole book can take hours on a CPU. Each reply is saved beside the output in `directed.jsonl.partial`, so after an interruption run the same command again and it continues where it stopped. The file is removed when the pass finishes. At the end the command prints how many requests it made and how many failed. Rows with no usable answer keep their rule-based style.
+
+To get the same extra notes from this command, add `--extra-notes` (and `--genre TEXT` if you like) for a chapter-anchored export. `--no-takes` leaves out second takes. Without these options the model is asked for styles only, as before.
 
 ### Scenes and summaries
 
@@ -214,6 +271,8 @@ Styles come from your reviewed rows. Chapters without reviewed rows use the buil
 
 In a reviewed book, changing one recording or transcript remakes only the lines that use it. In other books, a chapter that uses the changed file is remade in full. Turning voice styles on or off remakes finished chapters. With **Voice consistency check** on, a warning names any recording that sounds like a different speaker than `neutral.wav`. It does not stop the run.
 
+When the speaker-similarity model is already on this computer (or `--verify-voice` is on), each recording is compared with `neutral.wav`, and one that may be another person or is very poor is named with its score. It never stops the run, the review report lists the scores, and nothing is downloaded only for this. The limit has not been tested on real recordings.
+
 ## Pronunciation settings
 
 Enable `--contextual-pronunciation` on the CLI or set `"contextual_pronunciation": true` in the settings JSON to use conservative English rules for contexts such as “lead pipe” and “they will lead”. A nonempty `narration_dictionary` also invokes the resolver. Keep the entries in a JSON list and pass it with `--narration-dictionary series.json`. Use the same file for every volume of a series, and repeat the option to add a book's own list: `--narration-dictionary series.json --narration-dictionary book.json`. The files replace the dictionary saved with the book. You can also add entries to the progress JSON's `settings` object or the generation API's `config` object.
@@ -238,6 +297,24 @@ Enable `--contextual-pronunciation` on the CLI or set `"contextual_pronunciation
 Matching is literal, case-insensitive and respects word boundaries. Use an exact locale, a base language such as `en`, or `*`. An optional `context` is a literal phrase containing the term exactly once. Optional `sense` is a label. Approval controls eligibility and locking requires approval. Set `confidence` between 0 and 1. Source precedence is locked entries, series, book and user at the same priority, English rules, then approved AI entries. At equal priority, a more specific locale or matching context can win. Equally ranked conflicting renderings leave the original span intact.
 
 The existing `pronunciation_map` runs first. A row's `spoken_text` takes the place of dictionary and contextual resolution for that row. The map and normal speech normalization still apply. These settings affect speech while keeping the source text for display.
+
+### Series dictionary
+
+With contextual pronunciation on and a series name set, a file called `<series name>.dictionary.json` is used by itself. It has the same format as `--narration-dictionary`. It is looked for next to the book file, then in the folder that holds your book folders (normally `audiobook_output/`), and nowhere else; capitals in the name do not matter. On the web page the uploaded book is a copy, so put the file in `audiobook_output/`. One line says it was used and how many approved entries it has. Unapproved entries are ignored, your own dictionary entry for the same word wins, and a broken file is reported and skipped. If using it would throw away speech already made for this book, it is not applied and the chapters are named; redo them to apply it. A later run of the book takes these entries from the file as it is then; if the file is not found, the ones saved with the book are kept. `--no-series-dictionary` switches it off and leaves the file's entries out.
+
+### Extra two-way words (off by default)
+
+`--extended-pronunciation` (web page: **Extra pronunciation rules**), together with contextual pronunciation, also handles clear cases of *tear, bow, live, close, minute, wound, row, sow, dove, bass, desert* and the noun *refuse*. Only the less usual sense is respelled for the engine (for example "tare the paper"), subtitles keep your spelling, and the transcript check accepts either. Anything unclear is left as written. *Object, present, record* and *content* differ only in stress, which respelling cannot steer, so they are not changed. None of the respellings has been heard on a real engine yet.
+
+## Checking chunks
+
+`--verify difficult` (web page: **Check each chunk**) gives every chunk the free duration check and runs Whisper only on the risky ones: a dictionary pronunciation or an invented built-in respelling was applied (one that is an ordinary word, such as “red” or “led”, does not count by itself), the line is directed soft, tense, angry or projected, it has several takes, it is very short, or it holds several numbers or unusual names. The log says how many were checked. On a made-up 130,000-word novel this was about a quarter of the chunks and a tenth of the speech; a real book will differ. `--verify asr` still checks everything, and the Studio style keeps it.
+
+Lines meant to sound different (directed, or read with another voice recording) get a little more room in the length and voice-similarity checks. The review report already leaves them out of its level and pitch comparisons.
+
+## Model updates
+
+The book remembers which revision of the voice model spoke each chapter, when it can be read from the model cache on this computer. If a later run uses another revision, one warning names the chapters; the review report shows it too. Nothing is redone by itself: use `--redo` or `--force-reprocess`.
 
 ## Choosing takes on the web page
 

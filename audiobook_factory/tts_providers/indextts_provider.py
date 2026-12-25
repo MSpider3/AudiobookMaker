@@ -186,12 +186,12 @@ def _estimate_mel_token_bound(text: str) -> int:
     )
 
 
-def _close_angry_gaps(audio: Any, sample_rate: int, text: str) -> Any:
+def _close_angry_gaps(audio: Any, sample_rate: int, text: str, language: str = "English") -> Any:
     """Shorten the pauses the angry vector puts between words that belong together."""
     from audiobook_factory.narration_delivery import direction
     from audiobook_factory.voice_filters import _remove_silence
 
-    if direction(text)[0] != "angry":
+    if direction(text, language)[0] != "angry":
         return audio
     longest = _ANGRY_PAUSE_MS if _PUNCTUATION_RE.search(text) else _ANGRY_GAP_MS
     # Bursts from 20 ms count as sound, so a final "t" or "k" is never cut.
@@ -961,7 +961,7 @@ class IndexTTSProvider(BaseTTSProvider):
         if mode == "directed":
             from audiobook_factory.narration_delivery import index_emotion
 
-            directed = index_emotion(text) if code == "EN" else None
+            directed = index_emotion(text, code) if code in ("EN", "ES") else None
             if directed is None:
                 mode = "speaker"
         if mode != "speaker":
@@ -1153,5 +1153,6 @@ class IndexTTSProvider(BaseTTSProvider):
                 ) from exc
         audio, sample_rate = self._to_waveform(result)
         if "emo_vector" in kwargs and self._emotion_mode() == "directed":
-            audio = _close_angry_gaps(self.to_mono_float32(audio), sample_rate, kwargs["text"])
+            audio = _close_angry_gaps(self.to_mono_float32(audio), sample_rate, kwargs["text"],
+                                      self._language_code())
         return self.finish(audio, sample_rate, out_path, return_bytes)

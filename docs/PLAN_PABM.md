@@ -48,7 +48,7 @@ Each of the eight production stages should be independently executable, inspecta
 
 ## 2. Modes and settings
 
-The following are **planned** public presets, composed from independently configurable features. Classic is also called Fast in earlier proposals.
+The four reading styles are available as `--narration-mode` in the command line, `narration_mode` in the API and **Reading style** on the web page. The table is the original design; the paragraph below it says what each style switches on today. Classic is also called Fast in earlier proposals.
 
 | Capability | Classic | Natural | Expressive | Studio |
 |---|---|---|---|---|
@@ -65,11 +65,11 @@ The following are **planned** public presets, composed from independently config
 | Mastering | Existing | Optional | Optional | Configurable studio |
 | Preview and resume | Yes | Yes | Yes | Yes |
 
-Planned director modes are `off`, `rules`, and `full` (rules plus validated LLM annotations). Default remains `off` during development. A unified Performance setting is pending. Current opt-ins are `narration_pacing=True`, IndexTTS `tts_options.emotion_mode=directed`, Qwen CustomVoice, Fish, Higgs and Kitten 1.7B `tts_options.dialogue_delivery=directed`, and the standalone narration commands. Do not present the planned presets or hypothetical CLI flags as shipped.
+**What the styles do today.** Classic changes nothing. Natural turns on `narration_pacing` and `contextual_pronunciation`. Expressive adds `emotional_continuity` and the engine's own delivery of dialogue, where the engine has one. Studio adds the Whisper transcript check, the review report, `audio_repair` and light `voice_polish`; `room_tone` stays a separate choice. Every part can also be set alone, and a part set by hand wins over the style. Voice palettes, several takes and the AI director are chosen separately in every style, because each needs something from the user (recordings, time or a model file). There is no default style: a run without one behaves as before.
 
 ## 3. Original combined roadmap (Phases 0–16)
 
-Status legend: **Implemented** means scoped code exists with focused automated checks. **Partial** means a useful subset exists. **Pending** means the proposed work remains. All expressive synthesis and listening guarantees remain unverified on real models.
+Status legend: **Built** means the scope below exists with automated checks, and only real-engine runs, listening or an owner's decision remain. **Partial** means a useful subset exists. Nothing here says how the result sounds: only the points listed under Validation have been heard or measured on real models.
 
 | Phase | Scope | Checkpoint |
 |---|---|---|
@@ -98,7 +98,7 @@ Status legend: **Implemented** means scoped code exists with focused automated c
 - Prove delivery by ear with a representative 5–10 minute passage before extensive model-specific optimization. Compare standard Qwen, contextual pauses only, Qwen Base with three same-narrator references, IndexTTS existing script emotion, IndexTTS manually directed emotion, and best engine with timing/light mastering. Keep text, identity, settings and listening loudness consistent. Use blindness and repeat with a calm passage and long conversation.
 - Prefer neutral when directed output is less natural, inconsistent or tiring. Do not ship broad expressive defaults before spoken quality is demonstrated.
 
-**Checkpoint** — The nine-paragraph neutral and directed samples ran on Kaggle. Blind listener scores, a matched classic baseline and long-form acceptance remain outstanding.
+**Checkpoint** — One listener scored the first pair and the `81c6ebe` recordings. A 90-clip set from `13091b9` waits for the same listener, and a two-chapter story in all four reading styles is ready to be spoken on a GPU. Long-form acceptance remains outstanding.
 
 ### Phase 1 — Preserve manuscript structure
 
@@ -115,7 +115,7 @@ Store original text/markup and source coordinates, display/subtitle text and spe
 
 Do not automatically interpret every italic span as internal thought or every capitalized word as shouting. Avoid converting interruptions to ordinary commas before their function is recorded. Preserve chapter/spine reading order and exact coverage. Add fixtures for EPUB, HTML/XHTML, Markdown, PDF and other supported formats, front matter, chapter breaks, repeated paragraphs, nested markup and punctuation. Test Python/Rust parity when applicable.
 
-**Checkpoint:** EPUB/HTML scene transitions and emphasis are captured, with separate source cues on chapter extraction. HR/star dividers and em/i/strong/b offsets are supported. Alignment through speech normalization and packing is conservative. CSS-derived styling, precise rich source spans, all formatting and all other format/Rust paths are unfinished. Existing exports require fresh extraction. With the picture-text option on, text inside pictures and scanned pages is read from EPUB and PDF books in reading order. It has run only with a stand-in reader so far, not with real EasyOCR.
+**Checkpoint:** EPUB, HTML, Markdown, plain text, Word, ODT and PDF books keep scene breaks, emphasis, block quotations, letters, poems and whole-line thoughts as cues beside the spoken text. PDF cues come from fonts and indentation, so they are the least certain. Alignment through speech normalisation stays conservative: where a cue cannot be placed, it is dropped. MOBI follows the HTML path. CSS class names are not interpreted. Books extracted before this change need a fresh extraction. Text inside pictures and scanned pages is read from EPUB and PDF books in reading order; both known sentences were read correctly with real EasyOCR on Kaggle at `13091b9`.
 
 ### Phase 2 — Universal narration script
 
@@ -183,7 +183,7 @@ Initial *experimental* gap ranges, in milliseconds, require listening validation
 
 Current planner starts with 300 ms dialogue-to-dialogue, 700 ms ordinary paragraphs, 1500 ms after a recognized title and 2000 ms at scene breaks. Existing sentence and final chapter settings remain on the integrated pacing path. Compute added silence as `max(0, target - previous_trailing - next_leading)`. Preserve breaths, whispers, quiet consonants and intentional silences. Only trim confirmed padding after validation. Avoid random timing jitter and indiscriminate crossfades.
 
-**Checkpoint:** opt-in pacing is wired into existing chapter planning and multi-chunk previews. Near-digital edge silence is credited without removing samples. The measurement examines 600 ms windows and caps credit at 500 ms per edge. All-silent windows conservatively leave padding unchanged. Timeline uses adjusted gaps. Broader provider-aware segmentation and safe overlong-silence repair remain.
+**Checkpoint:** opt-in pacing covers dialogue turns, paragraphs, titles, scene breaks, hesitation, and the edges of letters, poems and thoughts, and credits near-digital silence that the engine already left. The measurement examines 600 ms windows and caps credit at 500 ms per edge. The timeline uses the adjusted gaps. Overlong silences inside speech are shortened by the optional audio repair. The pause values still need a listener on long passages.
 
 ### Phase 5 — Capability-based TTS delivery
 
@@ -201,7 +201,7 @@ Introduce a shared capability layer covering native emotion labels/vectors, inst
 
 Use current registry/provider implementation to validate exact availability and names. Keep same timbre/speaker for every character. Avoid injecting unsupported instructions into spoken text. Maintain retry ordering, cache correctness and batch efficiency. A provider that cannot express a cue still benefits from timing and punctuation.
 
-**Checkpoint:** explicit IndexTTS vectors (calm for soft, restrained anger/fear for tense, anger/surprise for projected) and Qwen 1.7B CustomVoice instructions are integrated, opt-in. Qwen Base, VoiceDesign, 0.6B and unsupported languages are not silently treated as instruction-capable. Both provider paths have CPU request tests. Native emotion does not guarantee whispering or acting quality. A shared capability registry and remaining provider adapters are pending.
+**Checkpoint:** `narration_delivery.py` holds one table of what each engine can do. IndexTTS gets emotion vectors; Qwen 1.7B CustomVoice, Breeze and VoxCPM2 (only without a transcript) get written instructions; Fish, Higgs and Kitten 1.7B get the tags their makers document; Chatterbox gets its own intensity value; Kokoro and F5-TTS get a small change of pace. Every other engine reads neutrally with the pauses. Real recordings exist for Qwen, IndexTTS, Higgs, Kitten and Fish. Fish produced unusable speech in that run, and its cause is not proven yet.
 
 ### Phase 6 — Same-narrator voice palette
 
@@ -282,7 +282,7 @@ Assemble in source order with acoustic gaps, timeline and lossless intermediates
 
 Room tone modes planned: off (initial default), auto (measured discontinuity), reference (clean recording), synthetic (matched low-level noise). Never add background noise universally. Optional later breath processing should first preserve naturally generated breaths, then leave appropriate breathing space, then experiment with genuine samples. Artificial breaths remain disabled by default. Never overlap unrelated spoken words.
 
-**Checkpoint:** standalone streaming WAV assembly credits edge silence, optionally loops a matching mono room tone into added gaps and caps its RMS/peak, and atomically replaces successful output. It requires matching clip sample rate/channel count. It does not trim, detect breaths or repair clicks. Automatic/synthetic room tone and adaptive gain/fade processing remain.
+**Checkpoint:** three optional steps work for every engine and are off by default. `audio_repair` mends clicks, shortens overlong silences and evens out sudden loudness changes between chunks. `room_tone=auto` fills added pauses with the recording's own quiet background instead of digital silence. `voice_polish=light` removes rumble, softens harsh s-sounds and evens the level a little. Subtitles follow the new lengths, and the encoded length is compared with the timeline. Artificial breaths, reference and synthetic room tone were left out on purpose. None of it has been heard on real speech.
 
 ### Phase 12 — Mastering and publishing
 
@@ -290,7 +290,7 @@ Proposed chain: verified speech → boundary/artifact repair → assembly/timeli
 
 Proposed presets: Original (minimal), Natural (preserve dynamics), Studio (controlled vocal processing), Mobile (clarity), Retail (distributor-specific), and Custom. Avoid fixed filter frequencies, heavy compression, or one noise floor for every voice. Measure RMS and LUFS separately. Verify loudness, peaks, noise, dynamic range, encoded duration, chapter division, cover, metadata, subtitles, and output formats. Check actual current distributor specifications before claiming compliance.
 
-**Checkpoint** — Reviewed books use the existing book encoder, tags, chapter and combined output, and source-text subtitle timeline. Standalone `--master` uses single-pass FFmpeg loudnorm targeting −18 LUFS and −2 dBTP. The review report measures length, loudness, true peak, chapter marks and tags of the encoded files. `--output-preset` offers phone, natural, archive and retail settings. `--update-tags-only` rewrites title, author, series, cover and chapter tags of finished files without speaking or re-encoding. Combined OGG books carry chapter marks and the book's own title. Configurable studio processing and distributor acceptance remain.
+**Checkpoint** — Reviewed books use the existing book encoder, tags, chapter and combined output, and source-text subtitle timeline. The review report measures length, loudness, true peak, chapter marks and tags of the encoded files, and an encoded chapter that came out short is an error. `--output-preset` offers phone, natural, archive and retail settings, and `voice_polish` is the studio processing. `--update-tags-only` rewrites title, author, series, cover and chapter tags of finished files without speaking or re-encoding. Combined OGG books carry chapter marks and the book's own title. Acceptance by a distributor can only be tested by submitting a book.
 
 ### Phase 13 — Smart caches and selective regeneration
 
@@ -331,13 +331,13 @@ For series, retain narrator profile, approved pronunciation, versioned character
 
 Automatically select diverse book passages with normal narration, different character dialogues, quiet emotional scenes, action, internal thoughts, difficult terms, scene transitions and long descriptions. Generate a three-to-five-minute representative preview, optionally approve or adjust, and use the existing sampler when practical. Full automation must remain possible.
 
-**Checkpoint:** `narration_rehearsal` prepares neutral and directed scripts with identical text, pauses, pronunciation and take settings, then optionally renders them in separate processes and randomizes A/B filenames with a separate key. Sample HTML, settings, and audition notebook are available. Timings include cold start. `--preview-passages [MINUTES]` picks varied passages from the whole book and speaks them into `<output>/preview/`; choosing 14 passages from 2.85 million characters took 3.6 s. The web page's Sampler tab fills its text box with about two minutes of such passages. A book whose every paragraph exceeds the length limit cannot be previewed. Calibrated longer listening studies remain.
+**Checkpoint:** `narration_rehearsal` prepares neutral and directed scripts with identical text, pauses, pronunciation and take settings, renders them in separate processes and randomizes A/B filenames with a separate key. `--preview-passages [MINUTES]` picks varied passages from the whole book and speaks them into `<output>/preview/` with the chosen reading style. On a Kaggle T4 it estimated 178 s and produced 197.8 s. Small preview chapters are spoken one by one, which took 1.59 s of work per second of audio against 0.32 for a normal chapter; batching across chapters touches the guarded scheduler and is left alone. The web page's Sampler tab fills its text box with such passages.
 
 ### Phase 15 — Interfaces and notebook workflows
 
 Headless program is the primary interface. Implement unified config/director mode and performance presets in current CLI, Python API, saved progress JSON, existing API/UI and notebook workflows. Allow editable scripts, per-row/take regeneration, preview approval, error reports and full-book production. Extend existing chunk editor as appropriate. A typical eventual workflow is input EPUB + narrator + optional performance preset + director settings + resume, followed by existing publishing. Do not introduce a separate app or prematurely commit to a hypothetical executable name.
 
-**Checkpoint** — CLI and Gradio export and accept reviewed scripts. API requests accept rows rather than a server-side script path. Saved progress restores them. The audition notebook defaults to CPU validation. Quality and output presets work in the CLI and the web page. An interactive take editor and persistent cross-notebook book workflows remain.
+**Checkpoint** — CLI, web page and API share the reading styles, studio sound, reviewed scripts, previews and quality presets. API requests accept rows rather than a server-side script path, and use each engine's recommended sampling for values a request leaves out. The Kaggle and Colab notebooks have fields for the reading style, a preview length and a reviewed script. The Chunks tab makes two or three takes of one chunk, plays them and puts the chosen one in the book. The whole path from upload to a chosen take was clicked through in Chrome with the test engine. Books on Kaggle and Colab resume from their saved progress folder.
 
 ### Phase 16 — Optimization and release review
 

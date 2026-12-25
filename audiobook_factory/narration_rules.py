@@ -1,4 +1,4 @@
-"""Deterministic paragraph-level delivery cues for English audiobooks."""
+"""Deterministic paragraph-level delivery cues; English here, other languages in ``narration_languages``."""
 
 from __future__ import annotations
 
@@ -107,13 +107,33 @@ def _cue_styles(clause: str) -> set[str]:
     return styles - {None}
 
 
-def classify(text: str) -> tuple[str, str]:
-    """Return the role and delivery style of one paragraph."""
+_CUE_LANGUAGES: dict[str, str] = {
+    name: code for code, names in {
+        "es": ("es", "spa", "spanish"), "fr": ("fr", "fra", "fre", "french"), "de": ("de", "deu", "ger", "german"),
+        "it": ("it", "ita", "italian"), "pt": ("pt", "por", "portuguese"),
+    }.items() for name in names
+}
+
+
+def cue_code(language: str | None) -> str | None:
+    """``es``, ``fr``, ``de``, ``it`` or ``pt`` for a book language with its own rules, else None."""
+    return _CUE_LANGUAGES.get((language or "").strip().lower().split("-")[0])
+
+
+def classify(text: str, language: str | None = "English") -> tuple[str, str]:
+    """Return the role and delivery style of one paragraph.
+
+    Languages without rules of their own are read by the English ones.
+    """
     paragraph = text.strip()
     if _SCENE_BREAK.fullmatch(paragraph):
         return "scene_break", "neutral"
     if _CHAPTER.fullmatch(paragraph):
         return "title", "neutral"
+    if code := cue_code(language):
+        from .narration_languages import analyse, compose
+
+        return analyse(compose(paragraph), code)[:2]
 
     quotes = list(_QUOTE.finditer(paragraph.replace("\n", " ")))
     if not quotes:

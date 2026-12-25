@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -18,6 +19,10 @@ from .narration_rules import STYLES
 logger = logging.getLogger(__name__)
 
 _MAX_TRANSCRIPT_BYTES = 64 * 1024
+# ECAPA-scale cosine. One person reading neutrally scores about 0.6 or more and two people under
+# about 0.25; soft or angry delivery by the same person scores in between, so warn only well below
+# the chunk check's 0.5. From published ECAPA behaviour, not yet measured on real palettes.
+_SAME_SPEAKER_FLOOR = 0.35
 _NAMES = frozenset(name for style in STYLES for name in (f"{style}.wav", f"{style}.txt", f"{style}.wav.txt"))
 
 
@@ -106,12 +111,12 @@ def line_references(config: AudiobookConfig, chunks: list) -> list[tuple[str, st
     else:
         from .narration_continuity import chunk_styles
 
-        styles = chunk_styles(chunks, config.emotional_continuity)
+        styles = chunk_styles(chunks, config.emotional_continuity, config.language)
     folder = Path(config.voice_palette)
     loaded: dict[Path, tuple[str, str, bytes]] = {}
     result = []
     for style, chunk in zip(styles, chunks):
-        wav = palette_file(folder, line_style(style, chunk.text))
+        wav = palette_file(folder, line_style(style, chunk.text, config.language))
         if wav not in loaded:
             loaded[wav] = str(wav), sidecar_words(wav), wav.read_bytes()
         result.append(loaded[wav])
@@ -123,27 +128,54 @@ def digest(voice: tuple[str, str, bytes]) -> str:
     return hashlib.sha256(voice[2]).hexdigest() + hashlib.sha256(voice[1].encode()).hexdigest()
 
 
-def compare(config: AudiobookConfig, log: Callable[[str], None] = logger.warning) -> None:
-    """Warn about a style recording that may be another speaker. Never blocks."""
+def _scores(folder: Path, others: list[Path], saved: dict, config: AudiobookConfig) -> dict:
+    """``{file name: {key, score, floor}}``; only recordings whose content changed are measured."""
     from . import voice_similarity
 
-    folder = Path(config.voice_palette)
-    others = [folder / f"{s}.wav" for s in STYLES if s != "neutral" and (folder / f"{s}.wav").is_file()]
-    if not others:
-        return
+    neutral_wav = (folder / "neutral.wav").read_bytes()
+    keys = {wav.name: hashlib.sha256(neutral_wav).hexdigest() + hashlib.sha256(wav.read_bytes()).hexdigest()
+            for wav in others}
+    found = {name: saved[name] for name, key in keys.items()
+             if isinstance(saved.get(name), dict) and saved[name].get("key") == key}
+    missing = [wav for wav in others if wav.name not in found]
+    # Never download only for this; verify_voice needs the model anyway.
+    if not missing or not (config.verify_voice or voice_similarity.available()):
+        return found
     model = voice_similarity.VoiceSimilarity("cpu")
     try:
         neutral = model.embed(*sf.read(str(folder / "neutral.wav"), dtype="float32"))
-        floor = model.floor(config.verify_min_voice_similarity)
-        for wav in others:
-            score = model.similarity_to(neutral, *sf.read(str(wav), dtype="float32"))
-            if score < floor:
-                log(f"⚠ Voice palette: {wav.name} may be a different speaker than neutral.wav "
-                    f"(similarity {score:.2f}, expected {floor:.2f}).")
-    except Exception as exc:
-        log(f"⚠ Voice palette: could not compare the recordings ({exc}).")
+        floor = model.floor(_SAME_SPEAKER_FLOOR)
+        for wav in missing:
+            score = float(model.similarity_to(neutral, *sf.read(str(wav), dtype="float32")))
+            found[wav.name] = {"key": keys[wav.name], "score": score, "floor": floor}
     finally:
         model.close()
+    return found
+
+
+def compare(config: AudiobookConfig, log: Callable[[str], None] = logger.warning) -> None:
+    """Warn about a style recording that may be another speaker. Never blocks."""
+    folder = Path(config.voice_palette)
+    others = [folder / f"{s}.wav" for s in STYLES if s != "neutral" and (folder / f"{s}.wav").is_file()]
+    cache = Path(config.output_dir) / "voice" / "palette_scores.json"
+    try:
+        saved = json.loads(cache.read_text(encoding="utf-8")) if cache.is_file() else {}
+    except (OSError, ValueError):
+        saved = {}
+    try:
+        cache.unlink(missing_ok=True)  # the report must not show recordings of an earlier palette
+        if not others:
+            return
+        found = _scores(folder, others, saved if isinstance(saved, dict) else {}, config)
+        for name, result in found.items():
+            if result["score"] < result["floor"]:
+                log(f"⚠ Voice palette: {name} may be a different speaker than neutral.wav, or a very poor "
+                    f"recording (similarity {result['score']:.2f}, expected {result['floor']:.2f}).")
+        if found:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(found), encoding="utf-8")
+    except Exception as exc:
+        log(f"⚠ Voice palette: could not compare the recordings ({exc}).")
 
 
 def stash(config: AudiobookConfig, log: Callable[[str], None]) -> AudiobookConfig:

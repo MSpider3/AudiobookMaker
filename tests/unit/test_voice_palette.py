@@ -94,6 +94,15 @@ def test_each_line_uses_the_recording_of_its_style(tmp_path, calls):
             assert ref == (folder / f"{words.split()[-1]}.wav").read_bytes()
 
 
+def test_a_spanish_line_uses_the_recording_of_its_style(tmp_path):
+    from audiobook_factory.chunk_planner import plan_chunks
+
+    config = _config(tmp_path, language="Spanish", voice_palette=str(_palette(tmp_path / "narrator")))
+    chunks = plan_chunks("La puerta se abrió.\n\n—Ven aquí —susurró Ana.", None, 300, 0.5, 1.2)
+    used = [Path(path).name for path, _words, _wav in voice_palette.line_references(config, chunks)]
+    assert used == ["neutral.wav", "soft.wav"]
+
+
 def test_missing_styles_fall_back_to_neutral(tmp_path, calls):
     folder = _palette(tmp_path / "palette", ("neutral",))
     (folder / "shouting.wav").write_bytes(b"unknown files are ignored")
@@ -149,7 +158,7 @@ def test_verification_repair_uses_the_line_reference(tmp_path, calls, monkeypatc
 
     seen: set[str] = set()
 
-    def check(self, text, audio, duration, device=None):
+    def check(self, text, audio, duration, device=None, **hints):
         if text not in seen:
             seen.add(text)
             return ChunkVerdict(False, "bad", 1.0)
@@ -332,12 +341,67 @@ def test_different_speaker_is_reported_and_does_not_block(tmp_path, monkeypatch,
             pass
 
     monkeypatch.setattr(voice_similarity, "VoiceSimilarity", Fake)
+    monkeypatch.setattr(voice_similarity, "available", lambda: True)
     folder = _palette(tmp_path / "palette", ("neutral", "soft"))
 
     with caplog.at_level(logging.WARNING):
         voice_palette.compare(_config(tmp_path, voice_palette=str(folder)))
 
     assert "soft.wav" in caplog.text and "different speaker" in caplog.text
+
+
+def test_recordings_are_measured_once_and_never_downloaded_for_this(tmp_path, monkeypatch, caplog):
+    from audiobook_factory import review_report, voice_similarity
+
+    loads = []
+
+    class Fake:
+        def __init__(self, device):
+            loads.append(device)
+
+        def embed(self, wav, sr):
+            return 1.0
+
+        def similarity_to(self, reference, wav, sr):
+            return 0.6
+
+        def floor(self, configured):
+            return configured
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(voice_similarity, "VoiceSimilarity", Fake)
+    monkeypatch.setattr(voice_similarity, "available", lambda: False)
+    config = _config(tmp_path, voice_palette=str(_palette(tmp_path / "palette", ("neutral", "soft"))))
+    with caplog.at_level(logging.WARNING):
+        voice_palette.compare(config)
+        assert not loads and not review_report._palette_rows(config.output_dir)
+        monkeypatch.setattr(voice_similarity, "available", lambda: True)
+        voice_palette.compare(config)
+        voice_palette.compare(config)
+
+    assert loads == ["cpu"] and "different speaker" not in caplog.text
+    assert review_report._palette_rows(config.output_dir) == [("soft.wav", "0.60", "fine")]
+
+    (Path(config.voice_palette) / "soft.wav").unlink()  # the narrator dropped that style
+    voice_palette.compare(config)
+    assert not review_report._palette_rows(config.output_dir)
+
+
+def test_report_ignores_old_scores_when_the_palette_is_off(tmp_path, calls):
+    from audiobook_factory import review_report
+
+    config = _config(tmp_path, verify_chunks="off")
+    chapter = ExtractedChapter(num=1, title="One", text="She walked home before dark.", sentences=[])
+    pipeline.run_pipeline(config, [chapter], queue.Queue(), queue.Queue())
+    scores = Path(config.output_dir) / "voice" / "palette_scores.json"
+    scores.parent.mkdir(parents=True, exist_ok=True)
+    scores.write_text(json.dumps({"soft.wav": {"key": "k", "score": 0.1, "floor": 0.35}}))
+
+    report = review_report.build_report(config.output_dir)
+
+    assert report["palette"] == [] and not any("soft.wav" in line for line in report["worst"])
 
 
 def test_preview_speaks_the_neutral_recording(tmp_path, calls):

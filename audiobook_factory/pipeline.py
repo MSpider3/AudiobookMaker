@@ -75,7 +75,10 @@ from audiobook_factory.chapter_text import (
     _chunk_cache_fingerprint, _directed_styles, _flagged_chunk_indices, _is_rebuild_only, _line_keys,
     _narration_keys, _plan_chapter_chunks, _review_settings, _voice_gone,
 )
-from audiobook_factory.model_load import _CANCELLED_ERRORS, _pool_load_key, _wants_cpu
+from audiobook_factory.model_load import (
+    _CANCELLED_ERRORS, _pool_load_key, _wants_cpu, other_revision, revision_tag,
+)
+from audiobook_factory.narration_pronunciation import INVENTED_RESPELLINGS, RESPELLINGS, add_series_dictionary
 from audiobook_factory.tts_preview import _TEMP_DIR, _cleanup_preview_provider
 from audiobook_factory.voice_inputs import _resolve_voice_transcript, _stash_cover_image, _stash_voice_clip
 
@@ -438,13 +441,10 @@ def _run_pipeline(
     """
     _validate_config(config)
 
-    numbered = _number_chapters(without_credits(chapters))
-    if config.narration_script is not None or config.contextual_pronunciation or config.narration_dictionary:
-        from .narration_book import plan_book
-
-        planned = plan_book(numbered, config)
-        numbered = [(num, dataclasses.replace(chapter, num=num, narration_chunks=planned.get(num)))
-                    for num, chapter in numbered]
+    own_dictionary = config.narration_dictionary
+    config, series_note = add_series_dictionary(config)
+    unplanned = _number_chapters(without_credits(chapters))
+    numbered = _plan_narration(config, unplanned)
 
     rebuild_only = _is_rebuild_only(config)  # re-mastering kept chunks: no clip, no model
     if config.voice_palette and not rebuild_only:
@@ -502,8 +502,7 @@ def _run_pipeline(
     if config.voice_palette:
         if not rebuild_only:
             config = voice_palette.stash(config, log)
-            if config.verify_voice:
-                voice_palette.compare(config, log)
+            voice_palette.compare(config, log)
         saved_voice = {"voice_file": config.voice_file, "voice_transcript": config.voice_transcript}
         config = voice_palette.reference(config)  # neutral.wav is also the identity for voice checks
 
@@ -546,6 +545,24 @@ def _run_pipeline(
     total = len(tasks)
     redo = {int(n) for n in (getattr(config, "redo_chapters", None) or []) if re.fullmatch(r"-?[0-9]+", str(n).strip())}
 
+    try:
+        previous = read_progress_file(prog_path_out)
+    except (FileNotFoundError, ValueError):
+        previous = {}
+
+    narration_keys = _narration_keys(config, tasks)
+    if config.narration_dictionary is not own_dictionary and not config.force_reprocess:
+        base = dataclasses.replace(config, narration_dictionary=own_dictionary)
+        base_tasks = add_credit_tasks(_plan_narration(base, unplanned), base)
+        base_keys = _narration_keys(base, base_tasks)
+        lost = _chapters_lost(config, previous.get("chapters", []), narration_keys, base_keys, redo)
+        if lost:
+            log(f"[Pipeline] ⚠ Series dictionary not applied: it would discard the speech of chapter(s) "
+                f"{', '.join(map(str, lost))}. Redo them (--redo) or use --force-reprocess to apply it.")
+            config, tasks, narration_keys, series_note = base, base_tasks, base_keys, ""
+    if series_note:
+        log(f"[Pipeline] {series_note}")
+
     from dataclasses import asdict
     settings_dict = {}
     try:
@@ -556,11 +573,6 @@ def _run_pipeline(
                              redo_takes=0, preview_mode=False, **saved_voice)
     except Exception as e:
         logger.warning("Error serializing config: %s", e)
-
-    try:
-        previous = read_progress_file(prog_path_out)
-    except (FileNotFoundError, ValueError):
-        previous = {}
 
     progress_data = dict(previous)
     progress_data["book_title"] = previous.get("book_title") or config.book_title
@@ -576,7 +588,6 @@ def _run_pipeline(
             (previous.get("settings") or {}).get("narration_script"),
             settings_dict.get("narration_script"), {num for num, _ in numbered},
         )
-    narration_keys = _narration_keys(config, tasks)
     progress_data["chapters"] = _reconcile_chapter_entries(previous.get("chapters", []), tasks, narration_keys)
     if rebuild_only and narration_keys:
         # A lost reference or a new pause changes the publication key. The
@@ -702,6 +713,7 @@ def _run_pipeline(
         cpu_only=_wants_cpu(config),
     )
     if pool is not None:
+        _warn_model_revision(config, progress_data["chapters"], redo, log)
         log(f"[Pipeline] Devices : {', '.join(pool.devices)}")
     else:
         log("[Pipeline] Rebuild only: the TTS engine is not loaded.")
@@ -721,6 +733,9 @@ def _run_pipeline(
             voice_file=(config.voice_file or None) if engine.supports_voice_clone and not rebuild_only else None,
             check_voice=bool(getattr(config, "verify_voice", False)),
             min_voice_similarity=getattr(config, "verify_min_voice_similarity", 0.5),
+            fold=RESPELLINGS if config.contextual_pronunciation and config.extended_pronunciation else None,
+            renderings=[e["rendering"] for e in config.narration_dictionary if e["approved"]]
+            + (list(INVENTED_RESPELLINGS) if config.contextual_pronunciation else []),
         )
         if verifier.enabled:
             log(f"[Pipeline] Chunk verification: {verifier.mode}")
@@ -946,6 +961,9 @@ def _run_pipeline(
             _finalize_progress_file(p, chapters)
         _await_subtitle_futures(subtitle_futures, cancel)
         if verifier is not None:
+            if getattr(verifier, "checked", 0):
+                log(f"[Pipeline] Transcript check: {verifier.transcribed} of {verifier.checked} takes "
+                    "were difficult enough to check with Whisper.")
             for line in verifier.mismatches.report_lines():
                 log(f"[Pipeline] {line}")
             verifier.close()
@@ -979,6 +997,51 @@ def _chapters_missing_output(
     run_nums = {num for num, _ in tasks}
     finished_elsewhere = {n for n, status in status_by_num.items() if n not in run_nums and status == "completed"}
     return sorted((run_nums - produced) | finished_elsewhere)
+
+
+def _plan_narration(
+    config: AudiobookConfig, numbered: list[tuple[int, ExtractedChapter]],
+) -> list[tuple[int, ExtractedChapter]]:
+    """*numbered* with the chunks of chapters spoken from narration rows."""
+    if config.narration_script is None and not config.contextual_pronunciation and not config.narration_dictionary:
+        return numbered
+    from .narration_book import plan_book
+
+    planned = plan_book(numbered, config)
+    return [(num, dataclasses.replace(chapter, num=num, narration_chunks=planned.get(num)))
+            for num, chapter in numbered]
+
+
+def _chapters_lost(
+    config: AudiobookConfig, previous: list, keys: dict[int, str], base_keys: dict[int, str], redo: set[int],
+) -> list[int]:
+    """Chapters with speech (finished or kept chunks) that *keys* would discard and *base_keys* would keep."""
+    lost = []
+    for entry in previous:
+        if not isinstance(entry, dict) or not chunk_store.is_index(entry.get("num", "")):
+            continue
+        num = int(entry["num"])
+        spoken = entry.get("status") == "completed" or os.path.isdir(_chapter_temp_dir(config, num))
+        stored = entry.get("narration_key")
+        if spoken and num not in redo and stored and stored == base_keys.get(num) != keys.get(num):
+            lost.append(num)
+    return sorted(lost)
+
+
+def _warn_model_revision(
+    config: AudiobookConfig, entries: list[dict], redo: set[int], log: Callable[[str], None],
+) -> None:
+    """One warning when this run continues a book that another revision of the model began."""
+    tag = revision_tag(config)
+    old = [
+        int(e["num"]) for e in entries
+        if other_revision(e, tag) and chunk_store.is_index(e.get("num", "")) and int(e["num"]) not in redo
+        and (e.get("status") == "completed" or os.path.isdir(_chapter_temp_dir(config, int(e["num"]))))
+    ]
+    if old:
+        log(f"[Pipeline] ⚠ The voice model has changed since chapter(s) {', '.join(map(str, old))} were spoken, "
+            "so new speech may sound a little different. Nothing is discarded; to make them again, "
+            "use --redo with those numbers, or --force-reprocess.")
 
 
 def _clamp_speed(speed: Any) -> float:
@@ -1055,7 +1118,7 @@ def _reconcile_chapter_entries(
         if match is not None:
             used.add(id(match))
             entry["status"] = match.get("status", "pending")
-            for key in ("retry_count", "last_error", "duration", "flagged_chunks", "chunk_edits"):
+            for key in ("retry_count", "last_error", "duration", "flagged_chunks", "chunk_edits", "model_revision"):
                 if key in match:
                     entry[key] = match[key]
             if str(match.get("num")) == str(num):
@@ -1331,6 +1394,15 @@ def _prune_chapter_temp_dir(temp_dir: str, idx: int, keep_chunks: bool) -> None:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+def _record_revision(config: AudiobookConfig, temp_dir: str, progress_path: str, idx: int) -> None:
+    """Note which model revision speaks this chapter. Kept chunks keep the note of the one that made them."""
+    if any(chunk_store.is_chunk_file(name, idx) for name in os.listdir(temp_dir)):
+        return
+    tag = revision_tag(config)
+    if tag or chunk_store._entry(progress_path, idx).get("model_revision"):
+        update_chapter_fields(progress_path, idx, {"model_revision": tag})
+
+
 def _process_chapter(
     config:  AudiobookConfig,
     chapter: ExtractedChapter,
@@ -1489,6 +1561,8 @@ def _process_chapter(
                     kf.write(cache_key)
             except OSError as exc:
                 logger.warning("[Ch%d] Could not write chunk cache key: %s", idx, exc)
+
+        _record_revision(config, temp_dir, prog_path_out, idx)
 
         # ── Synthesis ─────────────────────────────────────────────────────────
         voice_bytes = b""

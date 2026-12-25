@@ -234,6 +234,7 @@ def plan_chunks(
     narration_pacing: bool = False,
     narration_cues: dict[str, tuple[str, list[tuple[int, int]]]] | None = None,
     source_text: str | None = None,
+    language: str = "English",
 ) -> list[SpeechChunk]:
     """Plans the TTS chunks for one chapter.
 
@@ -256,11 +257,13 @@ def plan_chunks(
         every sentence is its own chunk.
 
     narration_pacing : bool
-        Use English scene, heading and dialogue gaps on structured text.
+        Use scene, heading and dialogue gaps on structured text.
     narration_cues : dict, optional
         Extracted scene transitions and paragraph-relative emphasis spans.
     source_text : str, optional
         Chapter before pronunciation and speech normalization.
+    language : str
+        Book language, for the dialogue rules of narration pacing.
 
     Returns
     -------
@@ -279,7 +282,7 @@ def plan_chunks(
             from audiobook_factory.narration_plan import plan
             from audiobook_factory.narration_timing import region_gaps
 
-            rows = plan(text)
+            rows = plan(text, language)
             if narration_cues and source_text is not None and source_text != text:
                 from audiobook_factory.narration_alignment import align_cues
 

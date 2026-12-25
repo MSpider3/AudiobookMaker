@@ -19,6 +19,8 @@ Edit `reviewed.jsonl` between the copy and dry run. For a new book, use `--book 
 
 The generated progress JSON saves the reviewed rows in `settings.narration_script`. Resume uses those rows, or you can supply a revised file with `--narration-script`. Use `--no-narration-script` to clear the saved script on a generation run.
 
+To let a local AI model write the notes and speak from them in one command, use [`--director-model`](narration-preview.md#the-director-from-the-normal-command).
+
 ### Gradio
 
 1. Upload the book in **Book**, select the chapters and configure the narrator.

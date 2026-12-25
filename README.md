@@ -466,7 +466,9 @@ python cli.py generation_progress.json --force-reprocess
 | `--voice-palette DIR` | [Voice styles](docs/narration-preview.md#voice-styles-of-one-narrator): recordings of one narrator in several styles. `--voice-palette ""` clears a saved one. |
 | `--single-file` | Combine all chapters into one file with chapter markers. |
 | `--speed`, `--pause`, `--para-pause`, `--max-len` | Narration pacing and chunk length. |
-| `--verify` | Check each chunk: `off`, `duration` (default) or `asr` (Whisper transcript). |
+| `--verify` | Check each chunk: `off`, `duration` (default), `asr` (Whisper transcript) or `difficult` (Whisper for risky chunks only). |
+| `--extended-pronunciation` | With contextual pronunciation: [more two-way words](docs/narration-preview.md#extra-two-way-words-off-by-default) such as tear, bow, live. |
+| `--no-series-dictionary` | Do not use a [`<series>.dictionary.json` file](docs/narration-preview.md#series-dictionary) found by itself. |
 | `--verify-voice` / `--min-voice-similarity` | Also re-make chunks that stop sounding like the narrator clip (off by default); similarity floor (default 0.5, ECAPA). |
 | `--footnotes` | EPUB footnotes: `skip` (default), `inline` (after their sentence) or `end` (under "Notes." at chapter end). |
 | `--no-pdf-cleanup` | Keep PDF page numbers, running headers and line-end hyphenation as extracted. |
@@ -474,6 +476,7 @@ python cli.py generation_progress.json --force-reprocess
 | `--book-credits` / `--retail-check` | Spoken opening and closing credits / write the ACX-style retail report. |
 | `--review-report` | Write `<Book> - review.html`: failures, places to listen to and final file levels. |
 | `--narration-mode` | [Reading style](docs/narration-preview.md#reading-styles): `classic`, `natural`, `expressive` or `studio`. Your own flags win. |
+| `--director-model PATH.gguf`, `--genre TEXT` | [Local AI director](docs/narration-preview.md#the-director-from-the-normal-command): a small model notes how each line should sound before the book is spoken. Needs `llama-cpp-python`. |
 | `--audio-repair`, `--room-tone auto`, `--voice-polish light` | [Studio sound](docs/narration-preview.md#studio-sound) while chunks are joined: fix clicks and overlong silences, fill pauses with quiet room tone, gently polish the voice. Off by default. |
 | `--narration-pacing`, `--emotional-continuity` | Pauses that follow the text / carry a speaker's mood over their next lines (`--no-…` turns a saved one off). |
 | `--output-preset` | Ready-made output settings: `phone`, `natural`, `archive` or `retail`. Your own flags win. |

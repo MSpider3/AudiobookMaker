@@ -35,7 +35,7 @@ _VALID_QUANTIZATION_MODES: frozenset[str] = frozenset({"none", "int8"})
 _VALID_OUTPUT_FORMATS: tuple[str, ...] = (
     "mp3", "wav", "flac", "m4b", "m4a", "aac", "ogg", "webm", "mp4", "mov"
 )
-_VALID_VERIFY_MODES: tuple[str, ...] = ("off", "duration", "asr")
+_VALID_VERIFY_MODES: tuple[str, ...] = ("off", "duration", "asr", "difficult")
 _VALID_FOOTNOTE_MODES: tuple[str, ...] = ("skip", "inline", "end")
 _VALID_ROOM_TONE_MODES: tuple[str, ...] = ("off", "auto")
 _VALID_VOICE_POLISH_MODES: tuple[str, ...] = ("off", "light")
@@ -296,7 +296,7 @@ class AudiobookConfig:
     narration_pacing:         bool  = False    # Apply context-aware narration pauses
     emotional_continuity:     bool  = False    # Carry a speaker's mood over the next lines
     normalize_speech_text:    bool  = True     # Rewrite numerals, currency, dates, abbreviations into speakable form
-    verify_chunks:            str   = "duration"  # "off" | "duration" | "asr" — check each chunk and re-synthesize failures
+    verify_chunks:            str   = "duration"  # "off" | "duration" | "asr" | "difficult" — check each chunk and re-synthesize failures
     verify_max_retries:       int   = 2        # Re-synthesis attempts for a chunk that fails verification
     verify_asr_model:         str   = "openai/whisper-large-v3-turbo"  # Whisper model for verify_chunks="asr"
     verify_max_wer:           float = 0.3      # Transcript error rate above which a chunk is rejected
@@ -313,6 +313,8 @@ class AudiobookConfig:
     narration_script: list[dict] | None = field(default=None, repr=False)
     contextual_pronunciation: bool = False
     narration_dictionary: list[dict] = field(default_factory=list, repr=False)
+    extended_pronunciation: bool = False  # More two-way words (tear, bow, live ...); needs contextual_pronunciation
+    series_dictionary: bool = True        # Use "<series>.dictionary.json" when contextual pronunciation is on
 
     @classmethod
     def from_dict(cls, data: dict) -> "AudiobookConfig":
@@ -420,7 +422,8 @@ def validate(config: AudiobookConfig) -> None:
     """
     if getattr(config, "narration_script", None) is not None and not isinstance(config.narration_script, list):
         raise ValueError("narration_script must be a list of reviewed rows")
-    for name in ("contextual_pronunciation", "narration_pacing", "emotional_continuity", "audio_repair"):
+    for name in ("contextual_pronunciation", "narration_pacing", "emotional_continuity", "audio_repair",
+                 "extended_pronunciation", "series_dictionary"):
         if type(getattr(config, name, False)) is not bool:
             raise ValueError(f"{name} must be a boolean")
     if getattr(config, "narration_dictionary", []) != []:

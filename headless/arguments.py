@@ -211,8 +211,20 @@ def _build_parser(epilog: str | None = None) -> argparse.ArgumentParser:
                         help="Use a reviewed JSONL script for generation or --dry-run validation.")
     script.add_argument("--no-narration-script", action="store_true",
                         help="Clear the script saved in the progress JSON.")
+    nar.add_argument("--director-model", metavar="PATH.gguf",
+                     help="A small local AI model reads the chosen chapters first and notes how each line "
+                          "should sound. Its notes are saved as director_script.jsonl in the output folder, "
+                          "which you can edit. Needs llama-cpp-python; slow on a CPU. English books only.")
+    nar.add_argument("--genre", metavar="TEXT", default="",
+                     help="Kind of book for the director, such as thriller, romance or nonfiction.")
     nar.add_argument("--contextual-pronunciation", action=argparse.BooleanOptionalAction,
                      help="Apply conservative English pronunciation rules to speech only.")
+    nar.add_argument("--extended-pronunciation", action=argparse.BooleanOptionalAction,
+                     help="With --contextual-pronunciation: also say clear cases of tear, bow, live, close, "
+                          "minute, wound, row, sow, dove, bass, desert and refuse the right way.")
+    nar.add_argument("--no-series-dictionary", action="store_true", default=False,
+                     help="Do not use the '<series name>.dictionary.json' file found next to the book or in "
+                          "the output folder.")
     nar.add_argument("--narration-dictionary", metavar="PATH", action="append",
                      help="JSON list of approved pronunciations, replacing the saved one. Repeat it to "
                           "combine a series dictionary with a book's own.")
@@ -228,9 +240,10 @@ def _build_parser(epilog: str | None = None) -> argparse.ArgumentParser:
                           "sentences into one call.")
     nar.add_argument("--no-normalize-text", action="store_true", default=False,
                      help="Do not rewrite numerals, currency, dates and abbreviations into speakable form.")
-    nar.add_argument("--verify", choices=["off", "duration", "asr"], default=None,
+    nar.add_argument("--verify", choices=["off", "duration", "asr", "difficult"], default=None,
                      help="Check every chunk and re-synthesize failures: by duration/silence "
-                          "(free) or by transcribing it with Whisper (asr).")
+                          "(free), by transcribing it with Whisper (asr), or with Whisper only for "
+                          "risky chunks (difficult: much cheaper than asr).")
     nar.add_argument("--verify-voice", action="store_true", default=False,
                      help="Also re-synthesize chunks whose voice drifts from the narrator clip "
                           "(speaker-embedding similarity; off by default).")

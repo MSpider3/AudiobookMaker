@@ -165,7 +165,10 @@ class TestDialogueDelivery:
 
     def test_off_and_non_english_send_nothing_extra(self, chatterbox):
         assert self._spoken('"Go!" he shouted.', "angry") == {}
-        assert self._spoken('"Go!"', "angry", language="German", tts_options={"dialogue_delivery": "directed"}) == {}
+        directed = {"dialogue_delivery": "directed"}
+        assert self._spoken('"Go!"', "angry", language="Japanese", tts_options=directed) == {}  # no cue rules
+        assert self._spoken("„Los!“, rief er.", None, language="German", tts_options=directed) == \
+            _STYLE_KWARGS["projected"]
 
     def test_a_line_without_a_scope_is_read_from_its_cue(self, chatterbox):
         directed = {"tts_options": {"dialogue_delivery": "directed"}}

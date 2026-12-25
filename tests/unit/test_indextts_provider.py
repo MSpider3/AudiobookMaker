@@ -764,6 +764,12 @@ class TestInferArguments:
     def test_language_mapping(self, upstream, voice_bytes, language, code):
         assert self._call(upstream, voice_bytes, _config(language=language))["lang"] == code
 
+    def test_a_spanish_cue_gives_an_emotion_vector_only_when_directed(self, upstream, voice_bytes):
+        line = "—¡Basta! —gruñó el guardia."
+        directed = _config(language="Spanish", tts_options={"emotion_mode": "directed"})
+        assert self._call(upstream, voice_bytes, directed, text=line)["emo_vector"][1] > 0
+        assert self._call(upstream, voice_bytes, _config(language="Spanish"), text=line)["emo_vector"] is None
+
     def test_unsupported_language_raises_unless_forced(self, upstream, voice_bytes):
         provider = IndexTTSProvider(_config(language="German"), device="cpu")
         with pytest.raises(RuntimeError, match="cannot narrate German"):

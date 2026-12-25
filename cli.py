@@ -46,6 +46,10 @@ Usage examples
 # Hear a short, varied sample of the book first (written to <output>/preview/):
     python cli.py generation_progress.json --preview-passages 4
 
+# Let a small local AI model note how each line should sound, then speak:
+    python cli.py --book book.epub --voice-file narrator.wav \\
+        --director-model model.gguf --narration-mode expressive
+
 # Rewrite tags and cover of the finished files, without speaking again:
     python cli.py generation_progress.json --update-tags-only
 
@@ -534,6 +538,8 @@ def _reject_combinations(args: argparse.Namespace, parser: argparse.ArgumentPars
         "--dry-run": getattr(args, "dry_run", False),
         "--abs-library-dir": getattr(args, "abs_library_dir", None),
         "--chapters": getattr(args, "chapters", None),
+        "--director-model": getattr(args, "director_model", None),
+        "--narration-script": getattr(args, "narration_script", None),
     }
     refused = {
         "--export-narration-script": ("--embed-cover-only",),
@@ -541,11 +547,27 @@ def _reject_combinations(args: argparse.Namespace, parser: argparse.ArgumentPars
                                "--redo", "--redo-flagged", "--abs-library-dir"),
         "--update-tags-only": ("--export-narration-script", "--embed-cover-only", "--redo",
                                "--redo-flagged", "--force-reprocess", "--dry-run", "--abs-library-dir", "--chapters"),
+        "--director-model": ("--narration-script", "--export-narration-script", "--embed-cover-only",
+                             "--update-tags-only"),
     }
     for flag, others in refused.items():
         for other in others:
             if given[flag] and given[other]:
                 parser.error(f"{flag} cannot be combined with {other}")
+    if getattr(args, "genre", "") and not given["--director-model"]:
+        parser.error("--genre is only read by the director; add --director-model or leave it out")
+
+
+def _check_voice_and_engine(cfg: AudiobookConfig) -> None:
+    """Stops before any model work when the narrator or the engine is missing."""
+    if cfg.voice_file and not cfg.voice_palette and not os.path.isfile(cfg.voice_file):
+        raise _CliError(
+            f"Voice file not found: {cfg.voice_file}\n"
+            "   (a path saved on another machine?) Pass --voice-file /path/to/narrator.wav"
+        )
+    if cfg.voice_preset and not os.path.isfile(cfg.voice_preset):
+        raise _CliError(f"Voice preset not found: {cfg.voice_preset}\n   Pass --voice-preset /path/to/preset")
+    _check_provider_installed(cfg.tts_provider_name)
 
 
 def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -629,6 +651,13 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         print(_ok(f"Exported {len(rows)} narration rows to {path}"))
         return _EXIT_OK
 
+    if getattr(args, "director_model", None):
+        from headless.director import use_director
+
+        if not dry_run:
+            _check_voice_and_engine(cfg)  # before what can be hours of director work
+        use_director(cfg, numbered, args.director_model, args.genre, dry_run)
+
     if cfg.narration_script is not None:
         from audiobook_factory.narration_book import validate_book
 
@@ -686,14 +715,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         return _EXIT_OK
 
     # ── Checks that need no model ─────────────────────────────────────────────
-    if cfg.voice_file and not cfg.voice_palette and not os.path.isfile(cfg.voice_file):
-        raise _CliError(
-            f"Voice file not found: {cfg.voice_file}\n"
-            "   (a path saved on another machine?) Pass --voice-file /path/to/narrator.wav"
-        )
-    if cfg.voice_preset and not os.path.isfile(cfg.voice_preset):
-        raise _CliError(f"Voice preset not found: {cfg.voice_preset}\n   Pass --voice-preset /path/to/preset")
-    _check_provider_installed(cfg.tts_provider_name)
+    _check_voice_and_engine(cfg)
 
     needs_pipeline_check = (
         cfg.narration_script is not None
