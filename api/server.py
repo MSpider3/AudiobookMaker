@@ -31,7 +31,7 @@ import secrets
 import threading
 import time
 from fastapi import (
-    FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Response,
+    FastAPI, WebSocket, WebSocketDisconnect, HTTPException,
     UploadFile, File, Form, Depends, Header, Query, Request
 )
 from fastapi.responses import FileResponse, StreamingResponse
@@ -41,7 +41,6 @@ from audiobook_factory import SOURCE_URL
 from audiobook_factory.pipeline import AudiobookConfig, preview_tts
 from audiobook_factory.voice_preprocessor import (
     PreprocessConfig,
-    preprocess as voice_preprocess,
     preprocess_with_report,
 )
 

@@ -196,11 +196,6 @@ def _soft_split_long_sentence(sentence, max_len):
     current_text = sentence
     
     while len(current_text) > max_len:
-        # Find best split point
-        # Grade 1: "Major" stops (semicolon, em-dash, colon)
-        match = re.search(r'[;:—]', current_text[:max_len])  # Search backwards is better usually
-        # Actually standard rfind is safer for specific chars.
-        
         best_split_idx = -1
         
         # Priority 1: Sentence-like pauses (ASCII and full-width forms)

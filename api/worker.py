@@ -406,7 +406,7 @@ async def monitor_task(task: Task, log_q: queue.Queue, prog_q: queue.Queue, futu
         await asyncio.sleep(0.1)
 
 
-from audiobook_factory.gpu_pool import GPUDetector, GPUPoolManager
+from audiobook_factory.gpu_pool import GPUPoolManager
 
 
 def _get_active_gpu_count() -> int:

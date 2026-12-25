@@ -112,7 +112,6 @@ class F5TTSProvider(BaseTTSProvider):
         self.ensure_ready()
         self._validate_voice_ref(voice_ref)
 
-        import numpy as np
         import soundfile as sf
 
         sample_rate = getattr(self.config, "sample_rate", 24000)
