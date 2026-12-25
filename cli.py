@@ -43,6 +43,12 @@ Usage examples
 # Embed a cover into the audio files already in the output directory:
     python cli.py generation_progress.json --embed-cover-only --cover-image cover.jpg
 
+# Hear a short, varied sample of the book first (written to <output>/preview/):
+    python cli.py generation_progress.json --preview-passages 4
+
+# Rewrite tags and cover of the finished files, without speaking again:
+    python cli.py generation_progress.json --update-tags-only
+
 Exit status
 -----------
     0    every requested chapter was generated (or was already complete)
@@ -69,9 +75,7 @@ import re
 import shlex
 import shutil
 import signal
-import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -119,6 +123,8 @@ _API_MAX_POLL_FAILURES: int = 30
 _API_CANCEL_WAIT_SEC: float = 30.0
 
 _DRY_RUN_VALUE_WIDTH: int = 110
+_PREVIEW_DEFAULT_MINUTES: float = 4.0
+_PREVIEW_MINUTES: tuple[float, float] = (1.0, 15.0)
 # Non-interactive output (notebooks, logs) gets a progress line per this many percent.
 _PROGRESS_STEP_PERCENT: float = 5.0
 _SUMMARY_MAX_FLAGGED: int = 5
@@ -522,6 +528,18 @@ def _parse_number_list(text: str) -> list[int]:
     return sorted(set(numbers))
 
 
+def _parse_preview_minutes(text: str) -> float:
+    """The length of ``--preview-passages``."""
+    low, high = _PREVIEW_MINUTES
+    try:
+        minutes = float(text)
+    except ValueError:
+        minutes = 0.0
+    if not low <= minutes <= high:
+        raise argparse.ArgumentTypeError(f"give a number of minutes between {low:g} and {high:g}, not {text!r}")
+    return minutes
+
+
 def _output_format_choices() -> list[str]:
     """Output formats the pipeline accepts."""
     from audiobook_factory.config import _VALID_OUTPUT_FORMATS
@@ -772,6 +790,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Run in this process even when the API server is up.",
     )
 
+    run.add_argument(
+        "--preview-passages",
+        metavar="MINUTES",
+        nargs="?",
+        type=_parse_preview_minutes,
+        const=_PREVIEW_DEFAULT_MINUTES,
+        default=None,
+        help="Speak only a short, varied sample of the book (1-15 minutes, default 4) with your settings, "
+             "into <output>/preview/. The book's own files are not touched.",
+    )
+
     util = p.add_argument_group("utilities")
     util.add_argument(
         "--list-providers",
@@ -784,6 +813,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="Embed the cover image into the audio files already in the output directory, without running TTS.",
+    )
+    util.add_argument(
+        "--update-tags-only",
+        action="store_true",
+        default=False,
+        help="Rewrite the tags and cover of this book's finished audio files, without TTS or re-encoding.",
     )
     util.add_argument(
         "--clear-voice-cache",
@@ -1882,81 +1917,39 @@ def _print_flagged_chunks(
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# --embed-cover-only
+# --embed-cover-only and --update-tags-only
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _embed_cover_only(cfg: AudiobookConfig) -> int:
-    """Embeds ``cfg.cover_image`` into the audio files in ``cfg.output_dir``.
+def _retag(cfg: AudiobookConfig, meta: dict, settings: dict, chapters_raw: list[dict], tags: bool) -> int:
+    """Rewrites finished files without TTS; returns the process exit status."""
+    from audiobook_factory import retag
 
-    Audio is stream-copied; an existing embedded picture is replaced. Each
-    file is rewritten next to itself and swapped in atomically, so a failure
-    leaves the original untouched.
+    colours = {"info": _info, "ok": _ok, "warn": _warn, "err": _err}
 
-    Returns the process exit status: 0 when every file that can carry a cover
-    got one, 1 otherwise.
-    """
-    from audiobook_factory.pipeline import _COVER_FORMATS, _ensure_valid_cover_image, _get_cover_flags
+    def say(kind: str, message: str) -> None:
+        print(colours[kind](message))
 
-    if not cfg.cover_image or not os.path.isfile(cfg.cover_image):
-        raise _CliError(
-            "No cover image found. Pass --cover-image /path/to/cover.jpg "
-            "(or put cover.jpg in the output directory)."
-        )
-    if not os.path.isdir(cfg.output_dir):
-        raise _CliError(f"Output directory does not exist: {cfg.output_dir}")
-    if shutil.which("ffmpeg") is None:
-        raise _CliError("ffmpeg was not found on PATH; it is needed to embed the cover.")
-
-    audio_extensions = set(_output_format_choices())
-    candidates: list[str] = []
-    unsupported: list[str] = []
-    for name in sorted(os.listdir(cfg.output_dir)):
-        path = os.path.join(cfg.output_dir, name)
-        extension = os.path.splitext(name)[1].lstrip(".").lower()
-        if name.startswith(".") or not os.path.isfile(path) or extension not in audio_extensions:
-            continue
-        (candidates if extension in _COVER_FORMATS else unsupported).append(path)
-
-    for path in unsupported:
-        print(_warn(f"  ⚠️  Skipped {os.path.basename(path)}: this format cannot carry a cover image."))
-    if not candidates:
-        raise _CliError(
-            f"No audio files that can carry a cover ({', '.join(_COVER_FORMATS)}) in {cfg.output_dir}"
-        )
-
-    print(_info(f"🎨 Embedding cover image ({cfg.cover_image}) into {len(candidates)} file(s) in {cfg.output_dir}..."))
-    embedded = 0
-    work_dir = tempfile.mkdtemp(prefix=".abm_cover_", dir=cfg.output_dir)
     try:
-        cover = _ensure_valid_cover_image(cfg.cover_image, work_dir)
-        for path in candidates:
-            name = os.path.basename(path)
-            fmt = os.path.splitext(name)[1].lstrip(".").lower()
-            temp_out = os.path.join(work_dir, name)
-            cmd = [
-                "ffmpeg", "-y", "-loglevel", "error", "-i", path, "-i", cover, "-c:a", "copy",
-                *_get_cover_flags(fmt, True), temp_out,
-            ]
-            try:
-                result = subprocess.run(cmd, capture_output=True)
-            except OSError as exc:
-                print(_warn(f"  ⚠️  Failed {name}: {exc}"))
-                continue
-            if result.returncode == 0 and os.path.isfile(temp_out) and os.path.getsize(temp_out) > 0:
-                os.replace(temp_out, path)
-                print(_ok(f"  ✓ Embedded cover into: {name}"))
-                embedded += 1
-            else:
-                message = result.stderr.decode("utf-8", errors="replace").strip()[-300:]
-                print(_warn(f"  ⚠️  Could not embed cover into {name}: {message}"))
-    finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
-
-    if embedded == len(candidates):
-        print(_ok(f"🎉 Done! Embedded the cover image into {embedded} audio file(s)."))
-        return _EXIT_OK
-    print(_err(f"❌ Embedded the cover into {embedded} of {len(candidates)} audio file(s)."))
-    return _EXIT_FAILED
+        if not tags:
+            return retag.embed_cover(cfg, say)
+        dest_json = os.path.join(cfg.output_dir, _PROGRESS_FILE_NAME)
+        try:
+            saved = read_progress_file(dest_json)
+        except (OSError, ValueError):
+            saved = {}
+        entries = [list(chapters_raw), _read_chapter_entries(dest_json)]
+        chapters = {
+            (_chapter_num(entry, i), str(entry.get("title") or ""))
+            for source in entries for i, entry in enumerate(source, 1)
+        }
+        old_titles = [str(saved.get("book_title") or ""),
+                      str((saved.get("settings") or {}).get("book_title") or ""),
+                      str(settings.get("book_title") or "")]
+        # A cover nobody asked for (JSON, book, cover.* file) must not undo one embedded earlier.
+        keep_cover = meta.get("_cover_source") != "configured file"
+        return retag.update_tags(cfg, chapters, old_titles, keep_cover, say)
+    except retag.RetagError as exc:
+        raise _CliError(str(exc)) from exc
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2240,6 +2233,66 @@ def _generate(
     return _report_outcome(cfg, numbered, out_files or state.files, state, cancelled)
 
 
+def _preview_run(
+    cfg: AudiobookConfig,
+    meta: dict,
+    settings: dict,
+    numbered: list[tuple[int, ExtractedChapter]],
+    minutes: float,
+    dry_run: bool,
+) -> tuple[AudiobookConfig, list[ExtractedChapter]]:
+    """Picks the preview passages, lists them and returns the preview's config and chapters."""
+    from audiobook_factory.preview_passages import preview_book, preview_config
+
+    try:
+        chapters, script, passages = preview_book(numbered, cfg, minutes)
+    except ValueError as exc:
+        raise _CliError(f"--preview-passages: {exc}") from exc
+    if not passages:
+        raise _CliError("--preview-passages: no text to take passages from.")
+    total = sum(p.seconds for p in passages)
+    print(_h(f"  Preview passages ({len(passages)}, about {_format_hms(total)})"))
+    for chapter, passage in zip(chapters, passages):
+        print(f"  {chapter.title}  ~{_format_hms(passage.seconds)}")
+        print(f"       “{passage.first_words}”")
+        print(f"       chosen for: {', '.join(sorted(passage.kinds)) or 'length'}")
+    if cfg.book_credits:
+        print(_info("  ℹ️  Credits are left out of a preview."))
+    print()
+    preview = preview_config(cfg, script)
+    # A cover held in the JSON or the book is written out: into the preview, not the book's folder.
+    if not dry_run and not preview.cover_image and meta.get("_cover_source"):
+        preview.cover_image, _ = _resolve_cover_image(meta, settings, preview.output_dir, preview.book_path)
+    return preview, chapters
+
+
+def _reject_combinations(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Stops on flags that cannot work together."""
+    given = {
+        "--export-narration-script": getattr(args, "export_narration_script", None),
+        "--embed-cover-only": getattr(args, "embed_cover_only", False),
+        "--update-tags-only": getattr(args, "update_tags_only", False),
+        "--preview-passages": getattr(args, "preview_passages", None) is not None,
+        "--redo": getattr(args, "redo", None),
+        "--redo-flagged": getattr(args, "redo_flagged", False),
+        "--force-reprocess": getattr(args, "force_reprocess", False),
+        "--dry-run": getattr(args, "dry_run", False),
+        "--abs-library-dir": getattr(args, "abs_library_dir", None),
+        "--chapters": getattr(args, "chapters", None),
+    }
+    refused = {
+        "--export-narration-script": ("--embed-cover-only",),
+        "--preview-passages": ("--export-narration-script", "--embed-cover-only", "--update-tags-only",
+                               "--redo", "--redo-flagged", "--abs-library-dir"),
+        "--update-tags-only": ("--export-narration-script", "--embed-cover-only", "--redo",
+                               "--redo-flagged", "--force-reprocess", "--dry-run", "--abs-library-dir", "--chapters"),
+    }
+    for flag, others in refused.items():
+        for other in others:
+            if given[flag] and given[other]:
+                parser.error(f"{flag} cannot be combined with {other}")
+
+
 def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Executes the parsed command line; returns the process exit status."""
     if getattr(args, "clear_voice_cache", False):
@@ -2254,8 +2307,9 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     dry_run = bool(getattr(args, "dry_run", False))
     export_script = getattr(args, "export_narration_script", None)
     embed_only = bool(getattr(args, "embed_cover_only", False))
-    if export_script and embed_only:
-        parser.error("--export-narration-script cannot be combined with --embed-cover-only")
+    tags_only = bool(getattr(args, "update_tags_only", False))
+    preview_minutes = getattr(args, "preview_passages", None)
+    _reject_combinations(args, parser)
     _print_banner()
 
     # ── Load and merge config ──────────────────────────────────────────────────
@@ -2264,20 +2318,22 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             meta, settings, chapters_raw, json_path = _load_config(args, fallback_output_dir=True)
         else:
             meta, settings, chapters_raw, json_path = _load_book_settings(args)
-        cfg = _build_audiobook_config(meta, settings, write_cover=not export_script and (embed_only or not dry_run))
+        # A preview writes nothing into the book's own folder, so its cover is resolved later.
+        write_cover = not export_script and preview_minutes is None and (embed_only or not dry_run)
+        cfg = _build_audiobook_config(meta, settings, write_cover=write_cover)
         # The pipeline's own checks (output format, verify mode, …): fail
         # here with the message instead of as a traceback from the run.
         validate(cfg)
     except ValueError as exc:
         raise _CliError(str(exc)) from exc
 
-    # ── Handle --embed-cover-only ──────────────────────────────────────────────
-    if embed_only:
+    # ── Handle --embed-cover-only and --update-tags-only ───────────────────────
+    if embed_only or tags_only:
         print(f"  {_h('Book:')}     {cfg.book_title}")
         print(f"  {_h('Output:')}   {cfg.output_dir}")
         print(f"  {_h('CoverImg:')} {cfg.cover_image or '(none found)'}")
         print()
-        return _embed_cover_only(cfg)
+        return _retag(cfg, meta, settings, chapters_raw, tags_only)
 
     # ── Load chapters ─────────────────────────────────────────────────────────
     from audiobook_factory.credits import without_credits
@@ -2327,6 +2383,10 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         except ValueError as exc:
             raise _CliError(f"Invalid narration script: {exc}") from exc
 
+    if preview_minutes is not None:
+        cfg, chapters = _preview_run(cfg, meta, settings, numbered, preview_minutes, dry_run)
+        numbered = _number_chapters(chapters)
+
     try:
         from audiobook_factory.gpu_pool import GPUDetector
     except ModuleNotFoundError as exc:
@@ -2343,6 +2403,8 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
     dest_json = os.path.join(cfg.output_dir, _PROGRESS_FILE_NAME)
     previous = _read_chapter_entries(dest_json) if os.path.exists(dest_json) else chapters_raw
+    if preview_minutes is not None:
+        previous = []  # every run rebuilds the preview
     saved = {} if cfg.force_reprocess else _saved_entries(numbered, previous)
 
     # ── Print run summary ──────────────────────────────────────────────────────
@@ -2385,13 +2447,17 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         or cfg.voice_palette
         or any(entry.get("narration_key") for entry in previous)
     )
-    if not needs_pipeline_check and _all_outputs_present(cfg, numbered, saved):
+    if preview_minutes is None and not needs_pipeline_check and _all_outputs_present(cfg, numbered, saved):
         print(_ok(f"✅ Nothing to generate — all {total} requested chapter(s) are already completed."))
         print(_info("   Use --redo N or --force-reprocess to regenerate."))
         return _EXIT_OK
 
     os.makedirs(cfg.output_dir, exist_ok=True)
-    if not cfg.force_reprocess:
+    if preview_minutes is not None:
+        from audiobook_factory.preview_passages import clear_old_preview
+
+        clear_old_preview(cfg, chapters)
+    elif not cfg.force_reprocess:
         _seed_progress_file(json_path, dest_json)
 
     return _generate(cfg, chapters, numbered, force_local=bool(getattr(args, "local", False)))

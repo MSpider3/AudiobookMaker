@@ -478,8 +478,42 @@ python cli.py generation_progress.json --force-reprocess
 | `--quantization` | Model quantization mode (`none` or `int8`). |
 | `--cover-image` | Supply or override cover image file (`.jpg`, `.png`, `.webp`). |
 | `--embed-cover-only` | Instantly embed cover art into existing output audio without TTS. |
+| `--preview-passages [MINUTES]` | Speak a short, varied sample of the book first (1 to 15 minutes, default 4) into `<output>/preview/`. |
+| `--update-tags-only` | Rewrite the tags and cover of finished audio files without speaking or re-encoding. |
 | `--no-resume-chunks` | Disable chunk-level disk cache resume and re-synthesize all chunks. |
 | `--force-reprocess` | Force re-extraction and re-synthesis of all chapters. |
+
+### Hear a sample first
+
+```bash
+python cli.py generation_progress.json --preview-passages        # about 4 minutes
+python cli.py generation_progress.json --preview-passages 8 --dry-run   # only list the passages
+```
+
+The program picks short passages from the whole book: plain narration, dialogue, different delivery styles, inner thoughts, emphasis, scene changes, hard words and a long description, as far as the time allows. It speaks them with your settings, one file for each passage, in the `preview` folder inside the output folder. The list shows the chapter, the length, the first words and why each passage was chosen.
+
+- The same book and settings give the same passages. A shorter book is used whole.
+- A passage never cuts a paragraph. If every paragraph is longer than the time, the program stops and says so.
+- Run it again after you change a setting. The old preview is replaced. Speech that did not change is reused.
+- The book's own files and progress are not touched. Credits and the Audiobookshelf export are off.
+- `--chapters` limits the choice to those chapters. A reviewed narration script is used too.
+- Put the flag after the JSON file name. It cannot be used with `--redo`, `--redo-flagged`, `--export-narration-script`, `--embed-cover-only`, `--update-tags-only` or `--abs-library-dir`.
+- Cues such as speakers, styles and inner thoughts are found in English text only.
+
+### Change tags without speaking again
+
+```bash
+python cli.py generation_progress.json --update-tags-only
+python cli.py generation_progress.json --update-tags-only --cover-image new_cover.jpg
+```
+
+This writes the title, author, narrator, series, series part, year, description, genre and cover into the finished files. The audio is not changed. The values come from the JSON file, as in a normal run: change `book_title` at the top of the file, and `author`, `narrator`, `series`, `series_index`, `year` or `description` under `settings`. An empty value removes the tag.
+
+- Chapter files keep their chapter title and track number. Chapter marks and lyrics stay.
+- The cover stays as it is unless you give a new one with `--cover-image` or `cover_image` in the JSON. A file without a cover gets the one a normal run would use.
+- It always updates the whole book, so it cannot be used with `--chapters`.
+- Only this book's files are changed. Files are not renamed. If a combined book keeps an old title in its name, the program tells you.
+- Formats: MP3, M4B, M4A, MP4 and FLAC take all tags and a cover. OGG and WebM take tags but no cover. WAV and MOV take only a few tags (title, artist, album, genre, date). AAC files cannot carry tags.
 
 ### CLI Workflow
 

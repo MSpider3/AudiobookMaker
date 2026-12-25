@@ -144,6 +144,10 @@ Matching is literal, case-insensitive and respects word boundaries. Use an exact
 
 The existing `pronunciation_map` runs first. A row's `spoken_text` takes the place of dictionary and contextual resolution for that row. The map and normal speech normalization still apply. These settings affect speech while keeping the source text for display.
 
+## Preview passages from a reviewed book
+
+`python cli.py generation_progress.json --narration-script script.jsonl --preview-passages 4` speaks a few minutes picked from the whole book into `<output>/preview/`. The chosen rows keep their speaker, style, emphasis, pause, take and `spoken_text`. Your script file is not changed. See the README for how passages are picked.
+
 ## Generation API
 
 Send `POST /api/v1/generate` with `chapters` and `config`. In `config.narration_script`, send an array of the parsed JSONL rows. Use the same chapter numbers and extracted `text` used to export the script. Supply `narration_cues` on chapter objects when available from the extraction so the generator can retain scene and emphasis metadata. A script path belongs in the CLI flag. To disable reviewed narration, omit the API field or set it to `null`. Send `contextual_pronunciation` and `narration_dictionary` alongside the script for speech pronunciation.
