@@ -39,7 +39,8 @@ def test_check_existing_progress_type_hints():
     # Gradio only injects the request when the annotation IS gr.Request;
     # ``Any | None`` silently received None.
     import gradio as gr
-    assert hints_check["request"] is gr.Request
+    # Python 3.10 reports a parameter defaulting to None as Optional; Gradio accepts both.
+    assert hints_check["request"] in (gr.Request, typing.Optional[gr.Request])
 
     hints_sess = typing.get_type_hints(_get_session_id)
     assert "request" in hints_sess
@@ -73,7 +74,7 @@ def test_request_parameters_are_typed_for_gradio_injection():
     ]
     assert len(handlers) >= 6
     for handler in handlers:
-        assert typing.get_type_hints(handler)["request"] is gr.Request, handler.__name__
+        assert typing.get_type_hints(handler)["request"] in (gr.Request, typing.Optional[gr.Request]), handler.__name__
 
 
 def test_build_app_succeeds():
