@@ -9,9 +9,11 @@ import io
 import logging
 import os
 import threading
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from audiobook_factory.tts_providers.base_tts_provider import (
+    DIALOGUE_DELIVERY_OPTION,
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
@@ -52,6 +54,9 @@ class F5TTSProvider(BaseTTSProvider):
                 minimum=8, maximum=64, step=1,
                 help="Flow-matching steps per chunk; more is slower and slightly cleaner.",
             ),
+            replace(DIALOGUE_DELIVERY_OPTION,
+                    help="Experimental, English only: soft dialogue is read very slightly slower, tense "
+                         "and angry dialogue very slightly faster. Nothing else changes."),
         ),
         pip_requirements=("f5-tts",),
     )
@@ -114,6 +119,9 @@ class F5TTSProvider(BaseTTSProvider):
         try:
             nfe_step = int(self.option("nfe_step", getattr(self.config, "nfe_step", 32)))
             speed = getattr(self.config, "speed", 1.0)
+            pace = self.delivery_control(text)
+            if pace:
+                speed = float(speed or 1.0) * pace
             seed = getattr(self.config, "seed", -1)
 
             # F5-TTS keeps at most ~12 s of the reference clip. Its transcript

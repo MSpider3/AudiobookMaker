@@ -32,9 +32,11 @@ import os
 import shutil
 import tempfile
 import threading
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from audiobook_factory.tts_providers.base_tts_provider import (
+    DIALOGUE_DELIVERY_OPTION,
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
@@ -85,6 +87,10 @@ class VoxCPMProvider(BaseTTSProvider):
                            help="Upstream default 2.0; higher follows the voice and text more strictly."),
             ProviderOption("inference_timesteps", "Diffusion steps", "int", 10, 4, 30, 1,
                            help="Upstream default 10; more steps are slower."),
+            replace(DIALOGUE_DELIVERY_OPTION,
+                help="Experimental, English only, and only while no voice transcript is set (a .txt beside the clip "
+                     "does not count in a book run): angry, tense, soft or shouted dialogue gets a short style "
+                     "note that is not spoken."),
         ),
         pip_requirements=("voxcpm==2.0.3",),
         install_notes=(
@@ -187,6 +193,8 @@ class VoxCPMProvider(BaseTTSProvider):
         transcript = self.reference_transcript(voice_path)
         if transcript:   # continuation mode: the clip and its words, on top of the timbre reference
             kwargs.update(prompt_wav_path=voice_path, prompt_text=transcript)
+        else:   # upstream has no style control beside a transcript: the parenthesis would be read
+            text = (self.delivery_control(text) or "") + text
         seed = getattr(self.config, "seed", -1)
         if seed is not None and int(seed) >= 0:
             kwargs["seed"] = int(seed)

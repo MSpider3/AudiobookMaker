@@ -135,6 +135,7 @@ _PROMPT_OVERHEAD_TOKENS: int = 64
 _MIN_TEMPERATURE: float = 0.01
 _MAX_TEMPERATURE: float = 1.99
 _MIN_TOP_P: float = 0.01
+_UPSTREAM_UI_MIN_TEMPERATURE: float = 0.7  # lower end of fish-speech's own WebUI slider
 _TOP_K_DISABLED: int = 1_000_000
 _RECOMMENDED_MAX_REFERENCE_SECONDS: float = 30.0
 _RECOMMENDED_MIN_REFERENCE_SECONDS: float = 5.0
@@ -1427,6 +1428,14 @@ class FishSpeechProvider(BaseTTSProvider):
         temperature = float(getattr(cfg, "temperature", 0.8))
         top_p = float(getattr(cfg, "top_p", 0.8))
         top_k = int(getattr(cfg, "top_k", 30))
+        if temperature < _UPSTREAM_UI_MIN_TEMPERATURE:
+            # Run settings built from AudiobookConfig alone carry the app's 0.3, made for Qwen.
+            self._warn_once(
+                "low_temperature",
+                "[Fish] temperature=%.2f is below the %.1f-1.0 range of fish-speech's own "
+                "web page. If the words come out wrong, set temperature 0.8, top_p 0.8, "
+                "top_k 30.", temperature, _UPSTREAM_UI_MIN_TEMPERATURE,
+            )
         return {
             "temperature": min(max(temperature, _MIN_TEMPERATURE), _MAX_TEMPERATURE),
             "top_p": min(max(top_p, _MIN_TOP_P), 1.0),

@@ -108,7 +108,7 @@ class EmphasisTests(TestCase):
             self.assertEqual(_directed_styles(config, chunks), ["angry"])
             self.assertIsNone(_directed_styles(replace(config, tts_options={}), chunks))
             self.assertIsNone(_directed_styles(replace(config, language="German"), chunks))
-        other = AudiobookConfig(tts_provider_name="kokoro", tts_options=directed)
+        other = AudiobookConfig(tts_provider_name="pocket", tts_options=directed)
         self.assertIsNone(_directed_styles(other, chunks))
 
 

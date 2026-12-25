@@ -393,6 +393,13 @@ class TestRequestValidation:
         assert cfg.max_chapter_retries == 3        # filled by the preset
         assert worker_mod.prepare_config({"tts_provider_name": "mock", "preset": "fast"}).verify_chunks == "off"
 
+    def test_prepare_config_uses_the_engines_own_sampling_values_unless_sent(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("ABM_OUTPUT_BASE", str(tmp_path))
+        fish = worker_mod.prepare_config({"tts_provider_name": "fish", "top_k": 12})
+        assert (fish.temperature, fish.top_k) == (0.8, 12)
+        plain = worker_mod.prepare_config({})
+        assert plain.temperature == worker_mod.AudiobookConfig().temperature
+
     @pytest.mark.parametrize("bad", ["turbo", 3, ["fast"]])
     def test_prepare_config_rejects_an_unknown_preset(self, bad, tmp_path, monkeypatch):
         monkeypatch.setenv("ABM_OUTPUT_BASE", str(tmp_path))

@@ -77,10 +77,50 @@ _TAGS = {
 }
 _STRESS = {"fish": "[emphasis] {}", "kitten": "((({})))"}
 
+# A very small pace change on the engine's own speed control; a shout has no pace of its own.
+_PACE = {"soft": 0.95, "tense": 1.04, "angry": 1.04}
+# Engines that take a line's style beside its text. A missing style is read plainly.
+_CONTROLS = {
+    # Breeze "voice direction" reads the same kind of written instruction as Qwen.
+    "breeze": _QWEN_DIRECTIONS,
+    # Upstream: more exaggeration for drama, with a lower cfg_weight to keep the pace. 0.5 / 0.5 is neutral.
+    "chatterbox": {"soft": {"exaggeration": 0.4}, "tense": {"exaggeration": 0.6, "cfg_weight": 0.4},
+                   "angry": {"exaggeration": 0.7, "cfg_weight": 0.3},
+                   "projected": {"exaggeration": 0.65, "cfg_weight": 0.35}},
+    # VoxCPM2 "controllable cloning": a leading parenthesis steers the delivery and is not spoken.
+    "voxcpm": {"soft": "(softer, quieter voice)", "tense": "(tense, restrained tone)",
+               "angry": "(angry, firm tone)", "projected": "(louder, projected voice)"},
+    "f5tts": _PACE,
+    "kokoro": _PACE,
+}
+
 
 def uses_tags(engine: str, language: str | None) -> bool:
     """Whether *engine* takes delivery tags in its text. The cues are English, like the rules."""
-    return engine in _TAGS and (language or "english").strip().lower() in ("english", "en")
+    return engine in _TAGS and _english(language)
+
+
+def takes_style(engine: str, language: str | None) -> bool:
+    """Whether *engine* can read a line's style, as a tag or a setting, in this language."""
+    return (engine in _TAGS or engine in _CONTROLS) and _english(language)
+
+
+def _english(language: str | None) -> bool:
+    return (language or "english").strip().lower() in ("english", "en")
+
+
+def line_control(engine: str, language: str | None, text: str) -> str | float | dict | None:
+    """What *engine* is given beside *text* to read it in its style, or None to read it as usual."""
+    if engine not in _CONTROLS or not _english(language):
+        return None
+    control = _CONTROLS[engine].get(direction(text)[0])
+    return dict(control) if isinstance(control, dict) else control
+
+
+def needs_no_transcript(engine: str, transcript: str | None) -> bool:
+    """False when the narrator's transcript rules out a style: VoxCPM2 would read the parenthesis aloud."""
+    # Only the configured text counts: a book run hands the engine the clip as bytes, without its .txt.
+    return engine != "voxcpm" or not (transcript or "").strip()
 
 
 def stresses_words(engine: str) -> bool:
@@ -92,7 +132,7 @@ def direction_option(engine: str) -> str | None:
     """The ``tts_options`` key that turns on *engine*'s own per-line delivery, or None."""
     if engine == "indextts":
         return "emotion_mode"
-    return "dialogue_delivery" if engine == "qwen" or engine in _TAGS else None
+    return "dialogue_delivery" if engine == "qwen" or engine in _TAGS or engine in _CONTROLS else None
 
 
 def _can_direct(engine: str, model: str | None, language: str | None) -> bool:
@@ -108,7 +148,7 @@ def _can_direct(engine: str, model: str | None, language: str | None) -> bool:
         return supports_dialogue_direction(model, language or "English")
     if engine == "kitten" and model != info.default_model:
         return False
-    return (language or "english").strip().lower() in ("english", "en")
+    return _english(language)
 
 
 def mode_tts_options(settings: dict, directed: bool) -> tuple[dict, str | None]:
@@ -126,7 +166,8 @@ def mode_tts_options(settings: dict, directed: bool) -> tuple[dict, str | None]:
         if key and options.get(key) == "directed":
             del options[key]
         return options, None
-    if not _can_direct(engine, settings.get("tts_model_name"), settings.get("language")):
+    if not (_can_direct(engine, settings.get("tts_model_name"), settings.get("language"))
+            and needs_no_transcript(engine, settings.get("voice_transcript"))):
         return options, ("This engine, model or book language has no delivery of its own for single lines; "
                          "the rest of the reading style still applies.")
     current = options.get(key) or ""

@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 # ── Export Config JSON ────────────────────────────────────────────────────────
 
-_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged", "redo_chunks", "preview_mode")
+_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged", "redo_chunks", "redo_takes", "preview_mode")
 _RESUME_FIELDS: tuple[str, ...] = (
     "status", "completed_chunks", "retry_count", "last_error", "duration", "flagged_chunks", "chunk_edits",
     "narration_key",

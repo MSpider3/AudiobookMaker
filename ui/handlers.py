@@ -182,7 +182,7 @@ _STYLE_SLOTS: tuple[str, ...] = (
 
 
 def on_reading_engine(
-    mode: Any, provider: Any, model: Any, language: Any, instruct: Any, state: Any,
+    mode: Any, provider: Any, model: Any, language: Any, instruct: Any, state: Any, transcript: Any = "",
 ) -> tuple[Any, ...]:
     """Sets the reading style's delivery option for the engine now selected."""
     if mode not in NARRATION_MODES:
@@ -192,7 +192,7 @@ def on_reading_engine(
     key = engines._canonical_provider(provider)
     options, note = mode_tts_options({
         "tts_provider_name": key, "tts_model_name": model, "language": language, "tts_instruct": instruct,
-        "tts_options": engines._provider_options_for(state, key),
+        "voice_transcript": transcript, "tts_options": engines._provider_options_for(state, key),
     }, mode in DIRECTED_NARRATION_MODES)
     new_state = {**(state if isinstance(state, dict) else {}), key: options}
     return new_state, time.time(), f"ℹ️ {note}" if note else ""

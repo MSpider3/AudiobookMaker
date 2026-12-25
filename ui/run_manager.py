@@ -421,8 +421,15 @@ def _book_busy(book_dir: str) -> bool:
     return bool(title) and api_client.is_api_healthy() and _find_backend_task(str(title)) is not None
 
 
-def _remake_chunks(book_dir: str, redo_map: dict[int, list[int]], request: Any) -> str:
-    """Starts a run that remakes the chunks of ``redo_map`` with the settings the book was made with."""
+def _remake_chunks(
+    book_dir: str, redo_map: dict[int, list[int]], request: Any, takes: int = 0,
+    before: Callable[[], None] | None = None,
+) -> str:
+    """Starts a run that remakes the chunks of ``redo_map`` with the settings the book was made with.
+
+    With *takes* (2 or 3) the chunks keep their audio and that many takes are made of each.
+    *before* changes the book's chunks; it runs only once nothing can refuse the run any more.
+    """
     prog_path = os.path.join(book_dir, shared._PROGRESS_FILE_NAME)
     session_id = sessions._get_session_id(request)
     if not sessions._owns_progress(prog_path, session_id):
@@ -437,7 +444,7 @@ def _remake_chunks(book_dir: str, redo_map: dict[int, list[int]], request: Any) 
     settings = dict(data.get("settings") or {})
     settings.update(
         output_dir=book_dir, redo_chunks=redo_map, redo_flagged=False, redo_chapters=[],
-        force_reprocess=False, preview_mode=False,
+        force_reprocess=False, preview_mode=False, redo_takes=takes,
     )
     cfg = AudiobookConfig.from_dict(settings)
     # Re-mastering kept chunks needs neither the clip nor the model.
@@ -455,6 +462,8 @@ def _remake_chunks(book_dir: str, redo_map: dict[int, list[int]], request: Any) 
     def load_chapters(run: _Run) -> list[ExtractedChapter]:
         return results._load_cached_chapters_if_available(prog_path, None, run.add_log, session_id=session_id) or []
 
+    if before:
+        before()
     _start_run(cfg, session_id, load_chapters)
     return "🔧 Remaking started. Follow it in the Generate tab (reload the page to re-attach); press Refresh here when it is done."
 

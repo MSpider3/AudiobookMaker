@@ -553,7 +553,7 @@ def _run_pipeline(
         # One-shot instructions describe this run, not the book: saved back
         # they would wipe or redo finished chapters on every later resume.
         settings_dict.update(force_reprocess=False, redo_chapters=[], redo_flagged=False, redo_chunks={},
-                             preview_mode=False, **saved_voice)
+                             redo_takes=0, preview_mode=False, **saved_voice)
     except Exception as e:
         logger.warning("Error serializing config: %s", e)
 
@@ -1447,25 +1447,31 @@ def _process_chapter(
                 logger.debug("Could not write the voice-free cache key: %s", exc)
         takes = [(c.takes, c.take) for c in chunks] if getattr(chunks[0], "row_id", None) else []
         moved: dict[int, int] = {}
+        # "Make more takes": the named chunks keep their audio and takes; nothing of theirs is removed.
+        more = min(int(config.redo_takes or 0), max(chunk_store.TAKE_NUMBERS)) if redo_chunks else 0
+        remake = None if more > 1 else redo_chunks
         if takes and not _voice_gone(config):
             from .narration_book import reconcile_cache
 
             # A valid manifest can narrow chapter invalidation to individual chunks.
             stale, moved = reconcile_cache(
                 Path(temp_dir) / _NARRATION_CACHE_FILE, idx, stored_key, cache_key,
-                _chunk_cache_fingerprint(config, _review_settings(config)), chunks, line_keys, config.max_len, redo_chunks,
+                _chunk_cache_fingerprint(config, _review_settings(config)), chunks, line_keys, config.max_len, remake,
                 key_file=Path(cache_key_path),
                 edited=chunk_store.edits_of(chunk_store._entry(prog_path_out, idx)),
             )
         if stale:
             removed = _clear_chunk_cache()
+            chunk_store.drop_takes(temp_dir)
             if removed and resume:
                 log(
                     f"  [Ch{idx}] Cached chunks were made from different text, voice or "
                     f"TTS settings — discarding {removed} and re-synthesizing."
                 )
-        elif redo_chunks:
-            chunk_store.remove_chunks(temp_dir, idx, redo_chunks)
+        elif remake:
+            chunk_store.remove_chunks(temp_dir, idx, remake)
+            if not takes:  # a script chapter's takes are handled by reconcile_cache
+                chunk_store.drop_takes(temp_dir, remake)
         # A chunk whose audio is reused keeps its verification flag, at its new index if it moved.
         taken = set(moved.values()) - moved.keys()  # slots now holding speech from another index
         saved_flags = chunk_store.entry_flags(prog_path_out, idx)
@@ -1542,6 +1548,7 @@ def _process_chapter(
             chunk_flagged_cb=_chunk_flagged,
             master_info=master_info,
             chunk_text_overrides=overrides,
+            **({"more_takes": dict.fromkeys(redo_chunks, more)} if more > 1 else {}),
         )
 
         if cancel.is_cancelled:

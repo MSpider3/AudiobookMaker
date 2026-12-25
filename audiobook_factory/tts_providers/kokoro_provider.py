@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import logging
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from audiobook_factory.tts_providers.base_tts_provider import (
+    DIALOGUE_DELIVERY_OPTION,
     BaseTTSProvider,
     ProviderInfo,
 )
@@ -96,6 +98,11 @@ class KokoroProvider(BaseTTSProvider):
         supports_seed=False,
         supports_voice_preset=False,
         preset_voices=_PRESETS,
+        options=(
+            replace(DIALOGUE_DELIVERY_OPTION,
+                    help="Experimental, English only: soft dialogue is read very slightly slower, tense "
+                         "and angry dialogue very slightly faster. Nothing else changes."),
+        ),
         pip_requirements=("kokoro==0.9.4", "misaki[zh]==0.9.4"),
         install_notes=(
             "Own environment on Python 3.12 (built with uv): python -m audiobook_factory.engine_envs install "
@@ -177,7 +184,7 @@ class KokoroProvider(BaseTTSProvider):
         if requested.strip() and not matched:   # a voice of another engine or language; none chosen: the default, silently
             self._warn_once(f"voice:{requested}", "[Kokoro] '%s' is not a voice of this book's language; using '%s'.",
                             requested, voice)
-        speed = float(getattr(self.config, "speed", 1.0) or 1.0)
+        speed = float(getattr(self.config, "speed", 1.0) or 1.0) * (self.delivery_control(text) or 1.0)
         with self._lock:
             self._ensure_initialised()
             self.bind_device()

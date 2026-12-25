@@ -18,7 +18,7 @@ from audiobook_factory.config import AudiobookConfig
 from audiobook_factory.credits import is_credit_entry
 from audiobook_factory import chunk_store
 from audiobook_factory.narration_delivery import (
-    Direction, direction_option, stresses_words, uses_tags, with_emphasis,
+    Direction, direction_option, needs_no_transcript, stresses_words, takes_style, with_emphasis,
 )
 from audiobook_factory.text_extractor import ExtractedChapter
 from audiobook_factory.progress_io import read_progress_file
@@ -117,7 +117,8 @@ def _directed_styles(config: AudiobookConfig, chunks: list) -> list[Direction | 
         from audiobook_factory.tts_providers.qwen_provider import supports_dialogue_direction
         if not supports_dialogue_direction(config.tts_model_name, config.language):
             return None
-    elif name != "indextts" and not uses_tags(name, config.language):
+    elif name != "indextts" and not (takes_style(name, config.language)
+                                     and needs_no_transcript(name, config.voice_transcript)):
         return None
     if chunks and getattr(chunks[0], "reviewed", False):
         styles = [chunk.style for chunk in chunks]

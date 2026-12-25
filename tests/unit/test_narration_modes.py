@@ -33,7 +33,7 @@ def test_studio_is_expressive_plus_checks():
 
 @pytest.mark.parametrize("engine,key", [
     ("indextts", "emotion_mode"), ("qwen", "dialogue_delivery"), ("fish", "dialogue_delivery"),
-    ("higgs", "dialogue_delivery"), ("kitten", "dialogue_delivery"), ("kokoro", None),
+    ("higgs", "dialogue_delivery"), ("kitten", "dialogue_delivery"), ("pocket", None),
 ])
 def test_direction_option(engine, key):
     assert direction_option(engine) == key
@@ -60,7 +60,7 @@ def test_users_own_emotion_choice_is_kept(extra):
 
 @pytest.mark.parametrize("settings", [
     {"tts_provider_name": "qwen"},  # Base clone
-    {"tts_provider_name": "kokoro"},
+    {"tts_provider_name": "pocket"},
     {"tts_provider_name": "fish", "language": "German"},
     {"tts_provider_name": "kitten", "tts_model_name": "KittenML/kitten-tts-2-nano"},
 ])
@@ -96,7 +96,7 @@ def test_no_flags_keep_the_saved_values():
 
 
 def test_cli_says_when_the_engine_cannot_direct(capsys):
-    settings = _finish({"tts_provider_name": "kokoro"}, "--narration-mode", "expressive")
+    settings = _finish({"tts_provider_name": "pocket"}, "--narration-mode", "expressive")
     assert settings["narration_pacing"] is True and "tts_options" not in settings
     assert "no delivery of its own" in capsys.readouterr().out
 
@@ -201,3 +201,53 @@ def test_language_code_en_is_tagged_like_english(engine):
              for text, end in (('"Get out of my house,', False), ('and never come back!" she shouted.', True))]
     english = AudiobookConfig(tts_provider_name=engine, language="English", tts_options=options)
     assert note is None and _directed_styles(config, lines) == _directed_styles(english, lines) is not None
+
+
+@pytest.mark.parametrize("engine", ["breeze", "chatterbox", "voxcpm", "f5tts", "kokoro"])
+def test_reading_styles_direct_the_engines_with_their_own_controls(engine):
+    from types import SimpleNamespace
+
+    from audiobook_factory.chapter_text import _directed_styles
+
+    options, note = mode_tts_options({"tts_provider_name": engine}, True)
+    assert options == {"dialogue_delivery": "directed"} and note is None
+    config = AudiobookConfig(tts_provider_name=engine, tts_options=options)
+    lines = [SimpleNamespace(text=text, paragraph_end=end, emphasis=[])
+             for text, end in (('"Get out of my house,', False), ('and never come back!" she shouted.', True))]
+    assert _directed_styles(config, lines) == ["projected", "projected"]
+    assert _directed_styles(AudiobookConfig(tts_provider_name=engine), lines) is None
+    assert _directed_styles(AudiobookConfig(tts_provider_name=engine, tts_options=options,
+                                            language="German"), lines) is None
+
+
+def test_voxcpm_with_a_transcript_is_not_directed():
+    from audiobook_factory.chapter_text import _directed_styles
+
+    options, note = mode_tts_options({"tts_provider_name": "voxcpm", "voice_transcript": "Hello."}, True)
+    assert options == {} and note
+    config = AudiobookConfig(tts_provider_name="voxcpm", tts_options={"dialogue_delivery": "directed"},
+                             voice_transcript="Hello.")
+    assert _directed_styles(config, []) is None
+
+
+def test_voxcpm_ignores_a_txt_beside_the_clip_like_the_book_run(tmp_path):
+    """A book run hands the engine the clip as bytes, so the .txt never reaches it."""
+    from types import SimpleNamespace
+
+    from audiobook_factory.chapter_text import _directed_styles
+
+    clip = tmp_path / "me.wav"
+    clip.with_suffix(".txt").write_text("Hello.")
+    options, note = mode_tts_options({"tts_provider_name": "voxcpm", "voice_file": str(clip)}, True)
+    assert options == {"dialogue_delivery": "directed"} and note is None
+    config = AudiobookConfig(tts_provider_name="voxcpm", tts_options=options, voice_file=str(clip))
+    lines = [SimpleNamespace(text=text, paragraph_end=end, emphasis=[])
+             for text, end in (('"Get out of my house,', False), ('and never come back!" she shouted.', True))]
+    assert _directed_styles(config, lines) == ["projected", "projected"]
+
+
+def test_ui_tells_that_voxcpm_cannot_direct_beside_a_typed_transcript():
+    from ui import handlers
+
+    state, _, note = handlers.on_reading_engine("expressive", "voxcpm", None, "English", "", {}, "Hello.")
+    assert note and state["voxcpm"] == {}

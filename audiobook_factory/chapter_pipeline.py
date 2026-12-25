@@ -168,6 +168,7 @@ class _WorkShare:
     styles: dict[int, Direction] = field(default_factory=dict)
     takes: dict[int, tuple[int, int | None]] = field(default_factory=dict)
     reuse_takes: bool = True
+    current: dict[int, tuple[str, int | None]] = field(default_factory=dict)
     voices: dict[int, tuple[str, str, bytes]] = field(default_factory=dict)
     batches: dict[str, int] = field(default_factory=dict, init=False)
     busy_seconds: dict[str, float] = field(default_factory=dict, init=False)
@@ -505,10 +506,15 @@ def _synthesize_takes(
     reuse_takes: bool,
     verifier: ChunkVerifier | None,
     device: str | None,
+    current: tuple[str, int | None] | None = None,
 ) -> tuple[bytes, float, str | None]:
-    """Screen a bounded set of candidates under the worker's delivery scope."""
+    """Screen a bounded set of candidates under the worker's delivery scope.
+
+    With *current* (``(chunk file in the book, its take number)``) the other
+    takes are only added beside it: the book's audio is returned unchanged.
+    """
     count, selected = take_plan
-    folder = Path(out_dir) / "narration_takes" / str(chunk_index)
+    folder = Path(out_dir) / chunk_store.TAKES_DIR_NAME / str(chunk_index)
     folder.mkdir(parents=True, exist_ok=True)
     candidates: dict[int, tuple[list[str], float, bytes, float]] = {}
     failures: dict[int, str] = {}
@@ -517,6 +523,8 @@ def _synthesize_takes(
     if selected is not None and reuse_takes and (folder / f"{selected}.wav").is_file():
         order.remove(selected)
         order.insert(0, selected)
+    if current is not None and current[1] in order:
+        order.remove(current[1])
     for take in order:
         if cancel_token.is_cancelled:
             raise CancelledError("Chapter pipeline cancelled during take generation.")
@@ -567,6 +575,10 @@ def _synthesize_takes(
 
     for take, reason in failures.items():
         logger.warning("[takes] Chunk %d rejected take %d: %s", chunk_index, take, reason)
+    if current is not None:
+        import soundfile
+
+        return Path(current[0]).read_bytes(), soundfile.info(current[0]).duration, None
     if selected is not None and selected not in candidates:
         raise RuntimeError(f"Chunk {chunk_index} selected take {selected} is unusable: {failures[selected]}")
     if not candidates:
@@ -596,6 +608,7 @@ def _synthesize_batch(
     *,
     takes: dict[int, tuple[int, int | None]] | None = None,
     reuse_takes: bool = True,
+    current: dict[int, tuple[str, int | None]] | None = None,
 ) -> None:
     """Synthesizes one batch, verifies it and hands each chunk to Stage C.
 
@@ -620,6 +633,7 @@ def _synthesize_batch(
         device: The GPU running *provider*; its own Whisper checks the chunks.
         takes: Multiple-take plans keyed by physical chunk index.
         reuse_takes: Reuse candidate WAVs from a previous attempt.
+        current: Chunks whose book audio stays while takes are added (see ``_synthesize_takes``).
 
     Raises:
         Exception: Anything the provider raises; the caller decides what to
@@ -641,6 +655,7 @@ def _synthesize_batch(
                 data, duration, flag = _synthesize_takes(
                     provider, chunk_index, text, voice_ref, config, out_dir, cancel_token,
                     takes[chunk_index], reuse_takes, verifier, device,
+                    current=(current or {}).get(chunk_index),
                 )
             else:
                 audio, duration = next(ordinary)
@@ -774,6 +789,7 @@ def _stage_b_device_worker(
                         cancel_token, progress_state, chapter_index, verifier,
                         chunk_completed_cb, _note_written, chunk_flagged_cb, device=device,
                         **({"takes": share.takes, "reuse_takes": share.reuse_takes} if share.takes else {}),
+                        **({"current": share.current} if share.current else {}),
                     )
                 share.record(device, time.monotonic() - batch_started)
             except CancelledError:
@@ -834,6 +850,7 @@ def run_chapter_pipeline(
     chunk_flagged_cb: Callable[[int, str], None] | None = None,
     master_info: dict | None = None,
     chunk_text_overrides: dict[int, str] | None = None,
+    more_takes: dict[int, int] | None = None,
 ) -> list[float]:
     """Synthesizes, masters, and writes one chapter.
 
@@ -877,6 +894,8 @@ def run_chapter_pipeline(
         chunk_text_overrides: ``{chunk index: text}`` spoken instead of the
             planned text (the chunk editor). Applied after the plan, so the
             cache key is unaffected.
+        more_takes: ``{chunk index: total takes}`` to make for chunks that are
+            already in the book. Their audio stays; only the missing takes are spoken.
 
     Chunk files stay in ``out_dir`` (FLAC) after the chapter is mastered, so a
     chunk can later be edited and remade on its own; the caller decides when
@@ -901,6 +920,9 @@ def run_chapter_pipeline(
             raise ValueError("Expected one plan per sentence with 1–3 takes and an optional 1-based selection.")
         if "voicedesign" in (config.tts_model_name or "").lower() and any(count > 1 for count, _ in chunk_takes):
             raise ValueError("Use a fixed voice or clone for multiple takes.")
+    more_takes = more_takes or {}
+    if more_takes and "voicedesign" in (config.tts_model_name or "").lower():
+        raise ValueError("Use a fixed voice or clone for multiple takes.")
 
     os.makedirs(out_dir, exist_ok=True)
 
@@ -926,7 +948,7 @@ def run_chapter_pipeline(
     resume = getattr(config, "resume_incomplete_chunks", True) and reusable != set()
 
     for idx, chunk_text in enumerate(all_chunks):
-        if resume and (reusable is None or idx in reusable):
+        if resume and idx not in more_takes and (reusable is None or idx in reusable):
             chunk_path = chunk_store.existing_chunk(out_dir, chapter_index, idx)
             if chunk_path and _validate_chunk_file(chunk_path):
                 try:
@@ -983,6 +1005,10 @@ def run_chapter_pipeline(
     if owners and chunk_takes:
         work_share.takes = {i: chunk_takes[owner] for i, owner in enumerate(owners)
                             if chunk_takes[owner][0] > 1}
+    for i, count in more_takes.items():
+        work_share.takes[i] = (count, None)
+        if chunk := chunk_store.existing_chunk(out_dir, chapter_index, i):
+            work_share.current[i] = (chunk, chunk_store.keep_take(out_dir, chapter_index, i))
 
     from audiobook_factory import studio_sound
 

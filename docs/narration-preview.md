@@ -75,11 +75,31 @@ One choice sets how the book is read. In the web page, pick **Reading style** on
 | `expressive` | on | on | on | on | |
 | `studio` | on | on | on | on | Whisper transcript check, review report, [audio repair and light voice polish](#studio-sound) |
 
-The engine's own delivery is **Emotion source → directed** on IndexTTS, and **Dialogue delivery → directed** on Qwen 1.7B CustomVoice, Fish, Higgs and Kitten 1.7B. It works for English books. With another engine, model or language, the rest of the style still applies and you are told so. An emotion source you set yourself (for example IndexTTS `script`, or your own emotion vector) is kept. `classic` and `natural` turn delivery off only if it was `directed`.
+The engine's own delivery is **Emotion source → directed** on IndexTTS, and **Dialogue delivery → directed** on the other engines that have it (see [Delivery for each engine](#delivery-for-each-engine)). It works for English books. With another engine, model or language, the rest of the style still applies and you are told so. An emotion source you set yourself (for example IndexTTS `script`, or your own emotion vector) is kept. `classic` and `natural` turn delivery off only if it was `directed`.
 
 Your own command-line flags win over the style, and the style wins over the saved settings file. The style itself is not saved, only the settings it changed, so a restored progress file shows **Custom**. Only `studio` changes the chunk check, the review report, audio repair and voice polish (not room tone); picking another style afterwards leaves them as they are.
 
 The expressive parts have not been judged by ear as a whole on a real engine. Listen to one chapter first.
+
+## Delivery for each engine
+
+The narrator stays the same on every line: no engine switches speaker, recording or voice for a style. Delivery is off by default, works for English books only, and leaves neutral lines and narration as they were. Turn it on with a reading style (`expressive`, `studio`), with **Dialogue delivery → directed** (IndexTTS: **Emotion source → directed**), or with `"dialogue_delivery": "directed"` in `tts_options`.
+
+| Engine | What a styled line uses | Not possible |
+|---|---|---|
+| IndexTTS | its emotion vectors | no real whisper |
+| Qwen 1.7B CustomVoice | a short written instruction | Base voice clones, VoiceDesign and 0.6B have no control; word stress |
+| Fish, Higgs, Kitten 1.7B | [delivery tags](#experimental-delivery-tags-for-fish-higgs-and-kitten) | some styles have no tag; Kitten mini, nano and pico |
+| Breeze TTS 2 | a short written instruction, added after your own style prompt | Chinese books. Upstream suggests a higher guidance scale for instructions, which this app does not use, so the effect may be weak |
+| Chatterbox | `exaggeration` 0.4 soft, 0.6 tense, 0.7 angry, 0.65 projected (neutral 0.5), with a lower `cfg_weight` for the last three | there is no setting for one emotion, only for more or less |
+| VoxCPM2 | a short note in parentheses before the line, which is not spoken | **only while no transcript is set** (the voice transcript box or setting). With one, upstream has no style control. A `.txt` beside the clip does not count: a book run does not use it, though the single-line voice test does and adds no note |
+| F5-TTS, Kokoro | pace only: soft 0.95×, tense and angry 1.04× of your speed | loudness, emotion; shouted lines are unchanged |
+| Ming-3.0-TTS | nothing | upstream's emotion task takes no transcript, so it would copy the narrator less closely on those lines; its free-form instruction is not meant to be used with a reference clip |
+| OmniVoice | nothing | style words are not made for single lines of a cloned voice (the closest is a full whisper) |
+| MOSS, Dots, Pocket, Voxtral, MagpieTTS, Phonon, Silero | nothing | no documented per-line control that this app can use and keep the voice |
+| Maya, Drama 3 | nothing | only sound tags such as laughs or sighs (Maya calls its tags best effort); they are not delivery styles |
+
+Breeze speaks plain and instructed lines in separate batches, so directed chapters can take a little longer. Nobody has listened to the Breeze, Chatterbox, VoxCPM2, F5-TTS or Kokoro delivery on a real engine yet; the values are cautious guesses. Listen to one chapter first, and check that no VoxCPM2 style note is read aloud.
 
 ## Opt-in chapter pacing
 
@@ -218,6 +238,10 @@ Enable `--contextual-pronunciation` on the CLI or set `"contextual_pronunciation
 Matching is literal, case-insensitive and respects word boundaries. Use an exact locale, a base language such as `en`, or `*`. An optional `context` is a literal phrase containing the term exactly once. Optional `sense` is a label. Approval controls eligibility and locking requires approval. Set `confidence` between 0 and 1. Source precedence is locked entries, series, book and user at the same priority, English rules, then approved AI entries. At equal priority, a more specific locale or matching context can win. Equally ranked conflicting renderings leave the original span intact.
 
 The existing `pronunciation_map` runs first. A row's `spoken_text` takes the place of dictionary and contextual resolution for that row. The map and normal speech normalization still apply. These settings affect speech while keeping the source text for display.
+
+## Choosing takes on the web page
+
+The **Chunks** tab lists the takes of a chunk and can make 2 or 3 of them, also for a row that asked for one. **Use this take** replaces that chunk's audio and rebuilds the chapter without speaking anything. The choice is per chunk and lives in the book's kept chunks, not in your script: the script file and its `take` field are not changed. Giving the row a different `take` later, changing its words or redoing the chapter replaces your choice. From the command line, use the script's `takes` and `take` fields; there is no command for choosing takes of a book made without a script. Whether takes differ enough to matter has not been judged by ear on a real engine.
 
 ## Preview passages from a reviewed book
 

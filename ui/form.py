@@ -113,6 +113,7 @@ _CONFIG_FIELDS_NOT_IN_UI: frozenset[str] = frozenset({
     "redo_chapters",         # set by "Redo selected chapters"
     "redo_flagged",          # set by "Redo flagged chunks"
     "redo_chunks",           # set by the chunk editor
+    "redo_takes",            # set by the chunk editor
     "device",                # the GPU pool picks devices
     "preview_mode",          # "Preview Chapters" has its own handler
     "retry_failed_at_end",   # always on

@@ -288,6 +288,7 @@ class AudiobookConfig:
     redo_chapters:            list  = field(default_factory=list) # Chapter numbers to regenerate even if completed
     redo_flagged:             bool  = False    # Re-synthesize only the chunks flagged by verification, from the kept chunk cache
     redo_chunks:              dict  = field(default_factory=dict)  # One-shot, from the chunk editor: {chapter: [chunk indices]} to remake; [] rebuilds the chapter from its chunks
+    redo_takes:               int   = 0        # One-shot, with redo_chunks: 2 or 3 keeps those chunks' audio and speaks takes up to this many
     batch_size:               int   = 0        # TTS chunks per forward pass; 0 = size from free VRAM
 
     # ── Narration quality ─────────────────────────────────────────────────────

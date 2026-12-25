@@ -27,7 +27,7 @@ _COVER_FILE_NAMES: tuple[str, ...] = ("cover.jpg", "cover.jpeg", "cover.png", "c
 # are honoured from the command line only: a JSON that carries them (the
 # pipeline writes the last run's settings back) would otherwise wipe or redo
 # finished chapters on every resume.
-_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged", "redo_chunks")
+_ONE_SHOT_SETTINGS: tuple[str, ...] = ("force_reprocess", "redo_chapters", "redo_flagged", "redo_chunks", "redo_takes")
 
 # argparse destination → AudiobookConfig field, for flags that simply replace a value.
 _VALUE_FLAGS: tuple[tuple[str, str], ...] = (

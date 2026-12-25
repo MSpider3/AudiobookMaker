@@ -6,6 +6,7 @@ Chatterbox Multilingual v3 against a fake upstream (``chatterbox.mtl_tts``).
 from __future__ import annotations
 
 import io
+import json
 import os
 import sys
 import types
@@ -18,9 +19,11 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from audiobook_factory.narration_delivery import delivery_scope
 from audiobook_factory.pipeline import AudiobookConfig
 from audiobook_factory.tts_providers import get_tts_provider
 from audiobook_factory.tts_providers.chatterbox_provider import _REVISION
+from audiobook_factory.tts_providers.remote_provider import RemoteProvider
 
 
 class _FakeChatterbox:
@@ -40,7 +43,7 @@ class _FakeChatterbox:
         return model
 
     def generate(self, text, language_id, audio_prompt_path=None, **kwargs):
-        self.requests.append({"text": text, "language_id": language_id, "audio_prompt_path": audio_prompt_path})
+        self.requests.append({"text": text, "language_id": language_id, "audio_prompt_path": audio_prompt_path, **kwargs})
         import torch
         return torch.full((1, 24000), 0.1)
 
@@ -139,3 +142,59 @@ class TestChatterbox:
         info = get_tts_provider("chatterbox-v3", AudiobookConfig(), device="cpu").INFO
         assert info.name == "chatterbox" and info.commercial_use and info.supports_voice_clone
         assert info.transcript == "unused" and "retired" in info.description
+
+
+_STYLE_KWARGS = {
+    "neutral": {}, "soft": {"exaggeration": 0.4}, "tense": {"exaggeration": 0.6, "cfg_weight": 0.4},
+    "angry": {"exaggeration": 0.7, "cfg_weight": 0.3}, "projected": {"exaggeration": 0.65, "cfg_weight": 0.35},
+}
+
+
+class TestDialogueDelivery:
+
+    def _spoken(self, text, directions, **settings):
+        with delivery_scope(directions):
+            _provider(**settings).synthesize(text, _voice(), return_bytes=True)
+        request = _FakeChatterbox.instances[-1].requests[-1]
+        return {k: v for k, v in request.items() if k in ("exaggeration", "cfg_weight")}
+
+    @pytest.mark.parametrize("style", _STYLE_KWARGS)
+    def test_each_style_has_its_own_setting(self, chatterbox, style):
+        directed = {"tts_options": {"dialogue_delivery": "directed"}}
+        assert self._spoken("Text.", style, **directed) == _STYLE_KWARGS[style]
+
+    def test_off_and_non_english_send_nothing_extra(self, chatterbox):
+        assert self._spoken('"Go!" he shouted.', "angry") == {}
+        assert self._spoken('"Go!"', "angry", language="German", tts_options={"dialogue_delivery": "directed"}) == {}
+
+    def test_a_line_without_a_scope_is_read_from_its_cue(self, chatterbox):
+        directed = {"tts_options": {"dialogue_delivery": "directed"}}
+        assert self._spoken("Text.", None, **directed) == {}
+        assert self._spoken('"Go!" he snapped.', None, **directed) == _STYLE_KWARGS["angry"]
+
+    def test_direction_reaches_the_engine_in_its_own_process(self, tmp_path):
+        package = tmp_path / "chatterbox"
+        package.mkdir()
+        (package / "__init__.py").write_text("")
+        (package / "mtl_tts.py").write_text(
+            "import json, torch\n"
+            "class ChatterboxMultilingualTTS:\n"
+            "    sr = 24000\n"
+            "    @classmethod\n"
+            "    def from_pretrained(cls, device, t3_model=None):\n"
+            "        return cls()\n"
+            "    def generate(self, text, language_id, audio_prompt_path=None, **kwargs):\n"
+            f"        open({str(tmp_path / 'seen.json')!r}, 'w').write(json.dumps(kwargs))\n"
+            "        return torch.full((1, 2400), 0.1)\n"
+        )
+        config = AudiobookConfig(tts_provider_name="chatterbox", tts_options={"dialogue_delivery": "directed"})
+        python = tmp_path / "python"   # RemoteProvider sets PYTHONPATH itself: add the fake in a wrapper
+        python.write_text(f'#!/bin/sh\nPYTHONPATH="{tmp_path}:$PYTHONPATH" exec "{sys.executable}" "$@"\n')
+        python.chmod(0o755)
+        provider = RemoteProvider("chatterbox", str(python), {}, config, device="cpu")
+        try:
+            with delivery_scope("angry"):
+                provider.synthesize("Text.", _voice(), return_bytes=True)
+        finally:
+            provider.cleanup()
+        assert json.loads((tmp_path / "seen.json").read_text()) == _STYLE_KWARGS["angry"]

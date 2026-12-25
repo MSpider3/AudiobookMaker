@@ -258,14 +258,15 @@ def _wire_voice_studio(C: dict[str, Any], w: SimpleNamespace) -> None:
         handlers.on_model_change, inputs=[C["tts_provider_name"], C["tts_model_name"]], outputs=_out(C, handlers._MODEL_SLOTS),
         api_name="model_change",
     )
-    _wire_reading_style(C, (engine_changed, model_changed))
+    engine_events = [engine_changed, model_changed]
     C["voice_file"].change(voice_clip.analyze_voice_clip, inputs=[C["voice_file"]], outputs=[w.voice_status_md])
     if w.transcribe_btn is not None:
-        w.transcribe_btn.click(
+        engine_events.append(w.transcribe_btn.click(
             voice_clip.transcribe_reference,
             inputs=[C["voice_file"], C["language"], C["verify_asr_model"]],
             outputs=[C["voice_transcript"], w.transcribe_status],
-        )
+        ))
+    _wire_reading_style(C, tuple(engine_events))
     C["voice_preset"].change(
         preview.on_preset_upload, inputs=[C["voice_preset"], C["tts_provider_name"]], outputs=[w.preset_status],
     )
@@ -293,7 +294,7 @@ def _wire_voice_studio(C: dict[str, Any], w: SimpleNamespace) -> None:
 def _wire_reading_style(C: dict[str, Any], engine_events: tuple[Any, ...]) -> None:
     """Reading style: move its controls, and follow a change of engine, model or language."""
     inputs = [C[k] for k in ("narration_mode", "tts_provider_name", "tts_model_name", "language",
-                             "tts_instruct", "tts_options")]
+                             "tts_instruct", "tts_options", "voice_transcript")]
     engine_outputs = _out(C, handlers._STYLE_ENGINE_SLOTS)
     C["narration_mode"].input(
         handlers.on_reading_style, inputs=inputs, outputs=_out(C, handlers._STYLE_SLOTS), show_progress="hidden",
@@ -301,6 +302,7 @@ def _wire_reading_style(C: dict[str, Any], engine_events: tuple[Any, ...]) -> No
     for event in engine_events:
         event.then(handlers.on_reading_engine, inputs=inputs, outputs=engine_outputs, show_progress="hidden")
     C["language"].input(handlers.on_reading_engine, inputs=inputs, outputs=engine_outputs, show_progress="hidden")
+    C["voice_transcript"].blur(handlers.on_reading_engine, inputs=inputs, outputs=engine_outputs, show_progress="hidden")
     # A hand-made change means the style no longer describes the settings.
     for key in ("narration_pacing", "contextual_pronunciation", "emotional_continuity"):
         C[key].input(lambda: handlers._PRESET_CUSTOM, outputs=[C["narration_mode"]], show_progress="hidden")

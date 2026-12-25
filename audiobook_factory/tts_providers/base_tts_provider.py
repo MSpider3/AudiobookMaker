@@ -381,6 +381,14 @@ class BaseTTSProvider(ABC):
             return declared.default if declared.default is not None else default
         return value
 
+    def delivery_control(self, text: str) -> Any:
+        """The setting that reads *text* in its style, when the user asked for it; else None."""
+        if self.option("dialogue_delivery") != "directed":
+            return None
+        from audiobook_factory.narration_delivery import line_control
+
+        return line_control(self.info().name, self.config.language, text)
+
     def with_delivery_tags(self, text: str, spoken: str) -> str:
         """Adds the delivery tags for the line *text* to *spoken* when the user asked for them.
 

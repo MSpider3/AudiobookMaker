@@ -10,6 +10,11 @@ Edited text is stored per chapter in the progress file under ``chunk_edits``
 *after* chunks are planned and never enters the chunk-cache fingerprint, so an
 edit cannot invalidate the other chunks. An edit whose ``original`` no longer
 matches the planned chunk (the chapter text changed) is stale and is dropped.
+
+Takes are other readings of one chunk, kept as
+``narration_takes/<index>/<take>.wav`` in the chapter folder. The one in the
+book is simply the chunk file, so choosing a take writes it there and nothing
+about the choice has to be saved anywhere else.
 """
 from __future__ import annotations
 
@@ -20,6 +25,7 @@ import re
 import shutil
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from audiobook_factory.progress_io import read_progress_file, update_chapter_fields
@@ -34,6 +40,8 @@ _EDITS_KEY: str = "chunk_edits"
 _MAX_EDIT_FACTOR: int = 4   # an edit may be at most this many times the chunk limit
 # Edits are a read-modify-write of one progress key; two UI clicks must not lose one.
 _EDITS_LOCK = threading.Lock()
+TAKES_DIR_NAME: str = "narration_takes"
+TAKE_NUMBERS: tuple[int, ...] = (1, 2, 3)
 
 
 class EditRefused(RuntimeError):
@@ -165,6 +173,114 @@ def finish_book(output_dir: str, *, running: bool = False) -> int:
     except OSError:
         pass
     return removed
+
+
+# ── Takes ─────────────────────────────────────────────────────────────────────
+
+def chapter_dir(output_dir: str, chapter: int) -> str:
+    """The chunk folder of one chapter."""
+    return os.path.join(output_dir, CHUNK_DIR_NAME, f"abm_ch{chapter:03d}")
+
+
+def take_path(out_dir: str, index: int, take: int) -> str:
+    """File of one take of one chunk."""
+    return os.path.join(out_dir, TAKES_DIR_NAME, str(int(index)), f"{int(take)}.wav")
+
+
+def drop_takes(out_dir: str, indices: list[int] | None = None) -> None:
+    """Deletes the takes of these chunks (all of the chapter's when None): their words or voice changed."""
+    root = os.path.join(out_dir, TAKES_DIR_NAME)
+    for target in [root] if indices is None else [os.path.join(root, str(int(i))) for i in indices]:
+        shutil.rmtree(target, ignore_errors=True)
+
+
+def _same_audio(take_file: str, chunk_file: str) -> bool:
+    """True when *take_file*, stored as a chunk, would sound exactly like *chunk_file*."""
+    try:
+        import numpy as np
+        import soundfile as sf
+
+        with open(take_file, "rb") as fh:
+            stored = sf.read(io.BytesIO(encode_chunk(fh.read())[0]), dtype="float32")
+        kept = sf.read(chunk_file, dtype="float32")
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return False
+    return stored[1] == kept[1] and np.array_equal(stored[0], kept[0])
+
+
+def take_in_book(out_dir: str, chapter: int, index: int) -> int | None:
+    """Number of the take whose audio the book has now, or None."""
+    chunk = existing_chunk(out_dir, chapter, index)
+    if not chunk:
+        return None
+    return next((t for t in TAKE_NUMBERS
+                 if os.path.isfile(path := take_path(out_dir, index, t)) and _same_audio(path, chunk)), None)
+
+
+def keep_take(out_dir: str, chapter: int, index: int) -> int | None:
+    """Saves the audio now in the book as a take, unless it already is one; returns its number."""
+    if (found := take_in_book(out_dir, chapter, index)) is not None:
+        return found
+    chunk = existing_chunk(out_dir, chapter, index)
+    free = next((t for t in TAKE_NUMBERS if not os.path.exists(take_path(out_dir, index, t))), None)
+    if not chunk or free is None:
+        return None
+    import soundfile as sf
+
+    path = take_path(out_dir, index, free)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    samples, rate = sf.read(chunk, dtype="float32")
+    sf.write(f"{path}.part", samples, rate, format="WAV", subtype="PCM_24")
+    os.replace(f"{path}.part", path)
+    return free
+
+
+@dataclass(frozen=True)
+class TakeInfo:
+    """One take as the editor shows it."""
+
+    take: int
+    path: str
+    duration: float | None
+    flags: list[str]     # from narration_quality.inspect_clip
+    in_book: bool
+
+
+def list_takes(out_dir: str, chapter: int, index: int) -> list[TakeInfo]:
+    """The takes kept for a chunk, by number."""
+    from audiobook_factory.narration_quality import inspect_clip
+
+    current = take_in_book(out_dir, chapter, index)
+    found = []
+    for take in TAKE_NUMBERS:
+        path = take_path(out_dir, index, take)
+        if os.path.isfile(path):
+            report = inspect_clip(Path(path))
+            found.append(TakeInfo(take, path, report["duration"], report["flags"], take == current))
+    return found
+
+
+def use_take(prog_path: str, out_dir: str, chapter: int, index: int, take: int) -> None:
+    """Makes a take the chunk's audio. Nothing is spoken; the chapter must be rebuilt afterwards.
+
+    The chunk's "failed verification" flag goes too: the user has judged this
+    audio, and "redo flagged" must not replace it.
+
+    Raises:
+        ValueError: There is no such take, or it cannot be played.
+    """
+    from audiobook_factory.narration_quality import inspect_clip
+
+    path = take_path(out_dir, index, take)
+    if take not in TAKE_NUMBERS or not os.path.isfile(path):
+        raise ValueError("That take is not there any more; press Refresh.")
+    if set(inspect_clip(Path(path))["flags"]) - {"clipping"}:
+        raise ValueError("That take has no usable sound.")
+    with open(path, "rb") as fh:
+        write_chunk(out_dir, chapter, index, fh.read())
+    flags = entry_flags(prog_path, chapter)
+    if any(int(f["chunk"]) == index for f in flags):
+        update_chapter_fields(prog_path, chapter, {"flagged_chunks": [f for f in flags if int(f["chunk"]) != index]})
 
 
 # ── Edits ─────────────────────────────────────────────────────────────────────
@@ -322,7 +438,7 @@ def list_chunks(
     overrides, _stale = resolve_overrides(edits_of(entry, config.max_len), planned)
     flags = {int(f["chunk"]): str(f.get("reason", "")) for f in (entry.get("flagged_chunks") or [])
              if isinstance(f, dict) and is_index(f.get("chunk", ""))}
-    temp_dir = os.path.join(config.output_dir, CHUNK_DIR_NAME, f"abm_ch{num:03d}")
+    temp_dir = chapter_dir(config.output_dir, num)
     chunks = [
         ChunkInfo(
             index=i, planned=text, text=overrides.get(i, text), edited=i in overrides,

@@ -152,6 +152,7 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
       option of kind ``"file"`` must be empty or an existing regular file.
     * ``voice_palette`` must be empty or a folder of the web UI or the output base.
     * ``tts_options`` must be a flat ``{str: scalar}`` mapping.
+    * Sampling values the request leaves out are the engine's recommended ones.
     * ``preset`` (optional) names a ``QUALITY_PRESETS`` entry; it fills only
       the keys the request did not send.
     * Everything else passes ``audiobook_factory.config.validate`` (choice
@@ -175,7 +176,7 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
         With a ``code`` describing what was rejected.
     """
     from audiobook_factory.tts_providers.registry import (
-        canonical_name, is_known_provider, provider_info,
+        apply_recommended_settings, canonical_name, is_known_provider, provider_info,
     )
 
     if not isinstance(config_dict, dict):
@@ -203,6 +204,9 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
             )
         config_dict = apply_preset(preset, dict(config_dict), explicit=set(config_dict))
 
+    # Like the CLI and the web page: the engine's own sampling values, not Qwen's, where the request sent none.
+    config_dict = apply_recommended_settings(
+        config_dict.get("tts_provider_name"), dict(config_dict), explicit=set(config_dict))
     try:
         cfg = AudiobookConfig.from_dict(config_dict)
     except Exception as exc:
