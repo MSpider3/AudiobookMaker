@@ -20,7 +20,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 import cli
-from audiobook_factory.config import QUALITY_PRESETS, AudiobookConfig, apply_preset, validate
+from audiobook_factory.config import OUTPUT_PRESETS, QUALITY_PRESETS, AudiobookConfig, apply_preset, validate
 from audiobook_factory.estimate import (
     NO_ESTIMATE, estimate_wall_seconds, format_estimate, speed_factor,
 )
@@ -171,7 +171,7 @@ class TestPresetFlag:
         return settings
 
     def test_preset_overrides_the_saved_json_but_not_a_flag(self, tmp_path):
-        settings = self._settings(
+        settings = TestPresetFlag._settings(
             tmp_path, {"verify_chunks": "duration", "max_chapter_retries": 0},
             "--preset", "best", "--verify", "off",
         )
@@ -205,3 +205,56 @@ class TestUiPreset:
         from ui import handlers
         for preset in QUALITY_PRESETS.values():
             assert set(preset["settings"]) <= set(handlers._PRESET_SLOTS)
+
+
+class TestOutputPresets:
+    @pytest.fixture(autouse=True)
+    def _handlers(self):
+        global handlers
+        from ui import handlers
+
+    @pytest.mark.parametrize("name", list(OUTPUT_PRESETS))
+    def test_values_pass_validate_and_fit_the_ui_controls(self, name):
+        from ui import shared
+
+        values = OUTPUT_PRESETS[name]["settings"]
+        validate(AudiobookConfig(**values))
+        assert set(values) <= set(handlers._OUTPUT_PRESET_SLOTS)
+        choices = {"output_format": shared._OUTPUT_FORMATS, "bitrate_kbps": shared._BITRATES,
+                   "sample_rate": shared._SAMPLE_RATES, "channels": shared._CHANNELS}
+        for key, value in values.items():
+            if key in choices:
+                assert value in choices[key]
+            if key in ("lufs", "true_peak"):
+                low, high, _step = shared._RANGES[key]
+                assert low <= value <= high
+
+    def test_retail_stays_inside_the_retail_check_limits(self):
+        from audiobook_factory import retail_check as rc
+
+        values = OUTPUT_PRESETS["retail"]["settings"]
+        assert values["true_peak"] < rc._PEAK_MAX_DB and rc._RMS_MIN_DB < values["lufs"] < rc._RMS_MAX_DB
+        assert values["bitrate_kbps"] >= rc._MP3_MIN_KBPS and values["sample_rate"] == rc._MP3_SAMPLE_RATE
+
+    def test_a_typed_flag_beats_the_preset_and_the_preset_beats_the_saved_json(self, tmp_path):
+        settings = TestPresetFlag._settings(
+            tmp_path, {"bitrate_kbps": 64, "true_peak": -1.0},
+            "--output-preset", "retail", "--bitrate", "256",
+        )
+        assert settings["bitrate_kbps"] == 256 and settings["true_peak"] == -3.5
+        assert settings["retail_check"] is True
+
+    def test_review_report_flag_and_saved_value(self, tmp_path):
+        assert TestPresetFlag._settings(tmp_path, {}, "--review-report")["review_report"] is True
+        assert AudiobookConfig.from_dict({"review_report": True}).review_report is True
+        assert AudiobookConfig.from_dict({}).review_report is False
+
+    def test_handler_clears_what_an_earlier_preset_set(self):
+        """Picking another preset must not keep retail's credits, check or loudness."""
+        updates = dict(zip(handlers._OUTPUT_PRESET_SLOTS, handlers.on_output_preset_change("archive")))
+        assert updates["output_format"]["value"] == "flac"
+        base = AudiobookConfig()
+        for key in handlers._OUTPUT_PRESET_SLOTS:
+            if key != "output_format":
+                assert updates[key]["value"] == getattr(base, key), key
+        assert all("value" not in u for u in handlers.on_output_preset_change("custom"))

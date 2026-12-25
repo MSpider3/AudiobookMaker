@@ -74,6 +74,7 @@ from audiobook_factory.notify import notify
 from audiobook_factory.session_guard import SessionGuard
 from audiobook_factory.credits import add_credit_tasks, is_credit_entry, without_credits
 from audiobook_factory.retail_check import run_retail_check
+from audiobook_factory.review_report import run_review_report
 from audiobook_factory import chunk_store
 from audiobook_factory.narration_delivery import Direction, with_emphasis
 from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hms as _format_hms  # noqa: F401
@@ -563,6 +564,9 @@ def run_pipeline(
         raise
     finally:
         guard.finish()
+    # Here so that stopped and early-return runs get one too; after the guard has saved progress.
+    if not config.preview_mode:
+        run_review_report(config, guard_log)
     # A cancelled run returns normally with the files saved so far: not "done".
     if config.preview_mode or cancel.is_cancelled:
         return files

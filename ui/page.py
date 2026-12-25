@@ -295,6 +295,10 @@ def _wire_generate(C: dict[str, Any], w: SimpleNamespace) -> None:
         handlers.on_preset_change, inputs=[C["quality_preset"]], outputs=[C[k] for k in handlers._PRESET_SLOTS],
         show_progress="hidden",
     )
+    C["output_preset"].input(
+        handlers.on_output_preset_change, inputs=[C["output_preset"]],
+        outputs=[C[k] for k in handlers._OUTPUT_PRESET_SLOTS], show_progress="hidden",
+    )
     w.preview_btn.click(
         handlers.on_preview,
         inputs=[

@@ -8,7 +8,7 @@ from typing import Any
 
 import gradio as gr  # type: ignore
 
-from audiobook_factory.config import QUALITY_PRESETS
+from audiobook_factory.config import OUTPUT_PRESETS, QUALITY_PRESETS
 from ui import engines, form, handlers, results, shared, voice_clip
 
 _FORMAT_GUIDE: str = """
@@ -387,6 +387,12 @@ def advanced_tab(C: dict[str, Any], d: SimpleNamespace) -> None:
             C["torch_compile"] = gr.Checkbox(label="torch.compile the model", value=d.base.torch_compile)
 
         gr.Markdown("### Audio encoding")
+        C["output_preset"] = gr.Dropdown(
+            label="Output preset",
+            choices=[("Custom", handlers._PRESET_CUSTOM)] + [(f"{n}: {p['description']}", n) for n, p in OUTPUT_PRESETS.items()],
+            value=handlers._PRESET_CUSTOM,
+            info="Sets all format, loudness and credit controls, here and on other tabs; you can still change them.",
+        )
         with gr.Row():
             C["sample_rate"] = gr.Dropdown(
                 label="Sample rate (Hz)", choices=list(shared._SAMPLE_RATES),
@@ -447,6 +453,10 @@ def generate_tab(C: dict[str, Any], d: SimpleNamespace, w: SimpleNamespace) -> N
             C["retail_check"] = gr.Checkbox(
                 label="🛒 Retail (ACX-style) check report", value=d.base.retail_check,
                 info="Writes a text report next to the book; never blocks.",
+            )
+            C["review_report"] = gr.Checkbox(
+                label="📋 Review report (HTML)", value=d.base.review_report,
+                info="One page: what failed, where to listen, and final file levels.",
             )
         with gr.Row():
             C["regen_missing"] = gr.Checkbox(

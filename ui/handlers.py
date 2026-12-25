@@ -12,7 +12,7 @@ from typing import Any, Callable
 import gradio as gr  # type: ignore
 
 from audiobook_factory.book_metadata import read_epub_metadata
-from audiobook_factory.config import QUALITY_PRESETS
+from audiobook_factory.config import OUTPUT_PRESETS, QUALITY_PRESETS
 from audiobook_factory.pipeline import AudiobookConfig, preview_chapters
 from audiobook_factory.progress_io import read_progress_file
 from audiobook_factory.text_extractor import scan, extract, ScanResult, ExtractedChapter
@@ -62,7 +62,7 @@ _RESTORE_SLOTS: tuple[str, ...] = (
     "parallel_mode", "torch_compile", "quantization",
     "sample_rate", "bitrate_kbps", "channels", "true_peak",
     "export_text", "footnotes", "pdf_cleanup",
-    "single_file_mode", "export_lrc", "export_srt", "export_vtt", "book_credits", "retail_check",
+    "single_file_mode", "export_lrc", "export_srt", "export_vtt", "book_credits", "retail_check", "review_report",
     "regen_missing", "resume_incomplete_chunks",
     "pronunciation_table", "epub_ocr", "page_ranges",
     "chapter_panel", "selected_chapters", "all_choices", "json_selected",
@@ -140,10 +140,16 @@ _PRESET_CUSTOM: str = "custom"
 _PRESET_SLOTS: tuple[str, ...] = ("verify_chunks", "verify_max_retries", "max_chapter_retries")
 
 
-def preset_updates(name: Any) -> dict[str, Any]:
-    """Control values a quality preset sets, keyed by control name; empty for
+_OUTPUT_PRESET_SLOTS: tuple[str, ...] = (
+    "output_format", "single_file_mode", "bitrate_kbps", "channels", "sample_rate", "lufs", "true_peak",
+    "retail_check", "book_credits",
+)
+
+
+def preset_updates(name: Any, presets: dict[str, dict[str, Any]] = QUALITY_PRESETS) -> dict[str, Any]:
+    """Control values a preset sets, keyed by control name; empty for
     "custom" or an unknown name, so the controls stay as they are."""
-    preset = QUALITY_PRESETS.get(str(name))
+    preset = presets.get(str(name))
     return dict(preset["settings"]) if preset else {}
 
 
@@ -151,6 +157,16 @@ def on_preset_change(name: Any) -> tuple[Any, ...]:
     """The user picked a preset: move the controls it covers (still editable)."""
     values = preset_updates(name)
     return tuple(gr.update(value=values[k]) if k in values else gr.update() for k in _PRESET_SLOTS)
+
+
+def on_output_preset_change(name: Any) -> tuple[Any, ...]:
+    """The user picked an output preset: set every control any preset covers, so an
+    earlier preset leaves nothing behind. "custom" changes nothing."""
+    values = preset_updates(name, OUTPUT_PRESETS)
+    if values:
+        base = AudiobookConfig()
+        values = {k: getattr(base, k) for k in _OUTPUT_PRESET_SLOTS} | values
+    return tuple(gr.update(value=values[k]) if k in values else gr.update() for k in _OUTPUT_PRESET_SLOTS)
 
 
 def on_model_change(provider: Any, model: Any) -> tuple[Any, ...]:
@@ -499,6 +515,7 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
             "export_vtt": flag("export_vtt"),
             "book_credits": flag("book_credits"),
             "retail_check": flag("retail_check"),
+            "review_report": flag("review_report"),
             "regen_missing": flag("regen_missing"),
             "resume_incomplete_chunks": flag("resume_incomplete_chunks"),
             "pronunciation_table": gr.update(value=form._pronunciation_rows(settings.get("pronunciation_map"))),

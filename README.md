@@ -465,6 +465,8 @@ python cli.py generation_progress.json --force-reprocess
 | `--no-pdf-cleanup` | Keep PDF page numbers, running headers and line-end hyphenation as extracted. |
 | `--ocr` | Also read text inside pictures and scanned pages (EPUB, PDF). Needs EasyOCR; off by default and slower. It only works when the book is read from the file: a JSON that already holds chapter text is used as it is. Pass it again when you resume a `--book` run that has no saved chapter text. |
 | `--book-credits` / `--retail-check` | Spoken opening and closing credits / write the ACX-style retail report. |
+| `--review-report` | Write `<Book> - review.html`: failures, places to listen to and final file levels. |
+| `--output-preset` | Ready-made output settings: `phone`, `natural`, `archive` or `retail`. Your own flags win. |
 | `--abs-library-dir` | Also place the finished book in this Audiobookshelf library as `Author/Series/Title`. |
 | `--gpu-count`, `--batch-size` | GPUs to use and chunks per batch (0 = automatic). |
 | `--parallel-mode` | `chunks` (all GPUs share one chapter, default), `chapters` (one chapter per GPU) or `auto` (short chapters one per GPU, long ones shared). |
@@ -620,6 +622,36 @@ Options on this tab:
 - **Combine into a single file** with **SRT / LRC / WebVTT** ticked also writes one subtitle file for the whole book next to it (`<Book>.srt` etc.), every line at its place in the book.
 - **Spoken opening and closing credits** reads title, author and narrator as two extra short chapters ("Opening Credits", "Closing Credits"). They only go round a whole book, not a chapter selection.
 - **Retail (ACX-style) check report** writes `<Book> - retail check.txt` next to the book: loudness, peaks, noise floor, room tone at the start and end, file length and MP3 bitrate against the published ACX limits. It lists failures, never changes audio and never blocks a run. Treat it as a pre-check, not as acceptance by ACX or Findaway.
+- **Review report (HTML)** writes one page about the book. See [Review report](#-review-report).
+
+### 📋 Review report
+
+`<Book> - review.html` is one page you can open on a computer or a phone. It shows:
+
+- how many chapters are done, failed or missing, and the worst things first;
+- for each chapter, its length, speed and last error, and the lines worth a listen (failed checks, and kept audio that is much louder, quieter, higher or lower than the rest);
+- for each final file, its length, loudness, true peak, whether it decodes, chapter marks, cover and title/author tags.
+
+Turn it on with the checkbox or `--review-report`. To make it later for a book you already have:
+
+```bash
+python -m audiobook_factory.review_report audiobook_output/MyBook
+```
+
+The page is also written when you stop a run, so it covers what is finished. Times come from the subtitle files, so keep LRC, SRT or WebVTT on. A line with no clear match has no time. Unusual-sound lines are found only while the kept chunks still exist (before "Finish book"). The page never changes audio or progress files.
+
+### 🎛️ Output presets
+
+Pick **Output preset** on the Advanced tab, or use `--output-preset`. You can still change any setting afterwards. In the UI, picking a preset sets every control that any preset uses (the ones it does not list go back to their defaults), so two presets never mix. On the command line, a preset only changes the settings it lists.
+
+| Preset | What you get |
+|---|---|
+| `phone` | Small M4B with chapters, mono, 64 kbps |
+| `natural` | MP3 128 kbps, -18 LUFS, -2 dBTP |
+| `archive` | Lossless FLAC |
+| `retail` | MP3 192 kbps, 44.1 kHz mono, -20 LUFS, -3.5 dBTP, retail check and credits on |
+
+`retail` does not add room tone and does not mean a shop will accept the book. Read the retail check report.
 
 ### 🔔 Done notifications
 

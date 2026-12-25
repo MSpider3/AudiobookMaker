@@ -84,7 +84,7 @@ if _ROOT not in sys.path:
 
 from audiobook_factory import chunk_store
 from audiobook_factory.config import (
-    _FALSE_WORDS, _TRUE_WORDS, QUALITY_PRESETS, AudiobookConfig, apply_preset, coerce_option, validate,
+    _FALSE_WORDS, _TRUE_WORDS, OUTPUT_PRESETS, QUALITY_PRESETS, AudiobookConfig, apply_preset, coerce_option, validate,
 )
 from audiobook_factory.estimate import (
     CHARS_PER_SECOND, estimate_audio_seconds as _estimate_audio_seconds, format_estimate,
@@ -166,6 +166,7 @@ _SWITCH_FLAGS: tuple[tuple[str, str, bool], ...] = (
     ("redo_flagged", "redo_flagged", True),
     ("book_credits", "book_credits", True),
     ("retail_check", "retail_check", True),
+    ("review_report", "review_report", True),
     ("verify_voice", "verify_voice", True),
 )
 
@@ -598,6 +599,8 @@ def _build_parser() -> argparse.ArgumentParser:
                      help="Speak opening and closing credits (title, author, narrator) as extra chapters.")
     out.add_argument("--retail-check", action="store_true", default=False,
                      help="Write an ACX-style retail check report next to the book (never blocks).")
+    out.add_argument("--review-report", action="store_true", default=False,
+                     help="Write '<Book> - review.html': failures, places to listen to and final file levels.")
     out.add_argument("--bitrate", type=int, default=None, metavar="KBPS",
                      help="Encoder bitrate in kbps (lossy formats).")
     out.add_argument("--sample-rate", type=int, default=None, metavar="HZ",
@@ -721,6 +724,9 @@ def _build_parser() -> argparse.ArgumentParser:
     nar.add_argument("--preset", choices=list(QUALITY_PRESETS), default=None,
                      help="Quality preset; your own flags win over it. "
                           + "; ".join(f"{n}: {d['description']}" for n, d in QUALITY_PRESETS.items()))
+    nar.add_argument("--output-preset", choices=list(OUTPUT_PRESETS), default=None,
+                     help="Output format preset; your own flags win over it. "
+                          + "; ".join(f"{n}: {d['description']}" for n, d in OUTPUT_PRESETS.items()))
 
     run = p.add_argument_group("run control")
     run.add_argument(
@@ -1210,12 +1216,16 @@ def _finish_settings(
     settings["tts_provider_name"] = _canonical_provider(settings.get("tts_provider_name", "qwen"))
     # Same engine defaults as the UI; keys the user set stay as they are.
     from audiobook_factory.tts_providers.registry import apply_recommended_settings
-    if getattr(args, "preset", None):
+    chosen = [(getattr(args, dest, None), presets) for dest, presets in
+              (("preset", QUALITY_PRESETS), ("output_preset", OUTPUT_PRESETS))]
+    if any(name for name, _ in chosen):
         # Over values saved in the JSON, under flags typed now. Before the engine
         # defaults (the two touch different fields).
         flagged = {f for d, f in _VALUE_FLAGS if getattr(args, d, None) is not None}
         flagged |= {f for d, f, _ in _SWITCH_FLAGS if getattr(args, d, False)}
-        apply_preset(args.preset, settings, flagged)
+        for name, presets in chosen:
+            if name:
+                apply_preset(name, settings, flagged, presets)
     apply_recommended_settings(settings["tts_provider_name"], settings, explicit)
 
     pairs = getattr(args, "tts_option", None)

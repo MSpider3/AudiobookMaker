@@ -95,7 +95,36 @@ QUALITY_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
-def apply_preset(name: str, settings: dict, explicit: set[str] | None = None) -> dict:
+# Ready-made output settings, same shape as QUALITY_PRESETS.
+OUTPUT_PRESETS: dict[str, dict[str, Any]] = {
+    "phone": {
+        "description": "Small M4B with chapters, mono, 64 kbps.",
+        "settings": {"output_format": "m4b", "single_file_mode": True, "channels": 1, "bitrate_kbps": 64},
+    },
+    "natural": {
+        "description": "MP3 128 kbps, gentle -18 LUFS, -2 dBTP.",
+        "settings": {"output_format": "mp3", "bitrate_kbps": 128, "lufs": -18, "true_peak": -2.0},
+    },
+    "archive": {
+        "description": "Lossless FLAC.",
+        "settings": {"output_format": "flac"},
+    },
+    "retail": {
+        "description": "MP3 192 kbps, 44.1 kHz mono, retail check and credits on.",
+        # -20 LUFS puts speech near -20 dBFS RMS, inside retail_check's -23 to -18 window;
+        # -3.5 dBTP leaves room for MP3 overshoot under its -3 dB peak limit.
+        "settings": {
+            "output_format": "mp3", "bitrate_kbps": 192, "sample_rate": 44100, "channels": 1,
+            "lufs": -20, "true_peak": -3.5, "single_file_mode": False, "retail_check": True, "book_credits": True,
+        },
+    },
+}
+
+
+def apply_preset(
+    name: str, settings: dict, explicit: set[str] | None = None,
+    presets: dict[str, dict[str, Any]] = QUALITY_PRESETS,
+) -> dict:
     """Fills *settings* with the preset's values (mutated and returned).
 
     Keys in *explicit* (what the user set on purpose) are never overwritten.
@@ -105,11 +134,11 @@ def apply_preset(name: str, settings: dict, explicit: set[str] | None = None) ->
     Raises
     ------
     ValueError
-        If *name* is not in ``QUALITY_PRESETS``.
+        If *name* is not in *presets*.
     """
-    if name not in QUALITY_PRESETS:
-        raise ValueError(f"Unknown preset '{name}'. Supported options: {sorted(QUALITY_PRESETS)}")
-    for key, value in QUALITY_PRESETS[name]["settings"].items():
+    if name not in presets:
+        raise ValueError(f"Unknown preset '{name}'. Supported options: {sorted(presets)}")
+    for key, value in presets[name]["settings"].items():
         if key not in (explicit or ()):
             settings[key] = value
     return settings
@@ -165,6 +194,7 @@ class AudiobookConfig:
     # ── Optional extras (both off by default) ─────────────────────────────────
     book_credits:        bool  = False    # speak opening and closing credits as extra chapters
     retail_check:        bool  = False    # write an ACX-style "<Book> - retail check.txt" report (never blocks)
+    review_report:       bool  = False    # write "<Book> - review.html" (see review_report.py)
     # Numbers of the book's first and last chapter (0 = unknown: a run counts as the
     # whole book). Credits only go round the whole book, never round a selection.
     book_first_chapter:  int   = 0

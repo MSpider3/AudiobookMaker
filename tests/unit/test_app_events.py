@@ -109,6 +109,7 @@ def test_slot_tuples_match_the_wired_outputs(demo):
     assert len(by_name["on_book_upload"].outputs) == len(handlers._BOOK_SLOTS)
     assert len(by_name["on_provider_change"].outputs) == len(handlers._PROVIDER_SLOTS)
     assert len(by_name["on_model_change"].outputs) == len(handlers._MODEL_SLOTS)
+    assert len(by_name["on_output_preset_change"].outputs) == len(handlers._OUTPUT_PRESET_SLOTS)
     assert len(by_name["on_title_commit"].outputs) == len(handlers._TITLE_SLOTS)
     for slots in (handlers._GEN_SLOTS, handlers._RESTORE_SLOTS, handlers._BOOK_SLOTS, handlers._PROVIDER_SLOTS):
         assert len(set(slots)) == len(slots), "a slot is listed twice"

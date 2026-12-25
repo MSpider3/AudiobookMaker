@@ -95,7 +95,7 @@ _UI_KEYS: tuple[str, ...] = (
     "sample_rate", "bitrate_kbps", "channels", "true_peak",
     "force_reprocess", "export_text", "footnotes", "pdf_cleanup",
     # Output
-    "single_file_mode", "export_lrc", "export_srt", "export_vtt", "book_credits", "retail_check",
+    "single_file_mode", "export_lrc", "export_srt", "export_vtt", "book_credits", "retail_check", "review_report",
     "regen_missing", "resume_incomplete_chunks",
     "pronunciation_file", "pronunciation_table",
     "use_narration_script", "narration_file", "narration_settings",
@@ -250,6 +250,7 @@ def _build_config(
         export_vtt=bool(get("export_vtt")),
         book_credits=bool(get("book_credits")),
         retail_check=bool(get("retail_check")),
+        review_report=bool(get("review_report")),
         single_file_mode=bool(get("single_file_mode")),
         max_chapter_retries=max(0, shared._num(ui.get("max_chapter_retries"), base.max_chapter_retries, int)),
         force_reprocess=bool(get("force_reprocess")),

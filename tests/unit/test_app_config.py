@@ -77,7 +77,7 @@ def _non_default_ui(tmp_path, **overrides) -> dict:
         "force_reprocess": True, "export_text": True,
         "footnotes": "inline", "pdf_cleanup": False,
         "single_file_mode": True, "export_lrc": False, "export_srt": True, "export_vtt": True,
-        "book_credits": True, "retail_check": True,
+        "book_credits": True, "retail_check": True, "review_report": True,
         "regen_missing": False, "resume_incomplete_chunks": False,
         "pronunciation_file": str(fixes), "pronunciation_table": [["Hale", "Hayl"], ["", ""]],
         "use_narration_script": True, "narration_file": None,

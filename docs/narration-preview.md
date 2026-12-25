@@ -137,3 +137,7 @@ Soft, tense, angry and projected lines receive short delivery instructions appen
 With narration pacing enabled, chapter assembly and multi-chunk previews subtract existing trailing and leading silence from each target gap before inserting padding. Reviewed rows use the same gap accounting during full-book generation. For example, 100 ms at the end of one clip and 200 ms at the start of the next leave 400 ms to add for a 700 ms target. Existing gaps longer than the target remain intact.
 
 The detector checks up to 600 ms at each edge for samples above 0.00001 in absolute amplitude. It credits at most 500 ms per edge. When both windows are silent it keeps the planned padding. It does not detect room tone or identify breaths. Chapter subtitles and duration estimates use the adjusted gaps. Final chapter padding remains unchanged. The default path skips the extra audio reads.
+
+## Review report for reviewed narration
+
+With `--review-report` (or the checkbox), the book's HTML report lists each line worth a listen with its row id, speaker and style. A line whose style is not neutral may be louder, quieter, higher or lower on purpose, so it is not listed for that. It is still listed if it failed a check or is silent or clipped.
