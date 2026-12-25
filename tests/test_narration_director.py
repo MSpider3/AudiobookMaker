@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import tempfile
 import unittest
 from collections.abc import Iterable
+from contextlib import redirect_stderr
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import patch
@@ -17,7 +19,7 @@ from audiobook_factory.narration_director import direct_rows, main
 class FakeModel:
     """Capture prompts and return scripted completion content."""
 
-    def __init__(self, responses: Iterable[str | Exception]) -> None:
+    def __init__(self, responses: Iterable[str | BaseException]) -> None:
         self.responses = iter(responses)
         self.prompts: list[dict[str, object]] = []
         self.closed = False
@@ -28,7 +30,7 @@ class FakeModel:
         """Record a prompt and return the next fake completion."""
         self.prompts.append(json.loads(messages[-1]["content"]))
         response = next(self.responses)
-        if isinstance(response, Exception):
+        if isinstance(response, BaseException):
             raise response
         return {"choices": [{"message": {"content": response}}]}
 
@@ -99,10 +101,11 @@ class NarrationDirectorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             source, output, memory = (path / name for name in ("source", "out", "memory"))
+            (path / "local.gguf").write_bytes(b"model")
             with patch.dict(sys.modules, {"llama_cpp": module}):
                 for model, row in [(first, _row("“Go,” said Rosa.")), (second, _row("Chapter II", "title"))]:
                     source.write_text(json.dumps(row) + "\n", encoding="utf-8")
-                    args = ["director", str(source), str(output), "--model", "local.gguf",
+                    args = ["director", str(source), str(output), "--model", str(path / "local.gguf"),
                             "--memory", str(memory)]
                     with patch.object(module, "Llama", create=True, return_value=model) as factory:
                         with patch.object(sys, "argv", args):
@@ -112,6 +115,54 @@ class NarrationDirectorTests(unittest.TestCase):
             self.assertEqual(json.loads(output.read_text(encoding="utf-8")), row)
             self.assertEqual(json.loads(memory.read_text(encoding="utf-8")), {"Rosa": "soft"})
         self.assertEqual(second.prompts[0]["speaker_preferences"], {"Rosa": "soft"})
+
+    def _direct(self, path: Path, model: FakeModel) -> str:
+        """Run the command on *path* and return what it printed to stderr."""
+        module = ModuleType("llama_cpp")
+        args = ["director", str(path / "source"), str(path / "out"), "--model", str(path / "local.gguf")]
+        with patch.dict(sys.modules, {"llama_cpp": module}), patch.object(sys, "argv", args), \
+                patch.object(module, "Llama", create=True, return_value=model), \
+                redirect_stderr(io.StringIO()) as errors:
+            main()
+        return errors.getvalue()
+
+    def test_interrupted_run_keeps_finished_replies(self) -> None:
+        """A rerun asks only for the rows that were not directed yet."""
+        soft, tense = ('{"annotations":[{"index":0,"style":"%s"}]}' % style for style in ("soft", "tense"))
+        rows = [_row("“One,” she said."), _row("“Two,” she said."), _row("“Three,” she said.")]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "source").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+            (path / "local.gguf").write_bytes(b"model")
+            with self.assertRaises(KeyboardInterrupt):
+                self._direct(path, FakeModel([soft, KeyboardInterrupt()]))
+            self.assertFalse((path / "out").exists())
+            with (path / "out.partial").open("a", encoding="utf-8") as journal:
+                journal.write('\n["torn')
+            with self.assertRaises(KeyboardInterrupt):
+                self._direct(path, FakeModel([tense, KeyboardInterrupt()]))
+            last = FakeModel([soft])
+            self._direct(path, last)
+            self.assertEqual(len(last.prompts), 1)
+            directed = [json.loads(line) for line in (path / "out").read_text(encoding="utf-8").splitlines()]
+            self.assertEqual([row["style"] for row in directed], ["soft", "tense", "soft"])
+            self.assertFalse((path / "out.partial").exists())
+
+    def test_another_model_does_not_reuse_replies_and_failures_are_reported(self) -> None:
+        """Saved replies belong to one model, and failed replies are not silent."""
+        reply = '{"annotations":[{"index":0,"style":"soft"}]}'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            rows = [_row("“One,” she said."), _row("“Two,” she said.")]
+            (path / "source").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+            (path / "local.gguf").write_bytes(b"model")
+            with self.assertRaises(KeyboardInterrupt):
+                self._direct(path, FakeModel([reply, KeyboardInterrupt()]))
+            (path / "local.gguf").write_bytes(b"another model")
+            other = FakeModel([reply, ValueError("context too long")])
+            errors = self._direct(path, other)
+            self.assertEqual(len(other.prompts), 2)
+            self.assertIn("1 of 2", errors)
 
 
 if __name__ == "__main__":

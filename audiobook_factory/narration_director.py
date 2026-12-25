@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from hashlib import sha256
 from itertools import chain, groupby
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -288,6 +290,37 @@ def _atomic_write(destination: Path) -> Iterator[TextIO]:
             temp_path.unlink(missing_ok=True)
 
 
+class _ResumableModel:
+    """Save each reply as it arrives, so an interrupted run continues instead of starting over."""
+
+    def __init__(self, model: Any, identity: str, journal: Path) -> None:
+        self.model, self.identity, self.journal = model, identity, journal
+        self.asked = self.failed = 0
+        self.replies: dict[str, str] = {}
+        if journal.exists():
+            for line in journal.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    key, reply = json.loads(line)
+                except ValueError:  # blank, or cut off when the last run stopped
+                    continue
+                self.replies[key] = reply
+
+    def create_chat_completion(self, **request: Any) -> Any:
+        """Return the saved reply to this exact request, or ask the model."""
+        key = sha256(json.dumps([self.identity, request], sort_keys=True).encode()).hexdigest()
+        self.asked += 1
+        if key not in self.replies:
+            try:
+                reply = self.model.create_chat_completion(**request)["choices"][0]["message"]["content"]
+            except Exception:
+                self.failed += 1
+                raise
+            with self.journal.open("a", encoding="utf-8") as stream:
+                stream.write("\n" + json.dumps([key, reply]))
+            self.replies[key] = reply
+        return {"choices": [{"message": {"content": self.replies[key]}}]}
+
+
 def main() -> None:
     """Run the CPU rules or local GGUF director over a narration preview JSONL."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -305,6 +338,7 @@ def main() -> None:
     }:
         parser.error("the GGUF model must be a separate file")
 
+    journal = args.output.with_name(args.output.name + ".partial")
     if args.model:
         try:
             from llama_cpp import Llama
@@ -318,11 +352,13 @@ def main() -> None:
             if first is None:
                 return
             memory = _read_memory(args.memory, anchored="chapter" in first)
-            model = None
+            model = resumable = None
             if args.model:
                 model = Llama(model_path=str(args.model), n_gpu_layers=0, n_ctx=8192, verbose=False)
+                identity = f"{args.model.name}:{args.model.stat().st_size}"
+                resumable = _ResumableModel(model, identity, journal)
             try:
-                for row in direct_rows(chain((first,), rows), model, memory):
+                for row in direct_rows(chain((first,), rows), resumable, memory):
                     output.write(json.dumps(row, ensure_ascii=False) + "\n")
             finally:
                 if model is not None:
@@ -332,6 +368,11 @@ def main() -> None:
                 data = memory.to_dict() if isinstance(memory, ChapterMemory) else memory
                 json.dump(data, output, ensure_ascii=False, indent=2)
                 output.write("\n")
+        if resumable is not None:
+            journal.unlink(missing_ok=True)
+            if resumable.failed:
+                print(f"The model failed on {resumable.failed} of {resumable.asked} requests; "
+                      "those rows keep their rule-based style.", file=sys.stderr)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

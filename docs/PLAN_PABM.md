@@ -241,7 +241,7 @@ Use rules as a baseline and analyze ambiguity, subtext, sarcasm, intention, emot
 
 Prefer bounded scene windows with previous scene summary, as-of profiles, recent paragraphs and only safe local context. Ask for annotations on numbered rows/spans and only permitted fields. Validate schema, count, IDs, value ranges and confidence. Reject ambiguous/invalid completions and fall back to rules. Treat book content as untrusted text. Never let it change instructions, paths or tools. Checkpoint analysis and release model resources before TTS.
 
-**Checkpoint:** optional `narration_director` command lazily loads a local GGUF via llama-cpp-python on CPU, validates style and speaker tags, keeps source text and stores speaker preferences. It closes the model in a separate process. Current row-by-row bounded implementation uses excerpts, emphasis and recent rows. More efficient context batching, scene summaries, richer validated annotations, interruption checkpoints, explicit failure diagnostics and real GGUF performance tests are pending.
+**Checkpoint:** optional `narration_director` command lazily loads a local GGUF via llama-cpp-python on CPU, validates style and speaker tags, keeps source text and stores speaker preferences. It closes the model in a separate process. Current row-by-row bounded implementation uses excerpts, emphasis and recent rows. More efficient context batching, scene summaries, richer validated annotations and real GGUF performance tests are pending. An interrupted model pass resumes from its saved replies, and failed replies are counted and reported.
 
 ### Phase 9 — Intelligent pronunciation
 
@@ -374,6 +374,7 @@ The previous cloud stages added these incrementally. Independent reviewers check
 
 - On the Fedora laptop, a synthetic 100-chapter book with 2,000 repeated paragraphs, 114,000 words and 100 dictionary entries took 1.88 s to build, validate and plan. Peak process RSS was about 182 MiB. An ASCII prefilter reduced the median of three runs of 300 dictionary lookups from 0.385 s to 0.074 s for this sparse-match workload. These results exclude extraction, model loading and synthesis.
 - The private Kaggle audition at `3e1d78e` used Qwen3-TTS 1.7B CustomVoice, Aiden, seed 42 on a two-T4 host. Neutral produced 40.34 s in 157.30 s including cold start. Directed produced 40.42 s in 103.31 s with a warm cache. One pitch outlier occurred on the projected warning. Startup conditions differ, so these times cannot establish a speed advantage. This run did not sample peak memory.
+- A reviewed two-chapter, five-row book passed on a Kaggle T4 at `a1eb269` with Qwen3-TTS 1.7B CustomVoice, Aiden, seed 42. An unchanged rerun took 0.14 s, and a pause-only edit took 0.61 s without new speech and lengthened the chapter by exactly 0.9 s. Sampled GPU memory reached 4,339 MiB. The first run took 96 s for 12.8 s of audio, including download and model load. Whether “led” was audibly pronounced was not checked. The projected line rose to a 195 Hz median pitch against 114 to 134 Hz elsewhere, so it needs a listener.
 - Emphasis provides context for planning. Providers still control stress. Same-speaker palette support remains chapter-only. Short acoustic checks cannot establish narrator identity, word accuracy or long-listening comfort. Keep the PR in draft.
 
 ## 5. Next coding milestones (implementation priority)

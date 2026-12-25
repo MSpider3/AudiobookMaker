@@ -149,7 +149,8 @@ class NarrationMemoryTests(unittest.TestCase):
             path = Path(directory)
             source, output, memory = (path / name for name in ("book.jsonl", "out.jsonl", "cast.json"))
             memory.write_text('{"aliases":{"2":{"The Mask":"Mara"}}}', encoding="utf-8")
-            args = ["director", str(source), str(output), "--model", "local.gguf",
+            (path / "local.gguf").write_bytes(b"model")
+            args = ["director", str(source), str(output), "--model", str(path / "local.gguf"),
                     "--memory", str(memory)]
             first = dict(_row("“Away,” said The Mask."), chapter=1)
             second = dict(_row("“Here,” said Mara."), chapter=2)

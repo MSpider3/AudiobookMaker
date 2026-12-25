@@ -38,6 +38,8 @@ python -m audiobook_factory.narration_director book.jsonl reviewed.jsonl --rules
 python -m audiobook_factory.narration_director book.jsonl directed.jsonl --model /path/to/instruct.gguf --memory continuity.json
 ```
 
+A model pass over a whole book can take hours on a CPU. Each reply is saved beside the output in `directed.jsonl.partial`, so after an interruption run the same command again and it continues where it stopped. The file is removed when the pass finishes. If the model failed on some rows, the command says how many; those rows keep their rule-based style.
+
 Use a separate memory file for each book. `preferences` and `aliases` take effect from their numbered chapter forward. Rules infer unambiguous names next to a single quotation and can use an approved preference when that person's dialogue would otherwise be neutral. Set `"locked": true` to protect an approved style, including an explicit neutral choice. Speaker labels and character IDs are for continuity with one narrator.
 
 ```json
