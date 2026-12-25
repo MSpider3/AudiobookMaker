@@ -379,12 +379,12 @@ class TestProgressFileAcrossProcesses:
 class TestVoiceDesignNextToAJobModel:
 
     def test_voice_design_borrows_the_idle_job_model(self, monkeypatch):
-        import app
+        from ui import api_client, preview, run_manager
 
         pool = _pool(AudiobookConfig())
         GPUPoolManager.instance()._pools["mock"] = pool
-        monkeypatch.setattr(app, "_active_local_run", lambda: None)
-        monkeypatch.setattr(app, "is_api_healthy", lambda: False)
-        monkeypatch.setattr(app, "_preview_provider", lambda cfg: pytest.fail("a second model was loaded"))
-        seen = app._with_preview_provider(AudiobookConfig(tts_provider_name="mock"), lambda provider: provider.device)
+        monkeypatch.setattr(run_manager, "_active_local_run", lambda: None)
+        monkeypatch.setattr(api_client, "is_api_healthy", lambda: False)
+        monkeypatch.setattr(preview, "_preview_provider", lambda cfg: pytest.fail("a second model was loaded"))
+        seen = preview._with_preview_provider(AudiobookConfig(tts_provider_name="mock"), lambda provider: provider.device)
         assert seen in _DEVICES and pool.is_idle

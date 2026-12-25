@@ -26,7 +26,7 @@ if _ROOT not in sys.path:
 import gradio as gr  # noqa: E402
 from gradio import helpers  # noqa: E402
 
-import app  # noqa: E402
+from ui import form, generate, handlers, page, results, shared  # noqa: E402
 
 # Handlers that must all receive the settings through the same components.
 _CONFIG_HANDLERS: tuple[str, ...] = (
@@ -38,14 +38,14 @@ _CONFIG_HANDLERS: tuple[str, ...] = (
 @pytest.fixture(scope="module")
 def demo(tmp_path_factory):
     saved_env = {k: os.environ.get(k) for k in ("ABM_API_URL", "ABM_MULTI_USER")}
-    saved_dir = app._OUTPUT_DIR
+    saved_dir = shared._OUTPUT_DIR
     os.environ["ABM_API_URL"] = ""          # never talk to a backend that happens to be running
     os.environ.pop("ABM_MULTI_USER", None)
-    app._OUTPUT_DIR = str(tmp_path_factory.mktemp("audiobook_output"))
+    shared._OUTPUT_DIR = str(tmp_path_factory.mktemp("audiobook_output"))
     try:
-        yield app.build_app()
+        yield page.build_app()
     finally:
-        app._OUTPUT_DIR = saved_dir
+        shared._OUTPUT_DIR = saved_dir
         for key, value in saved_env.items():
             if value is None:
                 os.environ.pop(key, None)
@@ -102,21 +102,21 @@ def test_slot_tuples_match_the_wired_outputs(demo):
     by_name = {}
     for fn in _events(demo):
         by_name.setdefault(fn.name, fn)
-    assert len(by_name["on_generate"].outputs) == len(app._GEN_SLOTS)
-    assert len(by_name["on_redo"].outputs) == len(app._GEN_SLOTS)
-    assert len(by_name["on_reattach"].outputs) == len(app._GEN_SLOTS) + 2
-    assert len(by_name["on_progress_upload_handler"].outputs) == len(app._RESTORE_SLOTS)
-    assert len(by_name["on_book_upload"].outputs) == len(app._BOOK_SLOTS)
-    assert len(by_name["on_provider_change"].outputs) == len(app._PROVIDER_SLOTS)
-    assert len(by_name["on_model_change"].outputs) == len(app._MODEL_SLOTS)
-    assert len(by_name["on_title_commit"].outputs) == len(app._TITLE_SLOTS)
-    for slots in (app._GEN_SLOTS, app._RESTORE_SLOTS, app._BOOK_SLOTS, app._PROVIDER_SLOTS):
+    assert len(by_name["on_generate"].outputs) == len(handlers._GEN_SLOTS)
+    assert len(by_name["on_redo"].outputs) == len(handlers._GEN_SLOTS)
+    assert len(by_name["on_reattach"].outputs) == len(handlers._GEN_SLOTS) + 2
+    assert len(by_name["on_progress_upload_handler"].outputs) == len(handlers._RESTORE_SLOTS)
+    assert len(by_name["on_book_upload"].outputs) == len(handlers._BOOK_SLOTS)
+    assert len(by_name["on_provider_change"].outputs) == len(handlers._PROVIDER_SLOTS)
+    assert len(by_name["on_model_change"].outputs) == len(handlers._MODEL_SLOTS)
+    assert len(by_name["on_title_commit"].outputs) == len(handlers._TITLE_SLOTS)
+    for slots in (handlers._GEN_SLOTS, handlers._RESTORE_SLOTS, handlers._BOOK_SLOTS, handlers._PROVIDER_SLOTS):
         assert len(set(slots)) == len(slots), "a slot is listed twice"
 
 
 def test_config_handlers_share_one_list_of_setting_components(demo):
     """Test Voice, Generate, Redo, Export… read the settings from the same components."""
-    count = len(app._UI_KEYS)
+    count = len(form._UI_KEYS)
     tails = {}
     for fn in _events(demo):
         if fn.name in _CONFIG_HANDLERS:
@@ -132,11 +132,10 @@ def test_config_handlers_share_one_list_of_setting_components(demo):
 def test_request_is_injected_where_ownership_is_checked(demo):
     """``request`` must be annotated ``gr.Request`` or Gradio never passes it."""
     sentinel = object()
-    for name in ("on_generate", "on_redo", "on_export_config", "on_cancel", "on_title_commit",
-                 "on_reattach", "check_existing_progress"):
-        fn = getattr(app, name)
+    for fn in (generate.on_generate, generate.on_redo, generate.on_export_config, generate.on_cancel,
+               generate.on_title_commit, generate.on_reattach, results.check_existing_progress):
         inputs = helpers.special_args(fn, [None] * 3, sentinel, None)[0]
-        assert any(item is sentinel for item in inputs), f"{name} would not receive the request"
+        assert any(item is sentinel for item in inputs), f"{fn.__name__} would not receive the request"
 
 
 def test_dropdown_defaults_are_among_their_choices(demo):

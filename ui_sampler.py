@@ -6,7 +6,7 @@ before a full run; and auto-tune the sampling settings on chapter 1.
 
 The logic (``plan_sample``, ``run_sample``) is plain Python so it is tested
 without Gradio; ``build_tab`` only wires it to the app's own helpers, which
-are passed in as the ``app`` module (no import cycle). Takes are spoken through
+are passed in as ``app`` (``ui.page._page_api``, no import cycle). Takes are spoken through
 the app's Test Voice path (``preview_trial``): the backend's model when the
 backend is up (it owns the GPU then), else the shared preview model here, under
 ``engine_trial.gpu_exclusive``. Both are refused while a book generates.
@@ -219,7 +219,7 @@ def _current_variant(cfg: Any) -> TrialVariant:
 def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
     """Adds the Sampler tab. Call inside ``with gr.Tabs():``.
 
-    ``app`` is the app module (for ``_build_config``, ``_voice_problem``,
+    ``app`` holds the page functions (for ``_build_config``, ``_voice_problem``,
     ``_active_local_run``, ``is_api_healthy`` and the provider list).
     """
     import gradio as gr

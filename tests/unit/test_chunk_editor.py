@@ -325,27 +325,27 @@ class TestSingleFileBook:
 
 
 class TestAppHooks:
-    """rev-c: the app's side of the tab (``app._book_busy``, ``_remake_chunks``, multi-user)."""
+    """rev-c: the app's side of the tab (``run_manager._book_busy``, ``_remake_chunks``, multi-user)."""
 
     def test_book_generating_in_the_backend_is_busy_and_cannot_be_remade(self, tmp_path, monkeypatch):
-        import app
+        from ui import api_client, run_manager
 
         book = tmp_path / "Book"
         book.mkdir()
         (book / "generation_progress.json").write_text(
             json.dumps({"settings": {"book_title": "Book"}, "chapters": []}), encoding="utf-8")
-        monkeypatch.setattr(app, "_active_run_for", lambda _d: None)
-        monkeypatch.setattr(app, "is_api_healthy", lambda: True)
-        monkeypatch.setattr(app, "_find_backend_task", lambda title: "t1" if title == "Book" else None)
-        monkeypatch.setattr(app, "_start_run", lambda *a, **k: pytest.fail("a second run of the book must not start"))
+        monkeypatch.setattr(run_manager, "_active_run_for", lambda _d: None)
+        monkeypatch.setattr(api_client, "is_api_healthy", lambda: True)
+        monkeypatch.setattr(run_manager, "_find_backend_task", lambda title: "t1" if title == "Book" else None)
+        monkeypatch.setattr(run_manager, "_start_run", lambda *a, **k: pytest.fail("a second run of the book must not start"))
 
-        assert app._book_busy(str(book)) is True
-        assert "being generated" in app._remake_chunks(str(book), {1: [0]}, None)
-        monkeypatch.setattr(app, "_find_backend_task", lambda title: None)
-        assert app._book_busy(str(book)) is False
+        assert run_manager._book_busy(str(book)) is True
+        assert "being generated" in run_manager._remake_chunks(str(book), {1: [0]}, None)
+        monkeypatch.setattr(run_manager, "_find_backend_task", lambda title: None)
+        assert run_manager._book_busy(str(book)) is False
 
     def test_remake_of_an_unfinished_book_is_refused(self, tmp_path, monkeypatch):
-        import app
+        from ui import api_client, run_manager
 
         book = tmp_path / "Book"
         book.mkdir()
@@ -353,19 +353,19 @@ class TestAppHooks:
             "settings": {"book_title": "Book"},
             "chapters": [{"num": 1, "status": "completed"}, {"num": 2, "status": "pending"}],
         }), encoding="utf-8")
-        monkeypatch.setattr(app, "_book_busy", lambda _d: False)
-        monkeypatch.setattr(app, "is_api_healthy", lambda: False)
-        monkeypatch.setattr(app, "_active_local_run", lambda: None)
-        monkeypatch.setattr(app, "_start_run", lambda *a, **k: pytest.fail("chapter 2 would be generated in full"))
-        assert "not finished" in app._remake_chunks(str(book), {1: [0]}, None)
+        monkeypatch.setattr(run_manager, "_book_busy", lambda _d: False)
+        monkeypatch.setattr(api_client, "is_api_healthy", lambda: False)
+        monkeypatch.setattr(run_manager, "_active_local_run", lambda: None)
+        monkeypatch.setattr(run_manager, "_start_run", lambda *a, **k: pytest.fail("chapter 2 would be generated in full"))
+        assert "not finished" in run_manager._remake_chunks(str(book), {1: [0]}, None)
 
     def test_tab_is_left_out_in_multi_user_mode(self, tmp_path, monkeypatch):
-        import app
+        from ui import page, shared
 
         monkeypatch.setenv("ABM_API_URL", "")
         monkeypatch.setenv("ABM_MULTI_USER", "1")
-        monkeypatch.setattr(app, "_OUTPUT_DIR", str(tmp_path))
-        names = {getattr(fn, "name", "") for fn in app.build_app().fns.values()}
+        monkeypatch.setattr(shared, "_OUTPUT_DIR", str(tmp_path))
+        names = {getattr(fn, "name", "") for fn in page.build_app().fns.values()}
         assert "on_finish" not in names and "on_remake" not in names
 
 

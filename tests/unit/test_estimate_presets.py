@@ -185,23 +185,23 @@ class TestPresetFlag:
 class TestUiPreset:
 
     def test_maps_a_preset_to_control_values(self):
-        import app
-        assert app.preset_updates("fast") == QUALITY_PRESETS["fast"]["settings"]
+        from ui import handlers
+        assert handlers.preset_updates("fast") == QUALITY_PRESETS["fast"]["settings"]
 
     def test_custom_and_unknown_change_nothing(self):
-        import app
-        assert app.preset_updates("custom") == {}
-        assert app.preset_updates(None) == {}
+        from ui import handlers
+        assert handlers.preset_updates("custom") == {}
+        assert handlers.preset_updates(None) == {}
 
     def test_handler_returns_one_update_per_slot(self):
-        import app
-        updates = app.on_preset_change("fast")
-        assert len(updates) == len(app._PRESET_SLOTS)
-        by_slot = dict(zip(app._PRESET_SLOTS, updates))
+        from ui import handlers
+        updates = handlers.on_preset_change("fast")
+        assert len(updates) == len(handlers._PRESET_SLOTS)
+        by_slot = dict(zip(handlers._PRESET_SLOTS, updates))
         assert by_slot["verify_chunks"]["value"] == "off"
         assert "value" not in by_slot["verify_max_retries"]  # fast does not set it
 
     def test_every_preset_field_has_a_control_slot(self):
-        import app
+        from ui import handlers
         for preset in QUALITY_PRESETS.values():
-            assert set(preset["settings"]) <= set(app._PRESET_SLOTS)
+            assert set(preset["settings"]) <= set(handlers._PRESET_SLOTS)

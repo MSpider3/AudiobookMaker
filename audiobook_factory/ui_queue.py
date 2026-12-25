@@ -248,7 +248,7 @@ def _stash_copy(path: str, folder: str) -> str:
 def mount(app_mod: Any, C: dict[str, Any], client_token: Any, environment: str | None = None) -> bool:
     """Builds the "Book queue" tab inside the open ``gr.Tabs``; False when hidden.
 
-    ``app_mod`` is the ``app`` module (passed in to avoid a circular import).
+    ``app_mod`` holds the page functions the tab needs (``ui.page._page_api``; passed in to avoid a circular import).
     The tab reuses the Generate tab's settings: *Add current book* snapshots
     the book and every setting as they are right now.
     """
