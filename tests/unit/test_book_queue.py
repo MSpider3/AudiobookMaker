@@ -105,7 +105,7 @@ def test_new_key_with_keep_other_providers_reloads_only_that_engine():
 
 def test_load_key_follows_load_time_engine_options_and_aliases():
     """rev-c: a second book with another load-time option (e.g. higgs dtype) must not reuse the model."""
-    from audiobook_factory.pipeline import _pool_load_key
+    from audiobook_factory.model_load import _pool_load_key
 
     base = AudiobookConfig(tts_provider_name="mock", tts_options={"dtype": "auto", "cfg": 1.0})
     same = AudiobookConfig(tts_provider_name="dummy", tts_options={"cfg": 1.0, "dtype": "auto"})
@@ -540,7 +540,7 @@ def test_cpu_only_pool_ignores_visible_gpus(monkeypatch):
 
 
 def test_load_key_tells_a_cpu_run_from_a_gpu_run():
-    from audiobook_factory.pipeline import _load_key_matches, _pool_load_key
+    from audiobook_factory.model_load import _load_key_matches, _pool_load_key
 
     gpu, cpu = AudiobookConfig(device="cuda"), AudiobookConfig(device="cpu")
     assert _pool_load_key(gpu, "") != _pool_load_key(cpu, "")

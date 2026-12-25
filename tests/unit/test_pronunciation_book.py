@@ -5,7 +5,7 @@ import dataclasses
 
 from audiobook_factory.chunk_verifier import ChunkVerdict, ChunkVerifier
 from audiobook_factory.config import AudiobookConfig
-from audiobook_factory.pipeline import _apply_pronunciation
+from audiobook_factory.chapter_text import _apply_pronunciation
 from audiobook_factory.pronunciation_book import MismatchTally, validate_rules
 
 

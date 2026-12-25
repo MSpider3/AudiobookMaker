@@ -114,7 +114,13 @@ AudiobookMaker/
 └── audiobook_factory/
     ├── preflight.py                      ← Automated pre-flight environment validator (<30s check)
     ├── pipeline.py                       ← Audiobook generation orchestrator
-    │                                        (AudiobookConfig, CancelToken, run_pipeline)
+    │                                        (run_pipeline; settings live in config.py)
+    ├── chapter_text.py                   ← What a chapter says, its delivery, and when kept speech is still valid
+    ├── voice_inputs.py                   ← Narrator clip, transcript and cover, checked and kept with the book
+    ├── model_load.py                     ← What decides whether a loaded engine can be reused
+    ├── tts_preview.py                    ← Speaks one short text for the preview button
+    ├── chapter_files.py                  ← Encodes a finished chapter, with tags and cover
+    ├── book_assembly.py                  ← Subtitles, and joining chapters into one file
     ├── chapter_pipeline.py               ← 3-stage per-chapter pipeline & chunk-level resume
     ├── chunk_planner.py                  ← Cuts a chapter into TTS chunks (sentence packing, pauses, script-aware length)
     ├── chunk_verifier.py                 ← Checks each chunk (duration, optional Whisper transcript) and triggers re-synthesis
@@ -740,7 +746,7 @@ Edit `audiobook_factory/extractor_engine.py`:
 - **`MLClassifier.predict_is_chapter()`** — swap in a trained XGBoost model here when ready
 
 ### Tune audio mastering
-Edit `audiobook_factory/pipeline.py`:
+Edit `audiobook_factory/config.py`:
 ```python
 lufs:      int   = -18    # loudness target
 true_peak: float = -1.5   # max true peak dBTP

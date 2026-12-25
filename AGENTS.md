@@ -42,7 +42,7 @@ start_api.py            # FastAPI launcher
 api/server.py           # FastAPI routes + WebSocket
 api/worker.py           # Async GPU task queue consumer
 audiobook_factory/      # Core library
-  pipeline.py           # Top-level orchestrator
+  pipeline.py           # Top-level orchestrator (helpers: chapter_text, voice_inputs, model_load, chapter_files, book_assembly, tts_preview)
   chapter_pipeline.py   # 3-stage per-chapter pipeline (A: text, B: GPU TTS, C: master)
   gpu_pool.py           # GPU detection, provider pool, device dispatch
   progress_io.py        # Atomic thread-safe JSON progress I/O

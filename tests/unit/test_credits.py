@@ -10,6 +10,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from audiobook_factory import pipeline
+from audiobook_factory import chapter_text
 from audiobook_factory.config import AudiobookConfig
 from audiobook_factory.credits import CLOSING_TITLE, OPENING_TITLE, add_credit_tasks, chapter_span, credits_text, without_credits
 from audiobook_factory.text_extractor import ExtractedChapter
@@ -56,7 +57,7 @@ def test_credit_chapters_reach_tts_as_text_chunks():
     cfg = AudiobookConfig(book_credits=True, book_title="Dune", author="F. H.", narrator="J. D.")
     spoken: list[str] = []
     for _num, chapter in add_credit_tasks(_tasks((1,)), cfg):
-        _text, _sentences, chunks = pipeline._plan_chapter_chunks(cfg, chapter)
+        _text, _sentences, chunks = chapter_text._plan_chapter_chunks(cfg, chapter)
         spoken.extend(c.text for c in chunks)
     joined = " ".join(spoken)
     assert "Written by F. H." in joined and "The end." in joined and "Text 1." in joined

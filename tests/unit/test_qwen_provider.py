@@ -1414,7 +1414,7 @@ class TestDesignKeptInBookFolder:
 class TestModeSeparatesCachedChunks:
 
     def _fingerprint(self, **config):
-        from audiobook_factory.pipeline import _chunk_cache_fingerprint
+        from audiobook_factory.chapter_text import _chunk_cache_fingerprint
 
         return _chunk_cache_fingerprint(AudiobookConfig(**config), ["Chapter one."])
 

@@ -205,13 +205,13 @@ class TestTryEnginesForms:
 
     @pytest.fixture()
     def setup(self, monkeypatch, tmp_path):
-        import audiobook_factory.pipeline as pipeline
+        from audiobook_factory import tts_preview
         import audiobook_factory.tts_providers as providers
 
         _FakeProvider.instances = []
         monkeypatch.setattr(providers, "get_tts_provider", lambda engine, config, device="cpu": _FakeProvider(config))
         monkeypatch.setattr(providers, "apply_recommended_settings", lambda n, s, explicit=None: s)
-        monkeypatch.setattr(pipeline, "_join_preview_audio",
+        monkeypatch.setattr(tts_preview, "_join_preview_audio",
                             lambda audios, pauses, path: open(path, "wb").write(b"wav"))
         monkeypatch.setattr(engine_trial, "_free_gpu", lambda: None)
         voice = tmp_path / "v.wav"

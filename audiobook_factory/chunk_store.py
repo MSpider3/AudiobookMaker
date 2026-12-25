@@ -336,7 +336,7 @@ def list_chunks(
 def planned_chunk_texts(config: Any, chapter: Any) -> list[str]:
     """Chunk texts as numbered in the chunk cache and in ``flagged_chunks``."""
     from audiobook_factory.chapter_pipeline import _expand_chunks
-    from audiobook_factory.pipeline import _plan_chapter_chunks
+    from audiobook_factory.chapter_text import _plan_chapter_chunks
 
     jobs = [c.text for c in _plan_chapter_chunks(config, chapter)[2]]
     return _expand_chunks(jobs, config.max_len, float(config.pause))[0]

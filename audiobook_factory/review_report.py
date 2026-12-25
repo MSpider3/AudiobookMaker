@@ -185,7 +185,7 @@ def _neutral(style: Any) -> bool:
 def _plan(config: AudiobookConfig, entry: dict) -> list[dict[str, Any]]:
     """The chapter's chunks as numbered in the cache, planned from the saved text."""
     from audiobook_factory.chapter_pipeline import _expand_chunks
-    from audiobook_factory.pipeline import _directed_styles, _plan_chapter_chunks
+    from audiobook_factory.chapter_text import _directed_styles, _plan_chapter_chunks
     from audiobook_factory.text_extractor import ExtractedChapter
 
     chapter = ExtractedChapter(

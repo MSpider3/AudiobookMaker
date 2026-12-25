@@ -62,10 +62,10 @@ def gpu_exclusive() -> Iterator[None]:
     is generating, and frees every idle engine so no weights sit next to the
     trial's model.
     """
-    import audiobook_factory.pipeline as pipeline
+    from audiobook_factory import tts_preview
     from audiobook_factory.gpu_pool import GPUPoolManager
 
-    with pipeline._preview_cache_lock:
+    with tts_preview._preview_cache_lock:
         manager = GPUPoolManager.instance()
         busy = manager.busy_providers()
         if busy:
@@ -75,7 +75,7 @@ def gpu_exclusive() -> Iterator[None]:
                 manager.evict(name)
             except RuntimeError as exc:
                 raise TrialRefused(f"A book is being generated with {name}. Try again after it finishes.") from exc
-        pipeline._cleanup_preview_provider()
+        tts_preview._cleanup_preview_provider()
         yield
 
 
@@ -178,7 +178,7 @@ def try_engines(
         small disks of Kaggle and Colab).
     """
     from audiobook_factory.chunk_planner import plan_chunks
-    from audiobook_factory.pipeline import _join_preview_audio
+    from audiobook_factory.tts_preview import _join_preview_audio
     from audiobook_factory.tts_providers import get_tts_provider
 
     os.makedirs(out_dir, exist_ok=True)

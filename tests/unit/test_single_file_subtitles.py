@@ -12,7 +12,7 @@ import os
 
 import pytest
 
-from audiobook_factory import pipeline
+from audiobook_factory import book_assembly
 from audiobook_factory.config import AudiobookConfig
 from audiobook_factory.filename_sanitizer import make_safe_filename
 
@@ -47,14 +47,14 @@ def book(tmp_path, monkeypatch):
         out.write_bytes(b"combined")
         return str(out)
 
-    monkeypatch.setattr(pipeline, "_combine_chapters", fake_combine)
-    monkeypatch.setattr(pipeline, "_chapters_with_flags", lambda *_a: [])
-    monkeypatch.setattr(pipeline, "_await_subtitle_futures", lambda *_a: events.append("await"))
+    monkeypatch.setattr(book_assembly, "_combine_chapters", fake_combine)
+    monkeypatch.setattr(book_assembly, "_chapters_with_flags", lambda *_a: [])
+    monkeypatch.setattr(book_assembly, "_await_subtitle_futures", lambda *_a: events.append("await"))
     return cfg, audio, subs, events, tmp_path
 
 
 def _run(cfg, audio):
-    return pipeline._combine_single_file(cfg, audio, [1, 2, 3], _TITLES, [], None, "p.json", [], lambda _m: None)
+    return book_assembly._combine_single_file(cfg, audio, [1, 2, 3], _TITLES, [], None, "p.json", [], lambda _m: None)
 
 
 def test_book_subtitles_are_shifted_to_their_place_in_the_book(book):
@@ -83,7 +83,7 @@ def test_chapter_subtitles_removed_only_after_book_files_written(book):
 
 def test_chapter_files_kept_when_chapters_still_flagged(book, monkeypatch):
     cfg, audio, subs, _events, root = book
-    monkeypatch.setattr(pipeline, "_chapters_with_flags", lambda *_a: [2])
+    monkeypatch.setattr(book_assembly, "_chapters_with_flags", lambda *_a: [2])
     _run(cfg, audio)
     assert all(os.path.exists(p) for p in subs.values())
     assert all(os.path.exists(p) for p in audio)
@@ -96,7 +96,7 @@ def test_failed_combine_leaves_everything_in_place(book, monkeypatch):
     def boom(*_a, **_k):
         raise RuntimeError("ffmpeg died")
 
-    monkeypatch.setattr(pipeline, "_combine_chapters", boom)
+    monkeypatch.setattr(book_assembly, "_combine_chapters", boom)
     assert _run(cfg, audio) == audio
     assert all(os.path.exists(p) for p in subs.values())
     assert not (root / "Book.srt").exists()
@@ -104,7 +104,7 @@ def test_failed_combine_leaves_everything_in_place(book, monkeypatch):
 
 def test_subtitle_merge_failure_keeps_chapter_subtitles(book, monkeypatch):
     cfg, audio, subs, _events, _root = book
-    monkeypatch.setattr(pipeline, "_write_book_subtitles", lambda *_a: [])
+    monkeypatch.setattr(book_assembly, "_write_book_subtitles", lambda *_a: [])
     result = _run(cfg, audio)
     assert result == [str(_root / "Book.mp3")]
     assert all(os.path.exists(p) for p in subs.values())
@@ -127,7 +127,7 @@ def test_only_the_enabled_type_is_merged_and_removed(book):
 
 def test_type_whose_book_file_failed_keeps_its_chapter_files(book, monkeypatch):
     cfg, audio, subs, _events, _root = book
-    monkeypatch.setattr(pipeline, "_write_book_subtitles", lambda *_a: [".srt"])
+    monkeypatch.setattr(book_assembly, "_write_book_subtitles", lambda *_a: [".srt"])
     _run(cfg, audio)
     for (_n, ext), path in subs.items():
         assert os.path.exists(path) == (ext != ".srt"), path

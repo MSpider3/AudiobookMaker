@@ -461,7 +461,7 @@ class TestSubtitleAudioSync(unittest.TestCase):
         """Verifies _generate_subtitles timestamp calculations match actual audio timing."""
         import tempfile
         import types
-        from audiobook_factory.pipeline import _generate_subtitles
+        from audiobook_factory.book_assembly import _generate_subtitles
 
         cfg = AudiobookConfig(export_srt=True, pause=0.5, sample_rate=24000)
         chapter = types.SimpleNamespace(title="Test Chapter")

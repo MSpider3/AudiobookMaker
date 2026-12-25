@@ -33,7 +33,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-import audiobook_factory.pipeline as pipeline_mod
+from audiobook_factory import tts_preview
 from audiobook_factory.chapter_pipeline import run_chapter_pipeline
 from audiobook_factory.chunk_verifier import ChunkVerifier
 from audiobook_factory.gpu_pool import GPUPoolManager, ProviderPool
@@ -47,14 +47,14 @@ _DEVICES = ["cuda:0", "cuda:1"]
 @pytest.fixture(autouse=True)
 def _isolated_manager():
     GPUPoolManager._instance = None
-    pipeline_mod._cleanup_preview_provider()
+    tts_preview._cleanup_preview_provider()
     yield
     try:
         GPUPoolManager.instance().shutdown()
     except Exception:
         pass
     GPUPoolManager._instance = None
-    pipeline_mod._cleanup_preview_provider()
+    tts_preview._cleanup_preview_provider()
 
 
 def _pool(config: AudiobookConfig, delay: float = 0.0) -> ProviderPool:
@@ -175,7 +175,7 @@ class TestPreviewNextToAJob:
         held = pool.acquire_devices(list(_DEVICES))
         try:
             with pytest.raises(RuntimeError, match="being generated"):
-                pipeline_mod.preview_tts("Hello there.", AudiobookConfig(tts_provider_name="mock"))
+                tts_preview.preview_tts("Hello there.", AudiobookConfig(tts_provider_name="mock"))
         finally:
             for provider in held.values():
                 pool.release(provider)
@@ -187,7 +187,7 @@ class TestPreviewNextToAJob:
             "audiobook_factory.tts_providers.get_tts_provider",
             lambda *a, **k: pytest.fail("a second model was loaded"),
         )
-        wav = pipeline_mod.preview_tts("Hello there.", AudiobookConfig(tts_provider_name="mock"))
+        wav = tts_preview.preview_tts("Hello there.", AudiobookConfig(tts_provider_name="mock"))
         assert wav and wav[:4] == b"RIFF"
         assert pool.is_idle
 
@@ -196,11 +196,11 @@ class TestPreviewNextToAJob:
         pool = _pool(AudiobookConfig())
         self._register(pool)
         held = pool.acquire_devices(list(_DEVICES))
-        monkeypatch.setattr(pipeline_mod, "_pool_for_preview", lambda name, config=None: pool)
-        monkeypatch.setattr(pipeline_mod, "_PREVIEW_POOL_WAIT_SEC", 0.3)
+        monkeypatch.setattr(tts_preview, "_pool_for_preview", lambda name, config=None: pool)
+        monkeypatch.setattr(tts_preview, "_PREVIEW_POOL_WAIT_SEC", 0.3)
         try:
             with pytest.raises(RuntimeError, match="being generated"):
-                pipeline_mod.preview_tts("Hello there.", AudiobookConfig(tts_provider_name="mock"))
+                tts_preview.preview_tts("Hello there.", AudiobookConfig(tts_provider_name="mock"))
         finally:
             for provider in held.values():
                 pool.release(provider)
@@ -213,7 +213,7 @@ class TestPreviewNextToAJob:
         try:
             assert not pool.is_idle   # no provider checked out, but a run is using it
             with pytest.raises(RuntimeError, match="being generated"):
-                pipeline_mod.preview_tts("Hello there.", AudiobookConfig(tts_provider_name="other"))
+                tts_preview.preview_tts("Hello there.", AudiobookConfig(tts_provider_name="other"))
             assert "mock" in GPUPoolManager.instance().all_pools()
         finally:
             pool.end_job()
@@ -242,7 +242,7 @@ class TestPreviewNextToAJob:
         config = AudiobookConfig(tts_provider_name="mock")
         active, peak = [0], [0]
         lock = threading.Lock()
-        provider = pipeline_mod._cached_preview_provider(config)
+        provider = tts_preview._cached_preview_provider(config)
         original = provider.synthesize
 
         def _counting(*args, **kwargs):
@@ -257,7 +257,7 @@ class TestPreviewNextToAJob:
                     active[0] -= 1
 
         provider.synthesize = _counting
-        threads = [threading.Thread(target=pipeline_mod.preview_tts, args=("Hello there.", config)) for _ in range(2)]
+        threads = [threading.Thread(target=tts_preview.preview_tts, args=("Hello there.", config)) for _ in range(2)]
         for thread in threads:
             thread.start()
         for thread in threads:

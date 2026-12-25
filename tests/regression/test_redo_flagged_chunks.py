@@ -26,6 +26,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from audiobook_factory import pipeline as pipeline_module
+from audiobook_factory import chapter_text
 from audiobook_factory.chapter_pipeline import _expand_chunks
 from audiobook_factory.gpu_pool import GPUPoolManager, ProviderPool
 from audiobook_factory.pipeline import AudiobookConfig, run_pipeline
@@ -242,14 +243,14 @@ class TestMixedScript:
     def test_flag_indices_follow_the_chapter_pipeline_split(self, tmp_path):
         cfg = _config(str(tmp_path), max_len=200)
         chapter = _chapter(1, _MIXED)
-        tts_jobs = [c.text for c in pipeline_module._plan_chapter_chunks(cfg, chapter)[2]]
+        tts_jobs = [c.text for c in chapter_text._plan_chapter_chunks(cfg, chapter)[2]]
         chunks = _expand_chunks(tts_jobs, cfg.max_len, cfg.pause)[0]
         assert len(chunks) > len(tts_jobs), "precondition: the chapter pipeline splits a mixed-script job again"
 
         cache = _cache_dir(str(tmp_path))
         os.makedirs(cache)
         with open(os.path.join(cache, "chunk_cache.key"), "w", encoding="utf-8") as fh:
-            fh.write(pipeline_module._chunk_cache_fingerprint(cfg, tts_jobs))
+            fh.write(chapter_text._chunk_cache_fingerprint(cfg, tts_jobs))
         last = len(chunks) - 1
         for i in range(last):
             sf.write(os.path.join(cache, f"chunk_ch_1_{i}.wav"), np.full(24000, 0.1, dtype=np.float32), 24000)

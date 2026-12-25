@@ -14,6 +14,7 @@ import pytest
 import soundfile as sf
 
 from audiobook_factory import chapter_pipeline, chunk_store, pipeline
+from audiobook_factory import chapter_text, tts_preview
 from audiobook_factory.config import AudiobookConfig, CancelToken
 from audiobook_factory.gpu_pool import GPUPoolManager, ProviderPool
 from audiobook_factory.narration_book import book_rows
@@ -51,7 +52,7 @@ class _RecordingProvider(MockTTSProvider):
 def book(tmp_path, monkeypatch):
     temp_dir = tmp_path / "working"
     temp_dir.mkdir()
-    monkeypatch.setattr(pipeline, "_TEMP_DIR", temp_dir)
+    monkeypatch.setattr(tts_preview, "_TEMP_DIR", temp_dir)
     monkeypatch.setattr(pipeline, "notify", lambda *args: None)
     # The synthetic provider needs no Transformers installation.
     monkeypatch.setattr("audiobook_factory.preflight.run_preflight_checks",
@@ -288,7 +289,8 @@ def test_flags_survive_an_interrupted_chapter(book, monkeypatch):
 def test_edited_chunk_keeps_the_reviewed_style(book, monkeypatch):
     cfg, chapters, _ = book
     cfg.narration_script[1]["style"] = "soft"
-    monkeypatch.setattr(pipeline, "_directed_styles", lambda config, chunks: [c.style for c in chunks])
+    for module in (pipeline, chapter_text):
+        monkeypatch.setattr(module, "_directed_styles", lambda config, chunks: [c.style for c in chunks])
     _run(cfg, chapters[:1])
     spoken = {}
     share = chapter_pipeline._WorkShare

@@ -19,7 +19,8 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from audiobook_factory.pipeline import AudiobookConfig, _resolve_voice_transcript, _transcript_from_file
+from audiobook_factory.pipeline import AudiobookConfig
+from audiobook_factory.voice_inputs import _resolve_voice_transcript, _transcript_from_file
 
 _WORDS: str = "Something about the question irritates me. I drift back to sleep."
 

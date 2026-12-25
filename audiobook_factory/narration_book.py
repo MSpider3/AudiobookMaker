@@ -131,7 +131,7 @@ def script_rows(tasks: list[tuple[int, ExtractedChapter]], edits: list[dict] | N
 
 def plan_rows(rows: list[dict], config: AudiobookConfig) -> list[NarratedChunk]:
     """Keep row boundaries and reuse the existing engine-aware sentence packer."""
-    from .pipeline import _prepare_speech_text
+    from .chapter_text import _prepare_speech_text
 
     result = []
     for row in rows:

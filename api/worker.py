@@ -512,7 +512,7 @@ _started: dict[str, AudiobookConfig] = {}
 
 def _blocking_started(cfg: AudiobookConfig, task_id: str) -> list[str]:
     """Engines of started tasks whose model this task cannot share (other engine or load key)."""
-    from audiobook_factory.pipeline import _load_key_matches, _pool_load_key
+    from audiobook_factory.model_load import _load_key_matches, _pool_load_key
 
     return [
         other.tts_provider_name for tid, other in list(_started.items())
@@ -528,7 +528,7 @@ def _blocking_providers(manager: GPUPoolManager, cfg: AudiobookConfig) -> list[s
     model or option set: ``get_pool`` would have to reload it and refuses
     while it is in use (the dtype is not compared, see ``_load_key_matches``).
     """
-    from audiobook_factory.pipeline import _load_key_matches
+    from audiobook_factory.model_load import _load_key_matches
 
     busy = manager.busy_providers()
     blocking = [name for name in busy if name != cfg.tts_provider_name]

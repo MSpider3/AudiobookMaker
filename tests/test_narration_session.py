@@ -32,7 +32,7 @@ class SessionTests(unittest.TestCase):
             sf.write(buf, np.full(800, 0.1), 8000, format="WAV")
             args = ["render", str(source), str(settings), str(wav), "--script", str(script)]
             with patch.object(sys, "argv", args), patch(
-                "audiobook_factory.pipeline.preview_tts", return_value=buf.getvalue()
+                "audiobook_factory.tts_preview.preview_tts", return_value=buf.getvalue()
             ) as synth:
                 main()
                 main()

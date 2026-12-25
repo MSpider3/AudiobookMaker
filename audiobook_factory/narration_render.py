@@ -106,7 +106,7 @@ def _take(path: Path, generate: Callable, inspect: Callable) -> dict:
 def render(rows: list[dict], settings: dict, work: Path, *, palette: Path | None = None,
            synth: Callable | None = None, inspect: Callable | None = None) -> list[dict]:
     """Cache speech per paragraph and take. Keep assembly timing outside speech keys."""
-    from .pipeline import _prepare_speech_text
+    from .chapter_text import _prepare_speech_text
 
     if inspect is None:
         from .narration_quality import inspect_clip
@@ -115,10 +115,10 @@ def render(rows: list[dict], settings: dict, work: Path, *, palette: Path | None
     validate(base)
     if synth is None:
         if base.voice_transcript and palette is None:
-            from .pipeline import _resolve_voice_transcript
+            from .voice_inputs import _resolve_voice_transcript
             import logging
             _resolve_voice_transcript(base, logging.getLogger(__name__).warning)
-        from .pipeline import preview_tts
+        from .tts_preview import preview_tts
         synth = preview_tts
     if "voicedesign" in base.tts_model_name.lower() and any(r.get("takes", 1) > 1 for r in rows):
         raise ValueError("Use a fixed voice or clone for multiple takes")

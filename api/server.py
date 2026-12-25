@@ -38,7 +38,8 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from audiobook_factory import SOURCE_URL
-from audiobook_factory.pipeline import AudiobookConfig, preview_tts
+from audiobook_factory.pipeline import AudiobookConfig
+from audiobook_factory.tts_preview import preview_tts
 from audiobook_factory.voice_preprocessor import (
     PreprocessConfig,
     preprocess_with_report,

@@ -10,7 +10,8 @@ from typing import Any, Callable
 
 import gradio as gr  # type: ignore
 
-from audiobook_factory.pipeline import AudiobookConfig, preview_tts
+from audiobook_factory.pipeline import AudiobookConfig
+from audiobook_factory.tts_preview import preview_tts
 from ui import api_client, engines, form, run_manager, shared
 
 logger = logging.getLogger(__name__)
@@ -23,17 +24,17 @@ def _preview_provider(cfg: AudiobookConfig) -> Any:
     saving a preset reuses the model a voice test already loaded. The caller
     holds ``pipeline._preview_cache_lock``.
     """
-    import audiobook_factory.pipeline as pipeline_module
+    from audiobook_factory import tts_preview
 
-    return pipeline_module._cached_preview_provider(cfg)
+    return tts_preview._cached_preview_provider(cfg)
 
 
 def _release_preview_provider() -> None:
     """Frees the cached preview model."""
-    import audiobook_factory.pipeline as pipeline_module
+    from audiobook_factory import tts_preview
 
     try:
-        pipeline_module._cleanup_preview_provider()
+        tts_preview._cleanup_preview_provider()
     except Exception as exc:
         logger.debug("Could not release the preview model: %s", exc)
 
@@ -64,7 +65,7 @@ def _stretch_preview(wav_bytes: bytes, speed: float) -> bytes:
 
 def _spoken_text(text: str, cfg: AudiobookConfig) -> str:
     """The text the pipeline would hand to the engine for *text*."""
-    from audiobook_factory.pipeline import _prepare_speech_text
+    from audiobook_factory.chapter_text import _prepare_speech_text
 
     return _prepare_speech_text(text, cfg)
 
@@ -122,18 +123,18 @@ def _with_preview_provider(cfg: AudiobookConfig, action: Callable[[Any], Any]) -
     active = run_manager._active_local_run()
     if active is not None:
         raise shared._UiError(f"⚠️ '{active.book_title}' is being generated. Try again after it finishes.")
-    import audiobook_factory.pipeline as pipeline_module
+    from audiobook_factory import model_load, tts_preview
 
     backend_up = api_client.is_api_healthy()
     try:
         # One caller per model at a time, and never next to a loaded job pool.
-        with pipeline_module._preview_cache_lock:
+        with tts_preview._preview_cache_lock:
             try:
-                pool = pipeline_module._pool_for_preview(cfg.tts_provider_name, cfg)
+                pool = tts_preview._pool_for_preview(cfg.tts_provider_name, cfg)
                 provider = pool.acquire(
-                    cancel_token=pipeline_module._Deadline(pipeline_module._PREVIEW_POOL_WAIT_SEC)
+                    cancel_token=tts_preview._Deadline(tts_preview._PREVIEW_POOL_WAIT_SEC)
                 ) if pool is not None else None
-            except (RuntimeError, *pipeline_module._CANCELLED_ERRORS) as exc:
+            except (RuntimeError, *model_load._CANCELLED_ERRORS) as exc:
                 if not isinstance(exc, RuntimeError):
                     exc = RuntimeError("A book is being generated. Try again after it finishes.")
                 raise shared._UiError(f"⚠️ {exc}") from exc

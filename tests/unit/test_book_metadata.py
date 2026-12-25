@@ -15,7 +15,8 @@ import zipfile
 import pytest
 
 from audiobook_factory import book_metadata as bm
-from audiobook_factory.pipeline import AudiobookConfig, _combine_chapters
+from audiobook_factory.pipeline import AudiobookConfig
+from audiobook_factory.book_assembly import _combine_chapters
 
 _CONTAINER = (
     '<?xml version="1.0"?><container version="1.0" '
@@ -279,7 +280,7 @@ class TestTagsReadBack:
 
 def test_rust_path_mp3_tags_include_the_book_tags(tmp_path):
     id3 = pytest.importorskip("mutagen.id3")
-    from audiobook_factory.pipeline import _tag_mp3
+    from audiobook_factory.chapter_files import _tag_mp3
     from audiobook_factory.text_extractor import ExtractedChapter
 
     path = str(tmp_path / "c.mp3")

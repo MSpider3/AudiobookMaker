@@ -80,7 +80,7 @@ class EmphasisTests(TestCase):
         self.assertIsNone(with_emphasis(None, "Hello.", ()))
 
     def test_plan_requests_stress_from_qwen_only(self):
-        from audiobook_factory.pipeline import _directed_styles
+        from audiobook_factory.chapter_text import _directed_styles
 
         chunks = [SpeechChunk("Plain line.", .5), SpeechChunk("The second key.", .5, emphasis=((4, 10),))]
         styles = _directed_styles(_qwen(), chunks)

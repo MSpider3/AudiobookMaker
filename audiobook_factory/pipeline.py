@@ -14,49 +14,21 @@ New in this version
 """
 from __future__ import annotations
 
-import asyncio
 import atexit
 import concurrent.futures
 import dataclasses
-import hashlib
-import json
 import logging
 import os
 import queue
 import re
 import shutil
-import subprocess
-import sys
-import tempfile
 import time
 from pathlib import Path
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed, CancelledError
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable, Any, TYPE_CHECKING
 
-import regex  # third-party; unlike `re` it supports a match timeout
-import soundfile as sf
-
 from audiobook_factory import voice_palette
-
-if TYPE_CHECKING:
-    from audiobook_factory.tts_providers.base_tts_provider import BaseTTSProvider
-
-logger = logging.getLogger(__name__)
-
-_subtitle_executor: concurrent.futures.ThreadPoolExecutor = (
-    concurrent.futures.ThreadPoolExecutor(
-        max_workers=2,
-        thread_name_prefix="audiobookmaker_subtitles",
-    )
-)
-atexit.register(_subtitle_executor.shutdown, wait=True)
-
-# ── project root & temp folder ────────────────────────────────────────────────
-_ROOT = Path(__file__).resolve().parent.parent
-_TEMP_DIR = _ROOT / "temp"
-_TEMP_DIR.mkdir(parents=True, exist_ok=True)
-
 # Re-exported: older code and tests import these names from this module.
 from audiobook_factory.config import (  # noqa: F401
     AudiobookConfig,
@@ -78,12 +50,11 @@ from audiobook_factory.credits import add_credit_tasks, is_credit_entry, without
 from audiobook_factory.retail_check import run_retail_check
 from audiobook_factory.review_report import run_review_report
 from audiobook_factory import chunk_store
-from audiobook_factory.narration_delivery import Direction, with_emphasis
 from audiobook_factory.utils import _check_rust, _cleanup_chunk_files, format_hms as _format_hms  # noqa: F401
 from audiobook_factory.text_extractor import ExtractedChapter
 from audiobook_factory.text_processing import smart_sentence_splitter
 from audiobook_factory.filename_sanitizer import make_safe_filename
-from audiobook_factory.book_metadata import export_to_audiobookshelf, looks_like_image as _looks_like_image, extra_tags, tag_mp4_series
+from audiobook_factory.book_metadata import export_to_audiobookshelf
 from audiobook_factory.progress_io import (
     read_progress_file,
     write_progress_file,
@@ -94,45 +65,41 @@ from audiobook_factory.progress_io import (
     _progress_lock,
     _write_unlocked,
 )
+from audiobook_factory.book_assembly import (
+    _await_subtitle_futures, _combine_single_file, _combined_book_path, _generate_subtitles,
+    _newest_chapter_file_mtime,
+)
+from audiobook_factory.chapter_files import _encode_chapter, _ensure_valid_cover_image
+from audiobook_factory.chapter_text import (
+    _CHUNK_CACHE_KEY_FILE, _CHUNK_NOVOICE_KEY_FILE, _cache_inputs, _cache_key_stale,
+    _chunk_cache_fingerprint, _directed_styles, _flagged_chunk_indices, _is_rebuild_only, _line_keys,
+    _narration_keys, _plan_chapter_chunks, _review_settings, _voice_gone,
+)
+from audiobook_factory.model_load import _CANCELLED_ERRORS, _pool_load_key, _wants_cpu
+from audiobook_factory.tts_preview import _TEMP_DIR, _cleanup_preview_provider
+from audiobook_factory.voice_inputs import _resolve_voice_transcript, _stash_cover_image, _stash_voice_clip
+
+logger = logging.getLogger(__name__)
+
+
+if TYPE_CHECKING:
+    from audiobook_factory.tts_providers.base_tts_provider import BaseTTSProvider
+
+_subtitle_executor: concurrent.futures.ThreadPoolExecutor = (
+    concurrent.futures.ThreadPoolExecutor(
+        max_workers=2,
+        thread_name_prefix="audiobookmaker_subtitles",
+    )
+)
+atexit.register(_subtitle_executor.shutdown, wait=True)
+_TEMP_DIR.mkdir(parents=True, exist_ok=True)
 
 _MINIMUM_CHAPTER_WAV_BYTES: int = 10_000
-
-_CANCELLED_ERRORS: tuple[type[BaseException], ...] = (CancelledError, asyncio.CancelledError)
-# chapter_pipeline / gpu_pool raise asyncio.CancelledError (a BaseException),
-# ThreadPoolExecutor raises concurrent.futures.CancelledError. Both mean "stop".
-
-_CHUNK_CACHE_KEY_FILE: str = "chunk_cache.key"
-_VOICE_DIR_NAME: str = "voice"
-_CHUNK_NOVOICE_KEY_FILE: str = "chunk_cache_novoice.key"
 _NARRATION_CACHE_FILE: str = "narration_chunks.json"
-# Sidecar in each chapter temp dir recording what its cached chunk WAVs were
-# synthesized from, so a resume never splices in audio made from other
-# text, another voice, or different TTS settings.
-
-_BITRATE_FORMATS: tuple[str, ...] = ("mp3", "m4b", "m4a", "aac", "ogg")
-# Lossy formats whose bitrate is driven by AudiobookConfig.bitrate_kbps.
-
-_CHAPTER_MARKER_FORMATS: tuple[str, ...] = ("m4b", "m4a", "mp4", "mov", "mp3", "ogg", "webm")
-# Containers that can carry chapter markers in a combined (single-file) book.
-_COVER_FORMATS: tuple[str, ...] = ("m4b", "m4a", "mp4", "mp3", "flac")
-# Containers a cover image can be attached to when combining.
-
-_MAX_PRONUNCIATION_PATTERN_CHARS: int = 200
-# Per pattern per call: generous for normal rules on a chapter, short enough that a ReDoS pattern cannot stall a worker.
-_PRONUNCIATION_REGEX_TIMEOUT_SEC: float = 1.0
-_MAX_TRANSCRIPT_BYTES: int = 64 * 1024
-
 _ETA_REPORT_INTERVAL_SEC: float = 60.0
-_ETA_MIN_SHARE: float = 0.02
 # Below this share of the work the extrapolation is too noisy to print.
+_ETA_MIN_SHARE: float = 0.02
 _SUMMARY_MAX_FLAGGED_PER_CHAPTER: int = 5
-
-# A transcript this short may be a file path typed where the words belong.
-_MAX_PATH_LIKE_TRANSCRIPT_CHARS: int = 1024
-# Narration runs at two to three words a second; outside this range the
-# transcript cannot be what is said in the reference clip.
-_MIN_TRANSCRIPT_WORDS_PER_SECOND: float = 0.5
-_MAX_TRANSCRIPT_WORDS_PER_SECOND: float = 6.0
 
 
 def _mark_chapter_completed(progress_path: str, chapter_num: int, output_wav_path: str) -> None:
@@ -189,10 +156,10 @@ def _finalize_progress_file(progress_path: str, chapters: list) -> None:
         logger.warning("[Pipeline] Could not finalize progress file %s: %s", progress_path, exc)
 
 
-
 _MAX_PARALLEL_CHAPTERS: int = 0
-# 0 = auto (matches GPU count). >0 = override. Set at module level.
 
+
+# 0 = auto (matches GPU count). >0 = override. Set at module level.
 def _get_chapter_parallelism(
     pool: Any,
     config: AudiobookConfig | None = None,
@@ -254,38 +221,6 @@ def _get_chapter_parallelism(
     return 1
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-# Pronunciation helper
-# ══════════════════════════════════════════════════════════════════════════════
-
-def _apply_pronunciation(text: str, pron_map: dict) -> str:
-    """Apply all regex search-replace pairs to *text* before TTS.
-
-    Over-long patterns are treated as literal strings. Other patterns run
-    under a per-call timeout (``regex`` package), so a catastrophic pattern
-    such as ``(a+)+$`` cannot hang the worker: on timeout it is applied as a
-    literal string instead.
-    """
-    for pattern, replacement in pron_map.items():
-        if len(pattern) > _MAX_PRONUNCIATION_PATTERN_CHARS:
-            logger.warning("[pipeline] Pronunciation pattern treated as literal (too long): %.60r", pattern)
-            text = text.replace(pattern, replacement)
-            continue
-        try:
-            text = regex.sub(pattern, replacement, text, timeout=_PRONUNCIATION_REGEX_TIMEOUT_SEC)
-        except TimeoutError:
-            logger.warning("[pipeline] Pronunciation pattern timed out; treated as literal: %.60r", pattern)
-            text = text.replace(pattern, replacement)
-        except regex.error:
-            # Treat as literal string if the pattern is invalid.
-            text = text.replace(pattern, replacement)
-    return text
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Preview mode
-# ══════════════════════════════════════════════════════════════════════════════
-
 def preview_chapters(
     chapters:   list[ExtractedChapter],
     log_queue:  "queue.Queue[str]",
@@ -321,10 +256,6 @@ def preview_chapters(
     log_queue.put(f"[Preview] Total chapters:   {len(rows)}")
     return rows
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Main orchestrator
-# ══════════════════════════════════════════════════════════════════════════════
 
 def _chapter_batch_size(pool: Any, config: AudiobookConfig) -> int:
     """How many chunks one GPU synthesizes per provider call, for scheduling.
@@ -447,101 +378,6 @@ def _run_chapters_auto(
         with state:
             while running:
                 state.wait(timeout=0.5)
-
-
-def _transcript_from_file(value: str, voice_file: str = "") -> str | None:
-    """Returns the text of *value* when it names a readable text file, else None.
-
-    A transcript field holds the words spoken in the reference clip, but a
-    path to a ``.txt`` file is an easy thing to put there instead. Taken
-    literally the path becomes the "words" of the clip, and cloning engines
-    then cut chunks short, ramble or go silent.
-
-    Only a ``.txt`` file of at most ``_MAX_TRANSCRIPT_BYTES`` that sits in
-    the same directory as the voice clip is read (an empty file gives ``""``).
-    An existing file that is refused also gives ``""`` with a warning, so the
-    path itself never becomes the transcript and the field cannot be used to
-    read arbitrary server files. ``None`` means the value is not a file path.
-    """
-    candidate = value.strip()
-    if not candidate or "\n" in candidate or len(candidate) > _MAX_PATH_LIKE_TRANSCRIPT_CHARS:
-        return None
-    path = os.path.expanduser(candidate)
-    if not os.path.isfile(path):
-        return None
-    try:
-        resolved = Path(path).resolve()
-        allowed = voice_file and resolved.parent == Path(voice_file).resolve().parent
-        if resolved.suffix.lower() != ".txt" or not allowed or resolved.stat().st_size > _MAX_TRANSCRIPT_BYTES:
-            logger.warning("[pipeline] Ignoring transcript file %s: must be a .txt (max %d bytes) next to the voice clip.",
-                           resolved.name, _MAX_TRANSCRIPT_BYTES)
-            return ""
-        with open(resolved, encoding="utf-8-sig", errors="replace") as fh:
-            return fh.read().strip()
-    except OSError:
-        return ""
-
-
-def _clip_seconds(path: str) -> float | None:
-    """Duration of an audio file, or None when it cannot be read."""
-    try:
-        info = sf.info(path)
-        return info.frames / float(info.samplerate) if info.samplerate else None
-    except Exception:
-        return None
-
-
-def _file_size(value: str) -> int:
-    """Size in bytes of the file at *value* (``~`` expanded), or -1 when unreadable."""
-    try:
-        return os.path.getsize(os.path.expanduser(value.strip()))
-    except OSError:
-        return -1
-
-
-def _resolve_voice_transcript(config: AudiobookConfig, log: Callable[[str], None]) -> None:
-    """Normalises ``config.voice_transcript`` and warns when it cannot be right.
-
-    A transcript that is really a path to a text file is replaced by that
-    file's contents. A transcript whose length does not fit the clip (far too
-    few or too many words for its duration) is reported: prompt-based cloning
-    aligns the clip with these words, so a wrong transcript ruins every chunk.
-    """
-    transcript = (getattr(config, "voice_transcript", "") or "").strip()
-    if not transcript:
-        return
-    from_file = _transcript_from_file(transcript, config.voice_file or "")
-    if from_file is not None:
-        name = os.path.basename(transcript)
-        # An accepted but empty .txt is "empty"; any other "" came from a refused file.
-        refused = not from_file and not (name.lower().endswith(".txt") and _file_size(transcript) == 0)
-        if refused:
-            log(
-                f"[Pipeline] ⚠ Ignoring the voice transcript file {name}: it must be a .txt of at "
-                "most 64 KiB next to the voice clip. Using no transcript."
-            )
-        else:
-            log(
-                f"[Pipeline] The voice transcript is a file path; using the text inside "
-                f"{name} ({len(from_file.split())} words)."
-            )
-        config.voice_transcript = transcript = from_file
-        if not transcript:
-            return
-
-    seconds = _clip_seconds(config.voice_file) if config.voice_file else None
-    words = transcript.split()
-    # Word counts only mean something for scripts that put spaces between words.
-    if not seconds or seconds < 1.0 or not transcript.isascii():
-        return
-    rate = len(words) / seconds
-    if rate < _MIN_TRANSCRIPT_WORDS_PER_SECOND or rate > _MAX_TRANSCRIPT_WORDS_PER_SECOND:
-        log(
-            f"[Pipeline] ⚠ The voice transcript has {len(words)} word(s) for a "
-            f"{seconds:.0f}-second clip. It must be the exact words spoken in the clip; "
-            "a transcript that does not match makes cloned speech cut off, ramble or go silent. "
-            "Fix it, or clear it to let the engine work without one."
-        )
 
 
 def run_pipeline(
@@ -1127,133 +963,6 @@ def _export_if_complete(
     export_to_audiobookshelf(config, files, log)
 
 
-def _combine_single_file(
-    config: AudiobookConfig,
-    files: list[str],
-    chapter_nums: list[int],
-    titles: dict[int, str],
-    subtitle_futures: list[tuple[int, concurrent.futures.Future]],
-    cancel: CancelToken | None,
-    prog_path: str,
-    tasks: list[tuple[int, ExtractedChapter]],
-    log: Callable[[str], None],
-) -> list[str]:
-    """Combines chapter audio (and subtitles) into one book; returns the output files.
-
-    Chapter subtitles are awaited first so they exist before they are merged.
-    Chapter files are deleted after a successful combine unless chapters still
-    have flagged chunks; a chapter's subtitle file of a type is deleted only
-    when the book subtitle file of that type was written. On failure the
-    chapter files are all kept.
-    """
-    log("\n[Pipeline] 📦 Combining chapters into a single file...")
-    _await_subtitle_futures(subtitle_futures, cancel)
-    durations: list[float] = []
-    try:
-        full_path = _combine_chapters(
-            config, files, [titles.get(n, "") for n in chapter_nums], durations_out=durations
-        )
-        log(f"[Pipeline] 📦 Combined file created: {os.path.basename(full_path)}")
-    except Exception as e:
-        log(f"[Pipeline] ❌ Failed to combine: {e}")
-        return files
-    chapter_subs = [
-        {ext: path for ext, path in (
-            (e, os.path.join(config.output_dir, make_safe_filename(titles.get(n, ""), n, config.output_dir, e)))
-            for e in _enabled_subtitle_exts(config)
-        ) if os.path.exists(path)}
-        for n in chapter_nums
-    ]
-    book_exts = _write_book_subtitles(config, chapter_subs, durations, full_path)
-    for ext in book_exts:
-        log(f"[Pipeline] 📝 Book subtitles written: {os.path.basename(os.path.splitext(full_path)[0] + ext)}")
-    still_flagged = _chapters_with_flags(prog_path, tasks)
-    if still_flagged:
-        # "Redo flagged chunks" rebuilds the book from these files.
-        log(
-            f"[Pipeline] Chapter files kept: chapter(s) {still_flagged} have flagged chunks "
-            "that can be redone on their own."
-        )
-        return [full_path]
-    for p in files:
-        try:
-            os.remove(p)
-        except OSError as exc:
-            log(
-                f"[Pipeline] ⚠ Could not delete chapter file {os.path.basename(p)} ({exc}). "
-                "Delete it by hand, or re-runs will not see the book as already complete."
-            )
-    for subs in chapter_subs:
-        for ext in book_exts:
-            if ext in subs:
-                try:
-                    os.remove(subs[ext])
-                except OSError as exc:
-                    logger.warning("Could not delete chapter subtitle %s: %s", subs[ext], exc)
-    return [full_path]
-
-
-def _enabled_subtitle_exts(config: AudiobookConfig) -> list[str]:
-    """Subtitle extensions the config exports."""
-    return [e for e, on in ((".lrc", config.export_lrc), (".srt", config.export_srt),
-                            (".vtt", config.export_vtt)) if on]
-
-
-def _write_book_subtitles(
-    config: AudiobookConfig,
-    chapter_subs: list[dict[str, str]],
-    durations: list[float],
-    full_path: str,
-) -> list[str]:
-    """Merges chapter subtitles into one file per type next to the combined audio.
-
-    Reuses ``scripts/combine_book.py`` (loaded by path; it stays standalone).
-    Never raises: a failure logs a warning and returns no extensions.
-
-    Args:
-        chapter_subs: Per chapter (in book order), extension -> existing subtitle path.
-        durations: Chapter durations in seconds, as used for the chapter markers.
-        full_path: The combined audio file.
-
-    Returns:
-        Extensions (e.g. ``".srt"``) for which a book subtitle file was written.
-    """
-    if not any(chapter_subs) or len(durations) != len(chapter_subs):
-        return []
-    try:
-        import importlib.util
-
-        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                              "scripts", "combine_book.py")
-        spec = importlib.util.spec_from_file_location("_combine_book_script", script)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules.setdefault(spec.name, module)   # @dataclass looks its module up in sys.modules
-        spec.loader.exec_module(module)
-        chapters = [
-            module.Chapter(number=i, title="", subtitles=subs, seconds=sec)
-            for i, (subs, sec) in enumerate(zip(chapter_subs, durations), 1)
-        ]
-        book = module.Book(title=config.book_title, author=config.author)
-        written = module.combine_subtitles(chapters, book, full_path)
-        return [os.path.splitext(p)[1] for p in written]
-    except Exception as exc:
-        logger.warning("Could not combine chapter subtitles into book subtitles: %s", exc)
-        return []
-
-
-def _newest_chapter_file_mtime(
-    config: AudiobookConfig, tasks: list[tuple[int, ExtractedChapter]],
-) -> float | None:
-    """Modification time of the newest per-chapter output file of *tasks*; None when there is none."""
-    newest: float | None = None
-    for num, chapter in tasks:
-        name = make_safe_filename(chapter.title, num, config.output_dir, f".{config.output_format}")
-        path = os.path.join(config.output_dir, name)
-        if os.path.exists(path):
-            newest = max(newest or 0.0, os.path.getmtime(path))
-    return newest
-
-
 def _chapters_missing_output(
     status_by_num: dict[int, str],
     tasks: list[tuple[int, ExtractedChapter]],
@@ -1303,31 +1012,6 @@ def _title_key(title: str) -> str:
 
     _, core = normalize_chapter_title_for_matching(title or "")
     return " ".join((core or "").split())
-
-
-def _narration_keys(config: AudiobookConfig, tasks: list) -> dict[int, str]:
-    """Detect edits before completed chapter and single-file shortcuts."""
-    if config.narration_script is None and not (
-            config.contextual_pronunciation or config.narration_dictionary or config.voice_palette):
-        return {}
-    voice = _chunk_cache_fingerprint(config, _review_settings(config))
-    output = [config.output_format, config.bitrate_kbps, config.channels, config.sample_rate,
-              config.lufs, config.true_peak, config.export_srt, config.export_lrc, config.export_vtt,
-              config.export_text, config.author, config.book_title, config.narrator, config.narration_pacing,
-              config.series, config.series_index, config.year, config.description, config.single_file_mode]
-    if config.cover_image and os.path.isfile(config.cover_image):
-        output.append(hashlib.sha256(Path(config.cover_image).read_bytes()).hexdigest())
-    keys = {}
-    for num, chapter in tasks:
-        chunks = _plan_chapter_chunks(config, chapter)[2]
-        if config.narration_script is not None and not (chunks and getattr(chunks[0], "row_id", None)) \
-                and not is_credit_entry(chapter.title, chapter.num, chapter.text) and not config.voice_palette:
-            continue  # a classic chapter of a partly reviewed book
-        plan = [(c.text, c.pause_after, getattr(c, "row_id", None), getattr(c, "display", None),
-                 getattr(c, "takes", 1), getattr(c, "take", None)) for c in chunks]
-        payload = [voice, output, num, chapter.title, plan, _line_keys(config, chunks)]
-        keys[num] = hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
-    return keys
 
 
 def _reconcile_chapter_entries(
@@ -1455,293 +1139,6 @@ def _log_run_summary(
         log(f"[Pipeline] Re-run to retry the {len(failed)} failed chapter(s); finished chapters are skipped.")
 
 
-def _probe_duration(path: str) -> float:
-    """Returns an audio file's duration in seconds (0.0 when it cannot be read)."""
-    try:
-        result = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-             "-of", "default=noprint_wrappers=1:nokey=1", path],
-            capture_output=True, text=True, timeout=60,
-        )
-        return float(result.stdout.strip())
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    try:
-        return float(sf.info(path).duration)
-    except Exception:
-        return 0.0
-
-
-def _ffmetadata_escape(value: str) -> str:
-    """Escapes a value for an FFMETADATA1 file."""
-    out = str(value or "")
-    for ch in ("\\", "=", ";", "#"):
-        out = out.replace(ch, "\\" + ch)
-    return out.replace("\n", " ")
-
-
-def _combined_book_path(config: AudiobookConfig) -> str:
-    """Path of the single-file audiobook for this config."""
-    from audiobook_factory.filename_sanitizer import _sanitize_base_name
-
-    return os.path.join(
-        config.output_dir, f"{_sanitize_base_name(config.book_title)}.{config.output_format}"
-    )
-
-
-def _combine_chapters(
-    config: AudiobookConfig,
-    files: list[str],
-    titles: list[str],
-    durations_out: list[float] | None = None,
-) -> str:
-    """Joins chapter files into one audiobook file with chapter markers.
-
-    Audio is stream-copied (no re-encode). Containers that carry chapters
-    (M4B/M4A/MP4, MP3, OGG, WebM) get one marker per chapter, so players show
-    a navigable chapter list; the cover image and book tags are added too.
-
-    Args:
-        config: AudiobookConfig of the run.
-        files: Chapter audio files in reading order.
-        titles: Chapter titles aligned with ``files``.
-        durations_out: If given, filled with each chapter's duration in seconds
-            (the span used for its chapter marker).
-
-    Returns:
-        Path of the combined file.
-
-    Raises:
-        RuntimeError: If FFmpeg fails.
-    """
-    from audiobook_factory.filename_sanitizer import _sanitize_base_name
-
-    fmt = config.output_format
-    work_dir = os.path.join(config.output_dir, ".temp_chunks")
-    os.makedirs(work_dir, exist_ok=True)
-    list_txt = os.path.join(work_dir, "concat_list.txt")
-    meta_txt = os.path.join(work_dir, "concat_meta.txt")
-    full_path = _combined_book_path(config)
-    if os.path.abspath(full_path) in {os.path.abspath(f) for f in files}:
-        full_path = os.path.join(config.output_dir, f"{_sanitize_base_name(config.book_title)} (complete).{fmt}")
-
-    with open(list_txt, "w", encoding="utf-8") as fh:
-        for p in files:
-            p_safe = os.path.abspath(p).replace('\\', '/')
-            fh.write("file '" + p_safe.replace("'", "'\\''") + "'\n")
-
-    with open(meta_txt, "w", encoding="utf-8") as fh:
-        fh.write(";FFMETADATA1\n")
-        fh.write(f"title={_ffmetadata_escape(config.book_title)}\n")
-        fh.write(f"album={_ffmetadata_escape(config.book_title)}\n")
-        fh.write(f"artist={_ffmetadata_escape(config.author)}\n")
-        fh.write("genre=Audiobook\n")
-        for key, value in extra_tags(config):
-            fh.write(f"{key}={_ffmetadata_escape(value)}\n")
-        start_ms = 0
-        for p, title in zip(files, titles):
-            end_ms = start_ms + max(1, int(round(_probe_duration(p) * 1000)))
-            fh.write("\n[CHAPTER]\nTIMEBASE=1/1000\n")
-            fh.write(f"START={start_ms}\nEND={end_ms}\n")
-            fh.write(f"title={_ffmetadata_escape(title or os.path.splitext(os.path.basename(p))[0])}\n")
-            if durations_out is not None:
-                durations_out.append((end_ms - start_ms) / 1000)
-            start_ms = end_ms
-
-    with_chapters = fmt in _CHAPTER_MARKER_FORMATS
-    cover = _ensure_valid_cover_image(config.cover_image, work_dir) if fmt in _COVER_FORMATS else ""
-
-    def _build(include_cover: bool) -> list[str]:
-        cmd = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_txt, "-i", meta_txt]
-        if include_cover and cover:
-            cmd += ["-i", cover]
-        cmd += ["-map", "0:a", "-map_metadata", "1"]
-        cmd += ["-map_chapters", "1"] if with_chapters else ["-map_chapters", "-1"]
-        if include_cover and cover:
-            cmd += ["-map", "2:v", "-c:v", "copy", "-disposition:v", "attached_pic"]
-            if fmt == "mp3":
-                cmd += ["-id3v2_version", "3"]
-        cmd += ["-c:a", "copy", full_path]
-        return cmd
-
-    try:
-        try:
-            subprocess.run(_build(bool(cover)), check=True, capture_output=True)
-        except subprocess.CalledProcessError as exc:
-            if not cover:
-                raise
-            logger.warning(
-                "Combining with cover failed (%s); retrying without the cover.",
-                (exc.stderr or b"").decode("utf-8", errors="replace")[:200],
-            )
-            subprocess.run(_build(False), check=True, capture_output=True)
-    except subprocess.CalledProcessError as exc:
-        raise RuntimeError(
-            "FFmpeg concat failed: " + (exc.stderr or b"").decode("utf-8", errors="replace")[-400:]
-        ) from exc
-    finally:
-        for tmp in (list_txt, meta_txt):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-    _tag_series(config, full_path, fmt)
-    return full_path
-
-
-def _tag_series(config: AudiobookConfig, path: str, fmt: str) -> None:
-    """Series tags for mp4-family files; a failure only loses the tag."""
-    try:
-        tag_mp4_series(config, path, fmt)
-    except Exception as exc:
-        logger.warning("Could not write the series tags to %s: %s", os.path.basename(path), exc)
-
-
-def _subtitle_cues(
-    tts_jobs: list,
-    chunk_durations: list[float],
-    default_pause: float,
-    post_speed: float = 1.0,
-) -> list[tuple[float, float, str]]:
-    """Builds (start, end, text) subtitle cues from the synthesized chunks.
-
-    A chunk that packs several sentences is divided among them in proportion
-    to their length, which keeps subtitles sentence-sized without forcing the
-    TTS model to speak one sentence per call.
-    """
-    speed = post_speed if post_speed and post_speed > 0 else 1.0
-    cues: list[tuple[float, float, str]] = []
-    cursor = 0.0
-    last_row = None
-    for job, duration in zip(tts_jobs, chunk_durations):
-        if getattr(job, "row_id", None):
-            end = (cursor + duration) / speed
-            if job.row_id == last_row:
-                cues[-1] = (cues[-1][0], end, job.display)
-            else:
-                cues.append((cursor / speed, end, job.display))
-            last_row = job.row_id
-            cursor += duration + job.pause_after
-            continue
-        if isinstance(job, str):
-            sentences: tuple[str, ...] = (job,)
-            pause_after = default_pause
-        else:
-            sentences = tuple(job.sentences) or (job.text,)
-            pause_after = job.pause_after
-        total_chars = sum(len(s) for s in sentences) or 1
-        offset = cursor
-        for sentence in sentences:
-            share = duration * len(sentence) / total_chars
-            cues.append((offset / speed, (offset + share) / speed, sentence))
-            offset += share
-        cursor += duration + pause_after
-    return cues
-
-
-def _generate_subtitles(
-    config: AudiobookConfig,
-    chapter: ExtractedChapter,
-    idx: int,
-    tts_jobs: list,
-    chunk_durations: list[float],
-    log: Callable[[str], None],
-    post_speed: float = 1.0,
-) -> None:
-    """Generate LRC, SRT, and VTT subtitle files for one chapter.
-
-    Called asynchronously via _subtitle_executor. All three formats are
-    written in a single call. Failures are caught per-format and logged as
-    warnings — subtitle files are non-critical output.
-
-    Args:
-        config: AudiobookConfig controlling which formats to export.
-        chapter: ExtractedChapter providing the chapter title.
-        idx: Chapter number used in log messages and filename generation.
-        tts_jobs: Chunks in chapter order — ``SpeechChunk`` objects, or plain
-            strings (each followed by ``config.pause``).
-        chunk_durations: Duration in seconds for each chunk in tts_jobs.
-        log: Callable for progress reporting.
-        post_speed: Time-stretch applied to the chapter after synthesis.
-    """
-    cues = _subtitle_cues(tts_jobs, chunk_durations, float(config.pause), post_speed)
-
-    # ── Generate LRC timed lyrics ─────────────────────────────────────────
-    if config.export_lrc:
-        lrc_name = make_safe_filename(chapter.title, idx, config.output_dir, ".lrc")
-        lrc_path = os.path.join(config.output_dir, lrc_name)
-        try:
-            with open(lrc_path, "w", encoding="utf-8") as fh:
-                for start, _end, text in cues:
-                    m, s = divmod(start, 60)
-                    fh.write(f"[{int(m):02d}:{s:05.2f}]{text}\n")
-            log(f"  [Ch{idx}] LRC exported → {lrc_name}")
-        except Exception as e:
-            log(f"  [Ch{idx}] LRC export failed: {e}")
-
-    # ── Generate SRT timed subtitles ──────────────────────────────────────
-    if config.export_srt:
-        srt_name = make_safe_filename(chapter.title, idx, config.output_dir, ".srt")
-        srt_path = os.path.join(config.output_dir, srt_name)
-        try:
-            from audiobook_factory.utils import seconds_to_srt_time
-            with open(srt_path, "w", encoding="utf-8") as fh:
-                for i, (start, end, text) in enumerate(cues, 1):
-                    fh.write(f"{i}\n{seconds_to_srt_time(start)} --> {seconds_to_srt_time(end)}\n{text}\n\n")
-            log(f"  [Ch{idx}] SRT exported → {srt_name}")
-        except Exception as e:
-            log(f"  [Ch{idx}] SRT export failed: {e}")
-
-    # ── Generate WebVTT timed subtitles ───────────────────────────────────
-    if config.export_vtt:
-        vtt_name = make_safe_filename(chapter.title, idx, config.output_dir, ".vtt")
-        vtt_path = os.path.join(config.output_dir, vtt_name)
-        try:
-            from audiobook_factory.utils import seconds_to_vtt_time
-            with open(vtt_path, "w", encoding="utf-8") as fh:
-                fh.write("WEBVTT\n\n")
-                for i, (start, end, text) in enumerate(cues, 1):
-                    fh.write(f"{i}\n{seconds_to_vtt_time(start)} --> {seconds_to_vtt_time(end)}\n{text}\n\n")
-            log(f"  [Ch{idx}] WebVTT exported → {vtt_name}")
-        except Exception as e:
-            log(f"  [Ch{idx}] WebVTT export failed: {e}")
-
-
-def _await_subtitle_futures(
-    futures: list[tuple[int, concurrent.futures.Future]],
-    cancel_token: CancelToken | None = None,
-) -> None:
-    """Waits for all subtitle generation tasks to complete.
-
-    Cancels pending futures if cancel_token.is_cancelled. Logs warnings
-    for timeouts and errors — subtitle files are non-critical output.
-
-    Args:
-        futures: List of (chapter_idx, Future) pairs to await.
-        cancel_token: Optional token checked before awaiting each future.
-    """
-    for chapter_num, future in futures:
-        if cancel_token is not None and cancel_token.is_cancelled:
-            future.cancel()
-            continue
-        try:
-            future.result(timeout=30.0)
-        except concurrent.futures.CancelledError:
-            pass
-        except concurrent.futures.TimeoutError:
-            logger.warning(
-                "Subtitle generation timed out for chapter %d.", chapter_num
-            )
-        except Exception as exc:
-            logger.warning(
-                "Subtitle generation failed for chapter %d: %s", chapter_num, exc
-            )
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Chapter processing & retries
-# ══════════════════════════════════════════════════════════════════════════════
-
 def _process_chapter_with_retry(
     config: AudiobookConfig,
     chapter: ExtractedChapter,
@@ -1859,272 +1256,9 @@ def _chapter_has_text(chapter: ExtractedChapter) -> bool:
     return bool((chapter.text or "").strip())
 
 
-def _is_rebuild_only(config: AudiobookConfig) -> bool:
-    """True when the run only re-masters chapters from kept chunks (every ``redo_chunks`` list is empty): no TTS needed."""
-    redo = chunk_store.normalize_redo(getattr(config, "redo_chunks", None))
-    return bool(redo) and not any(redo.values()) and not (
-        config.force_reprocess or getattr(config, "redo_chapters", None) or getattr(config, "redo_flagged", False)
-    )
-
-
-def _voice_gone(config: AudiobookConfig) -> bool:
-    """A narrator clip is set but its file no longer exists."""
-    return bool(config.voice_file) and not os.path.isfile(config.voice_file)
-
-
-def _stash_voice_clip(config: AudiobookConfig, log: Callable[[str], None]) -> AudiobookConfig:
-    """Copies the narrator clip into ``<book>/voice/`` and points the config at the copy.
-
-    Uploads and queue copies live in temp folders that a reboot wipes, which would
-    make Remake of an older book impossible. The original stays if the copy fails.
-    """
-    source = config.voice_file
-    if not source or not os.path.isfile(source):
-        return config
-    try:
-        decodes = sf.info(source).frames > 0
-    except Exception:
-        decodes = False
-    if not decodes:  # never copy an arbitrary file into a folder the UI serves
-        log("[Pipeline] ⚠ The voice clip is not readable audio; it is not copied into the book folder.")
-        return config
-    target = os.path.join(config.output_dir, _VOICE_DIR_NAME, os.path.basename(source))
-    if os.path.abspath(source) == os.path.abspath(target):
-        return config
-    try:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        shutil.copyfile(source, target)
-    except OSError as exc:
-        logger.warning("Could not copy the voice clip into the book folder: %s", exc)
-        log(f"[Pipeline] ⚠ Could not keep a copy of the voice clip in the book folder ({exc}); Remake may need the original.")
-        return config
-    return dataclasses.replace(config, voice_file=target)
-
-
-def _stash_cover_image(config: AudiobookConfig, log: Callable[[str], None]) -> AudiobookConfig:
-    """Copies the cover image into ``<book>/voice/`` like the narrator clip, so a later Remake keeps it."""
-    source = config.cover_image
-    if not source or not os.path.isfile(source):
-        return config
-    if not _looks_like_image(source):  # never copy an arbitrary file into a folder the UI serves
-        log("[Pipeline] ⚠ The cover image is not a JPEG/PNG/GIF/WebP file; it is not copied into the book folder.")
-        return config
-    target = os.path.join(config.output_dir, _VOICE_DIR_NAME, "cover" + os.path.splitext(source)[1].lower())
-    if os.path.abspath(source) == os.path.abspath(target):
-        return config
-    try:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        shutil.copyfile(source, target)
-    except OSError as exc:
-        logger.warning("Could not copy the cover image into the book folder: %s", exc)
-        return config
-    return dataclasses.replace(config, cover_image=target)
-
-
-def _directed_styles(config: AudiobookConfig, chunks: list) -> list[Direction | None] | None:
-    """Freeze supported dialogue direction and word stress in reading order before dispatch."""
-    options = getattr(config, "tts_options", None) or {}
-    if options.get("emotion_mode") != "directed" and options.get("dialogue_delivery") != "directed":
-        return None
-    from audiobook_factory.tts_providers.registry import canonical_name
-
-    name = canonical_name(config.tts_provider_name)
-    if name == "qwen" and options.get("dialogue_delivery") == "directed":
-        from audiobook_factory.tts_providers.qwen_provider import supports_dialogue_direction
-        if not supports_dialogue_direction(config.tts_model_name, config.language):
-            return None
-    elif name != "indextts" or options.get("emotion_mode") != "directed":
-        return None
-    if chunks and getattr(chunks[0], "reviewed", False):
-        styles = [chunk.style for chunk in chunks]
-    else:
-        from audiobook_factory.narration_continuity import dialogue_styles
-        styles = dialogue_styles([c.text for c in chunks], [c.paragraph_end for c in chunks])
-    if name == "qwen":  # IndexTTS has no word-level control
-        styles = [with_emphasis(style, c.text, c.emphasis) for style, c in zip(styles, chunks)]
-    return styles if any(styles) else None
-
-
-def _line_keys(config: AudiobookConfig, chunks: list) -> list | None:
-    """Per-chunk cache parts: the direction and, with a palette, the recording that speaks the line."""
-    styles = _directed_styles(config, chunks)
-    if not config.voice_palette or (_is_rebuild_only(config) and _voice_gone(config)):
-        return styles
-    voices = voice_palette.line_references(config, chunks)
-    # Hash each recording once, not once per line.
-    digests = {path: voice_palette.digest(voice) for path, voice in {v[0]: v for v in voices}.items()}
-    return [[styles[i] if styles else None, digests[voice[0]]] for i, voice in enumerate(voices)]
-
-
-def _review_settings(config: AudiobookConfig) -> list[str]:
-    """Changes that affect physical splits or which takes pass verification."""
-    return [json.dumps(["reviewed", config.max_len, config.sample_rate, config.verify_chunks,
-                        config.verify_max_retries, config.verify_asr_model, config.verify_max_wer,
-                        config.verify_voice, config.verify_min_voice_similarity])]
-
-
-def _cache_inputs(config: AudiobookConfig, chunks: list, styles: list[Direction | None] | None) -> list[str]:
-    """Keep classic keys stable and include take choices in both reviewed keys."""
-    if chunks and getattr(chunks[0], "row_id", None):
-        return _review_settings(config) + [
-            json.dumps([c.text, styles[i] if styles else None, c.takes, c.take])
-            for i, c in enumerate(chunks)
-        ]
-    return [c.text for c in chunks] if styles is None else [
-        json.dumps([c.text, style]) for c, style in zip(chunks, styles)
-    ]
-
-
-def _chunk_cache_fingerprint(config: AudiobookConfig, tts_jobs: list[str], with_voice: bool = True) -> str:
-    """Hashes everything that determines what a chapter's chunk WAVs sound like.
-
-    Cached chunks are only reusable when the chunk text, the narrator voice
-    and the TTS settings are all unchanged.
-    """
-    voice_digest = ""
-    # With a palette each line carries its own recording (_line_keys), so one change keeps the rest.
-    clip, words = ("", "") if config.voice_palette else (config.voice_file, config.voice_transcript)
-    for source in (getattr(config, "voice_preset", ""), clip):
-        if with_voice and source and os.path.exists(source):
-            try:
-                with open(source, "rb") as vf:
-                    voice_digest += hashlib.sha256(vf.read()).hexdigest()
-            except OSError as exc:
-                logger.debug("Could not hash voice source %s: %s", source, exc)
-    payload = json.dumps(
-        [
-            tts_jobs, voice_digest, words,
-            config.tts_provider_name, config.tts_model_name,
-            config.tts_instruct, config.tts_timbre, config.language,
-            config.temperature, config.top_p, config.top_k,
-            config.repetition_penalty, config.speed, config.nfe_step,
-            config.seed, config.quantization,
-            sorted((str(k), str(v)) for k, v in (getattr(config, "tts_options", None) or {}).items()),
-        ] + ([extra] if (extra := _provider_cache_extra(config)) else []),  # only when set: old keys stay valid
-        ensure_ascii=False,
-    )
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-def _provider_cache_extra(config: AudiobookConfig) -> str:
-    """The engine's run-time choice that changes the audio (see ``BaseTTSProvider.cache_key_extra``)."""
-    try:
-        from audiobook_factory.tts_providers import provider_class
-        return provider_class(config.tts_provider_name).cache_key_extra(config)
-    except Exception as exc:  # an unknown engine fails later, with a clearer message
-        logger.debug("No cache-key extra for %s: %s", config.tts_provider_name, exc)
-        return ""
-
-
-def _cache_key_stale(
-    config: AudiobookConfig, tts_jobs: list[str], stored_key: str, redo_chunks: list[int] | None,
-    key: str = "", temp_dir: str = "",
-) -> bool:
-    """True when the cached chunks no longer match.
-
-    A rebuild whose clip is gone can't hash the voice, so only the voice part is
-    trusted: the key without the voice digest (stored next to it) must still match.
-    """
-    if redo_chunks == [] and _voice_gone(config):
-        try:
-            with open(os.path.join(temp_dir, _CHUNK_NOVOICE_KEY_FILE), encoding="utf-8") as fh:
-                return fh.read().strip() != _chunk_cache_fingerprint(config, tts_jobs, with_voice=False)
-        except OSError:
-            return True
-    return stored_key != (key or _chunk_cache_fingerprint(config, tts_jobs))
-
-
-def _pool_load_key(config: AudiobookConfig, dtype: str) -> tuple:
-    """What a loaded job pool depends on besides the engine name (``get_pool(load_key=...)``).
-
-    Engine options are in it whole: some only act when the model loads (higgs
-    ``dtype``, indextts ``use_deepspeed``, fish ``low_ram_load``...) and the
-    options carry no such marker. A book that differs only in a sampling
-    option therefore reloads too: slower, never the wrong model.
-    """
-    from audiobook_factory.tts_providers.registry import canonical_name
-
-    options = json.dumps(config.tts_options or {}, sort_keys=True, default=str)
-    return (canonical_name(config.tts_provider_name), config.tts_model_name, config.quantization,
-            dtype, config.gpu_count, options, _wants_cpu(config))
-
-
-def _wants_cpu(config: AudiobookConfig) -> bool:
-    """``device="cpu"`` (``--device cpu``): run on the CPU even when GPUs are visible."""
-    return str(getattr(config, "device", "") or "").strip().lower() == "cpu"
-
-
-def _load_key_matches(held: Any, config: AudiobookConfig) -> bool:
-    """True when a pool's load key fits *config*, ignoring the dtype slot.
-
-    Callers outside ``run_pipeline`` (the API worker, the voice preview) do not
-    know the preflight's dtype choice, which is the same for every book on a
-    machine. A pool with no key (hand-built) fits anything.
-    """
-    if not (isinstance(held, tuple) and len(held) == 7):
-        return True
-    wanted = _pool_load_key(config, "")
-    return held[:3] + held[4:] == wanted[:3] + wanted[4:]
-
-
 def _chapter_temp_dir(config: AudiobookConfig, idx: int) -> str:
     """The chapter's chunk cache directory."""
     return os.path.join(config.output_dir, ".temp_chunks", f"abm_ch{idx:03d}")
-
-
-def _plan_chapter_chunks(config: AudiobookConfig, chapter: ExtractedChapter) -> tuple[str, list[str] | None, list]:
-    """Speech text of a chapter and its TTS chunk plan.
-
-    Returns:
-        ``(text, sentences, chunks)``: the prepared chapter text, the
-        prepared sentence list (only when the chapter has no text) and the
-        planned chunks.
-    """
-    from audiobook_factory.chunk_planner import plan_chunks
-
-    if getattr(chapter, "narration_chunks", None) is not None:
-        return chapter.text, chapter.sentences, chapter.narration_chunks
-    if (config.narration_script is not None or config.contextual_pronunciation or config.narration_dictionary
-            ) and not is_credit_entry(chapter.title, chapter.num, chapter.text):
-        from .narration_book import plan_book
-
-        planned = plan_book([(chapter.num, chapter)], config)
-        if chapter.num in planned:
-            return chapter.text, chapter.sentences, planned[chapter.num]
-    text = _prepare_speech_text(chapter.text or "", config)
-    sentences = None
-    if not text.strip() and chapter.sentences:
-        sentences = [_prepare_speech_text(s, config) for s in chapter.sentences if s and s.strip()]
-    chunks = plan_chunks(
-        text, sentences, config.max_len,
-        pause=float(config.pause),
-        para_pause=float(getattr(config, "para_pause", config.pause)),
-        pack_sentences=bool(getattr(config, "pack_sentences", True)),
-        narration_pacing=getattr(config, "narration_pacing", False),
-        narration_cues=getattr(chapter, "narration_cues", None),
-        source_text=chapter.text,
-    )
-    return text, sentences, chunks
-
-
-def _flagged_chunk_indices(entry: Any) -> list[int]:
-    """Chunk indices listed in a progress entry's ``flagged_chunks``."""
-    if not isinstance(entry, dict):
-        return []
-    return sorted({
-        int(item["chunk"]) for item in (entry.get("flagged_chunks") or [])
-        if isinstance(item, dict) and chunk_store.is_index(item.get("chunk", ""))
-    })
-
-
-def _chapters_with_flags(progress_path: str, tasks: list[tuple[int, ExtractedChapter]]) -> list[int]:
-    """Numbers of this run's chapters whose progress entry lists flagged chunks."""
-    try:
-        entries = read_progress_file(progress_path).get("chapters", [])
-    except (FileNotFoundError, ValueError):
-        return []
-    run_nums = {num for num, _ in tasks}
-    return sorted(int(e["num"]) for e in entries if e.get("num") in run_nums and _flagged_chunk_indices(e))
 
 
 def _flagged_redo_problem(
@@ -2195,200 +1329,6 @@ def _prune_chapter_temp_dir(temp_dir: str, idx: int, keep_chunks: bool) -> None:
         logger.debug("Could not prune %s: %s", temp_dir, exc)
     if kept == 0:
         shutil.rmtree(temp_dir, ignore_errors=True)
-
-
-def _encoder_args(config: AudiobookConfig) -> list[str]:
-    """Builds FFmpeg output-side sample-rate, channel, codec and bitrate args.
-
-    `-ar`/`-ac` are emitted as *output* options: filters such as loudnorm
-    upsample internally and FFmpeg keeps that rate unless told otherwise.
-    Format presets that carry their own quality (`-q:a`) or bitrate are
-    stripped for bitrate-driven formats, because libmp3lame and libvorbis
-    ignore `-b:a` whenever `-q:a` is present.
-    """
-    from audiobook_factory.ffmpeg_utils import get_format_settings
-
-    preset = list(get_format_settings(config.output_format)[0])
-    args = ["-ar", str(int(config.sample_rate)), "-ac", str(int(getattr(config, "channels", 1) or 1))]
-    if config.output_format not in _BITRATE_FORMATS:
-        return args + preset
-
-    codec_args: list[str] = []
-    skip_next = False
-    for token in preset:
-        if skip_next:
-            skip_next = False
-            continue
-        if token in ("-q:a", "-b:a"):
-            skip_next = True
-            continue
-        codec_args.append(token)
-    return args + codec_args + ["-b:a", f"{int(getattr(config, 'bitrate_kbps', 64) or 64)}k"]
-
-
-def _tag_mp3(path: str, chapter: ExtractedChapter, config: AudiobookConfig, idx: int) -> None:
-    """Writes ID3 tags onto an MP3 produced by the Rust encoder.
-
-    The Rust fast path writes a bare MPEG stream, so without this the file
-    carries no title/author/album/track for audiobook players to read.
-    """
-    from mutagen.id3 import ID3, TALB, TCOM, TCON, TDRC, TIT2, TPE1, TRCK, TXXX
-
-    tags = ID3()
-    tags.add(TIT2(encoding=3, text=chapter.title))
-    tags.add(TPE1(encoding=3, text=config.author))
-    tags.add(TALB(encoding=3, text=config.book_title))
-    tags.add(TRCK(encoding=3, text=str(idx)))
-    tags.add(TCON(encoding=3, text="Audiobook"))
-    # The same frames ffmpeg writes for these keys (other keys become TXXX).
-    frames = {"composer": TCOM, "date": TDRC}
-    for key, value in extra_tags(config):
-        frame = frames.get(key)
-        tags.add(frame(encoding=3, text=value) if frame else TXXX(encoding=3, desc=key, text=value))
-    tags.save(path, v2_version=3)
-
-
-def _ensure_valid_cover_image(raw_cover: str | None, work_dir: str) -> str:
-    """Returns a cover image path FFmpeg can embed, converting if necessary.
-
-    JPEG and PNG are used as they are; anything else is converted to JPEG in
-    ``work_dir``. Returns ``""`` when there is no usable cover.
-    """
-    if not raw_cover or not os.path.exists(raw_cover):
-        return ""
-    try:
-        if os.path.splitext(raw_cover)[1].lower() in (".jpg", ".jpeg", ".png"):
-            return raw_cover
-        from PIL import Image
-        img = Image.open(raw_cover)
-        if img.mode in ("RGBA", "P", "LA"):
-            img = img.convert("RGB")
-        os.makedirs(work_dir, exist_ok=True)
-        conv_path = os.path.join(work_dir, "cover_converted.jpg")
-        img.save(conv_path, format="JPEG", quality=95)
-        return conv_path
-    except Exception as exc:
-        logger.warning("Cover image conversion failed (%s). Using original.", exc)
-        return raw_cover
-
-
-def _get_cover_flags(fmt: str, include_cover: bool) -> list[str]:
-    """Returns the FFmpeg stream-mapping flags that attach a cover image (input 1)."""
-    if not include_cover:
-        return []
-    f = (fmt or "").lower()
-    if f == "mp3":
-        return ["-map", "0:a", "-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic", "-id3v2_version", "3"]
-    if f in ("m4b", "m4a", "mp4", "flac"):
-        return ["-map", "0:a", "-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic"]
-    return ["-map", "0:a", "-map", "1:v", "-c:v", "copy"]
-
-
-def _encode_chapter(
-    master_wav: str,
-    out_path: str,
-    config: AudiobookConfig,
-    chapter: ExtractedChapter,
-    idx: int,
-    valid_cover: str,
-    post_speed: float,
-    normalized: bool,
-    log: Callable[[str], None],
-) -> None:
-    """Encodes a mastered chapter WAV to the requested output format.
-
-    The WAV is already loudness-normalised by the chapter pipeline, so this
-    step only converts: sample rate, channels, codec, tags, cover and, when
-    the TTS engine cannot change speed itself, a pitch-preserving
-    time-stretch. Loudness is applied here only if mastering could not do it.
-
-    Raises:
-        RuntimeError: If FFmpeg fails.
-    """
-    fmt = config.output_format
-    native_rate = sf.info(master_wav).samplerate
-    channels = int(getattr(config, "channels", 1) or 1)
-    needs_convert = native_rate != int(config.sample_rate) or channels != 1
-    has_cover = bool(valid_cover and os.path.exists(valid_cover))
-
-    filters: list[str] = []
-    if abs(post_speed - 1.0) > 1e-3:
-        filters.append(f"atempo={post_speed:.4f}")
-    if not normalized:
-        filters.append(f"loudnorm=I={config.lufs}:TP={config.true_peak}:LRA=11")
-
-    if not has_cover and not needs_convert and not filters:
-        if fmt == "wav":
-            shutil.copyfile(master_wav, out_path)
-            return
-        if fmt == "mp3" and _check_rust():
-            import audiobook_rust as _audiobook_rust  # fresh local import
-            try:
-                # Loudness is re-measured here but the gain comes out at ~0 dB:
-                # the input is already at target.
-                _audiobook_rust.master_audio(
-                    [master_wav], out_path, 0.0, int(native_rate),
-                    float(config.lufs), float(config.true_peak),
-                    int(getattr(config, "bitrate_kbps", 64)),
-                )
-                try:
-                    _tag_mp3(out_path, chapter, config, idx)
-                except Exception as tag_err:
-                    log(f"  [Ch{idx}] ⚠ Could not write MP3 tags: {tag_err}")
-                return
-            except Exception as rust_err:
-                log(f"  [Ch{idx}] ⚠ Rust MP3 encode failed ({rust_err}). Falling back to FFmpeg.")
-
-    def _build_cmd(include_cover: bool) -> list[str]:
-        cmd = ["ffmpeg", "-y", "-i", master_wav]
-        if include_cover:
-            cmd += ["-i", valid_cover]
-        if filters:
-            cmd += ["-af", ",".join(filters)]
-        cmd += _encoder_args(config)
-        cmd += _get_cover_flags(fmt, include_cover)
-        cmd += [
-            "-metadata", f"title={chapter.title}",
-            "-metadata", f"artist={config.author}",
-            "-metadata", f"album={config.book_title}",
-            "-metadata", f"track={idx}",
-            "-metadata", "genre=Audiobook",
-            *[a for k, v in extra_tags(config) for a in ("-metadata", f"{k}={v}")],
-            out_path,
-        ]
-        return cmd
-
-    try:
-        subprocess.run(_build_cmd(has_cover), check=True, capture_output=True)
-    except subprocess.CalledProcessError as e:
-        stderr_log = e.stderr.decode("utf-8", errors="replace") if e.stderr else str(e)
-        if not has_cover:
-            raise RuntimeError(f"FFmpeg encoding failed: {stderr_log[-600:]}")
-        log(f"  [Ch{idx}] ⚠ Cover embedding failed ({stderr_log[:200]}). Retrying without cover image...")
-        try:
-            subprocess.run(_build_cmd(False), check=True, capture_output=True)
-        except subprocess.CalledProcessError as e2:
-            stderr_log2 = e2.stderr.decode("utf-8", errors="replace") if e2.stderr else str(e2)
-            raise RuntimeError(f"FFmpeg encoding failed: {stderr_log2[-600:]}")
-    _tag_series(config, out_path, fmt)
-
-
-def _prepare_speech_text(text: str, config: AudiobookConfig, *, contextual: bool = True) -> str:
-    """Applies the user's pronunciation fixes, then written-form → spoken-form rules."""
-    if config.pronunciation_map:
-        text = _apply_pronunciation(text, config.pronunciation_map)
-    if contextual and (config.contextual_pronunciation or config.narration_dictionary):
-        from .narration_pronunciation import resolve_pronunciation
-        text = resolve_pronunciation(text, config.language, config.narration_dictionary)
-    if getattr(config, "normalize_speech_text", True):
-        try:
-            from audiobook_factory.speech_text import normalize_for_speech
-            text = normalize_for_speech(text, config.language)
-        except ImportError:
-            pass
-        except Exception as exc:
-            logger.warning("Speech text normalisation failed (%s); using the text as extracted.", exc)
-    return text
 
 
 def _process_chapter(
@@ -2666,228 +1606,4 @@ def _process_chapter(
         _prune_chapter_temp_dir(temp_dir, idx, keep_chunks)
 
 
-# ── Voice Studio preview provider cache ─────────────────────────────────────
-# preview_tts() is called on every "Preview voice" click in the Voice Studio
-# tab and is separate from the GPUPoolManager pool used by run_pipeline().
-# Previously it called get_tts_provider() fresh on every single call and
-# never released the result, so each preview click (and every provider
-# switch in the dropdown) permanently loaded another full model onto the
-# GPU. Repeated previews, or previewing more than one TTS engine in the
-# same session, eventually exhausted VRAM. Cache one instance and clean up
-# the old one whenever the requested provider changes.
-_preview_provider_cache: dict[str, Any] = {"name": None, "provider": None, "key": None}
-# Held for a whole preview, not just the cache lookup: one model must not be
-# called from two threads, and a job's cleanup must wait for a running preview.
-_preview_cache_lock = threading.RLock()
-_PREVIEW_POOL_WAIT_SEC: float = 10.0
-
-
-def _cleanup_preview_provider() -> None:
-    """Releases the cached Voice Studio preview provider, if any."""
-    with _preview_cache_lock:
-        provider = _preview_provider_cache.get("provider")
-        if provider is not None:
-            try:
-                provider.cleanup()
-            except Exception as exc:
-                logger.warning("[preview_tts] Error cleaning up cached preview provider: %s", exc)
-        _preview_provider_cache["provider"] = None
-        _preview_provider_cache["name"] = None
-        _preview_provider_cache["key"] = None
-
-
 atexit.register(_cleanup_preview_provider)
-
-
-def _preview_chunks(text: str, config: AudiobookConfig) -> list:
-    """The chunks a test text is spoken in, planned like a chapter's."""
-    from audiobook_factory.chunk_planner import plan_chunks
-
-    try:
-        return plan_chunks(
-            text, None, config.max_len, config.pause, getattr(config, "para_pause", config.pause),
-            pack_sentences=getattr(config, "pack_sentences", True),
-            narration_pacing=getattr(config, "narration_pacing", False),
-        )
-    except Exception as exc:
-        logger.debug("[preview_tts] Could not plan chunks (%s); speaking the text in one piece.", exc)
-        return []
-
-
-def _join_preview_audio(
-    parts: list[bytes | str], pauses: list[float], out_path: str, *, paced: bool = False,
-) -> None:
-    """Writes the chunk audio of a preview, with its pauses, as one WAV file."""
-    import io
-
-    import numpy as np
-
-    pieces: list[Any] = []
-    rate = 0
-    previous_tail = 0.0
-    for index, part in enumerate(parts):
-        data, part_rate = sf.read(io.BytesIO(part) if isinstance(part, (bytes, bytearray)) else part, dtype="float32")
-        if data.ndim > 1:
-            data = data.mean(axis=1)
-        rate = rate or part_rate
-        if paced:
-            from audiobook_factory.narration_edges import edge_padding, remaining_gap
-
-            leading, trailing = edge_padding(data, part_rate)
-        if index:
-            gap = float(pauses[index - 1])
-            if paced:
-                gap = remaining_gap(gap, previous_tail, leading / part_rate)
-            pieces.append(np.zeros(int(rate * max(0.0, gap)), dtype=np.float32))
-        if paced:
-            previous_tail = trailing / part_rate
-        pieces.append(data)
-    sf.write(out_path, np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float32), rate or 24000)
-
-
-class _Deadline:
-    """Cancel token that fires after *seconds* (for ``ProviderPool.acquire``)."""
-
-    def __init__(self, seconds: float) -> None:
-        self._end = time.monotonic() + seconds
-
-    @property
-    def is_cancelled(self) -> bool:
-        return time.monotonic() >= self._end
-
-
-def _pool_for_preview(provider_name: str, config: AudiobookConfig | None = None) -> Any:
-    """The idle job pool of *provider_name* to borrow a model from, or None.
-
-    With *config*, a pool loaded with another model size or engine options is
-    not borrowed (the preview would speak with the wrong model): it is freed
-    like another engine's pool and the caller loads its own.
-
-    Refuses while any pool is synthesizing: a preview would then load a
-    second copy of a model, or share a GPU with the job, and run out of
-    memory. Idle pools of other engines are freed so their weights do not
-    sit next to the preview model.
-    """
-    from audiobook_factory.gpu_pool import GPUPoolManager
-
-    manager = GPUPoolManager.instance()
-    pools = manager.all_pools()
-    # Includes a pool still loading, which all_pools() leaves out.
-    busy = manager.busy_providers()
-    if busy:
-        raise RuntimeError(
-            f"A book is being generated with {', '.join(busy)}. Test the voice after it finishes "
-            "(a preview now would load a second copy of the model)."
-        )
-    for name in pools:
-        if name != provider_name:
-            try:
-                manager.evict(name)
-            except RuntimeError as exc:
-                raise RuntimeError(f"A book is being generated with {name}. Test the voice after it finishes.") from exc
-    pool = pools.get(provider_name)
-    if pool is not None and config is not None and not _load_key_matches(getattr(pool, "load_key", None), config):
-        try:
-            manager.evict(provider_name)
-        except RuntimeError as exc:
-            raise RuntimeError(f"A book is being generated with {provider_name}. Test the voice after it finishes.") from exc
-        return None
-    return pool
-
-
-def _cached_preview_provider(config: AudiobookConfig) -> Any:
-    """The one cached preview model, (re)created for *config* if needed.
-
-    The caller holds ``_preview_cache_lock``.
-    """
-    from audiobook_factory.tts_providers import get_tts_provider
-
-    provider = _preview_provider_cache.get("provider")
-    cached_name = _preview_provider_cache.get("name")
-    current_key = (
-        config.tts_provider_name,
-        getattr(config, "tts_model_name", getattr(config, "tts_model_variant", "")),
-        getattr(config, "quantization", ""),
-    )
-    if provider is None or _preview_provider_cache.get("key") != current_key or cached_name != config.tts_provider_name:
-        if provider is not None:
-            logger.info(
-                "[preview_tts] Switching preview provider %s -> %s: freeing previous model.",
-                cached_name, config.tts_provider_name,
-            )
-            try:
-                provider.cleanup()
-            except Exception as exc:
-                logger.warning("[preview_tts] Error cleaning up previous preview provider: %s", exc)
-        provider = get_tts_provider(config.tts_provider_name, config)
-        _preview_provider_cache.update(provider=provider, name=config.tts_provider_name, key=current_key)
-    else:
-        # The cached instance still holds the config it was built with;
-        # without this, edited sampling settings, language, instruct text or
-        # transcript are ignored until the model itself changes.
-        provider.config = config
-    return provider
-
-
-def _speak_preview(provider: Any, text: str, config: AudiobookConfig, out_path: str) -> None:
-    """Synthesizes *text* with *provider* into *out_path*."""
-    chunks = _preview_chunks(text, config)
-    if len(chunks) <= 1:
-        provider.synthesize(text, config.voice_file, out_path)
-        return
-    # Long test text is cut like a chapter: one call for several paragraphs
-    # runs past the engine's length budget.
-    voice_bytes = b""
-    if config.voice_file and os.path.isfile(config.voice_file):
-        with open(config.voice_file, "rb") as vf:
-            voice_bytes = vf.read()
-    results = provider.synthesize_batch(
-        texts=[chunk.text for chunk in chunks], voice_ref=voice_bytes, return_bytes=True,
-    )
-    _join_preview_audio([audio for audio, _ in results], [c.pause_after for c in chunks], out_path,
-                        paced=getattr(config, "narration_pacing", False))
-
-
-def preview_tts(text: str, config: AudiobookConfig) -> bytes | None:
-    """
-    Generate a short TTS preview and return raw WAV bytes.
-    Used by the Voice Studio tab.
-
-    Borrows the model of an idle job pool of the same engine when there is
-    one; otherwise reuses a single cached provider, freeing the previous
-    one's GPU memory when the requested provider name or variant changes.
-    Refuses while a book is being generated. Previews run one at a time.
-    """
-    if not text.strip():
-        return None
-    if config.voice_palette:
-        voice_palette.check(config)
-        config = voice_palette.reference(config)
-
-    with tempfile.TemporaryDirectory(dir=str(_TEMP_DIR)) as tmp:
-        out_path = os.path.join(tmp, "preview.wav")
-        with _preview_cache_lock:
-            pool = _pool_for_preview(config.tts_provider_name, config)
-            if pool is not None:
-                try:
-                    provider = pool.acquire(cancel_token=_Deadline(_PREVIEW_POOL_WAIT_SEC))
-                except _CANCELLED_ERRORS as exc:
-                    raise RuntimeError("A book is being generated. Test the voice after it finishes.") from exc
-                try:
-                    provider.config = config
-                    _speak_preview(provider, text.strip(), config, out_path)
-                finally:
-                    pool.release(provider)
-            else:
-                try:
-                    _speak_preview(_cached_preview_provider(config), text.strip(), config, out_path)
-                except Exception as e:
-                    logger.warning("[preview_tts] Error: %s", e)
-                    # The cached provider may be in a bad state (e.g. OOM
-                    # mid-load): drop it so the next preview starts clean.
-                    _cleanup_preview_provider()
-                    raise
-        if os.path.exists(out_path):
-            with open(out_path, "rb") as f:
-                return f.read()
-    return None

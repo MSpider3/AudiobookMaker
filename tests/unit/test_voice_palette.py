@@ -14,6 +14,7 @@ import pytest
 import soundfile as sf
 
 from audiobook_factory import pipeline, voice_palette
+from audiobook_factory import chapter_text, tts_preview
 from audiobook_factory.config import AudiobookConfig
 from audiobook_factory.narration_book import book_rows
 from audiobook_factory.text_extractor import ExtractedChapter
@@ -221,11 +222,11 @@ def test_empty_palette_keeps_todays_cache_keys(tmp_path):
     voice.write_bytes(b"clip bytes")
     config = AudiobookConfig(voice_file=str(voice), voice_transcript="hello", narration_script=[])
 
-    assert pipeline._chunk_cache_fingerprint(config, ["a", "b"]) == _FINGERPRINT
-    assert pipeline._narration_keys(AudiobookConfig(), []) == {}
+    assert chapter_text._chunk_cache_fingerprint(config, ["a", "b"]) == _FINGERPRINT
+    assert chapter_text._narration_keys(AudiobookConfig(), []) == {}
     chapter = ExtractedChapter(num=1, title="One", text=_TEXT, sentences=[])
-    chunks = pipeline._plan_chapter_chunks(config, chapter)[2]
-    assert pipeline._line_keys(config, chunks) is None
+    chunks = chapter_text._plan_chapter_chunks(config, chapter)[2]
+    assert chapter_text._line_keys(config, chunks) is None
 
     from audiobook_factory.narration_render import _fingerprint
     assert _fingerprint(dataclasses.replace(config, voice_file="")) == _RENDER_FINGERPRINT
@@ -341,11 +342,11 @@ def test_different_speaker_is_reported_and_does_not_block(tmp_path, monkeypatch,
 
 def test_preview_speaks_the_neutral_recording(tmp_path, calls):
     folder = _palette(tmp_path / "palette")
-    pipeline._cleanup_preview_provider()
+    tts_preview._cleanup_preview_provider()
     try:
-        assert pipeline.preview_tts("Hello there.", _config(tmp_path, voice_palette=str(folder)))
+        assert tts_preview.preview_tts("Hello there.", _config(tmp_path, voice_palette=str(folder)))
     finally:
-        pipeline._cleanup_preview_provider()
+        tts_preview._cleanup_preview_provider()
 
     assert _spoken(calls) == {"Hello there.": "words of neutral"}
 

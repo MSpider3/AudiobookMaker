@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 from audiobook_factory.config import AudiobookConfig
 from audiobook_factory.narration_book import book_rows, script_rows, validate_book
-from audiobook_factory.pipeline import _plan_chapter_chunks, _subtitle_cues, _directed_styles
+from audiobook_factory.book_assembly import _subtitle_cues
+from audiobook_factory.chapter_text import _plan_chapter_chunks, _directed_styles
 from audiobook_factory.text_extractor import ExtractedChapter
 
 

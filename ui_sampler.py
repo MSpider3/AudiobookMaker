@@ -250,8 +250,8 @@ def build_tab(app: Any, C: dict[str, Any], cfg_keys: tuple[str, ...]) -> None:
         if app.is_api_healthy():
             return {"trial": preview_trial(app._synthesize_preview, cfg, check=lambda: backend_problem(app)),
                     "guard": contextlib.nullcontext}
-        import audiobook_factory.pipeline as pipeline
-        return {"trial": preview_trial(app._synthesize_preview, cfg, pipeline._cleanup_preview_provider),
+        from audiobook_factory import tts_preview
+        return {"trial": preview_trial(app._synthesize_preview, cfg, tts_preview._cleanup_preview_provider),
                 "guard": gpu_exclusive}
 
     def players(results: list[TrialResult]) -> list[Any]:

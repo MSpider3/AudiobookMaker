@@ -138,10 +138,10 @@ class TestPreviewProviderCache:
     """Voice Studio's preview_tts() used to leak a fresh model on every call."""
 
     def test_preview_reuses_provider_and_frees_on_switch(self, monkeypatch):
-        from audiobook_factory import pipeline as pipeline_mod
+        from audiobook_factory import tts_preview
 
-        pipeline_mod._preview_provider_cache["provider"] = None
-        pipeline_mod._preview_provider_cache["name"] = None
+        tts_preview._preview_provider_cache["provider"] = None
+        tts_preview._preview_provider_cache["name"] = None
 
         created: list[MockTTSProvider] = []
 
@@ -155,24 +155,24 @@ class TestPreviewProviderCache:
         )
 
         cfg = AudiobookConfig(tts_provider_name="mock")
-        pipeline_mod.preview_tts("Hello there", cfg)
-        pipeline_mod.preview_tts("Hello again", cfg)
+        tts_preview.preview_tts("Hello there", cfg)
+        tts_preview.preview_tts("Hello again", cfg)
         assert len(created) == 1, "Same provider should be reused across previews"
         assert created[0].is_ready is True
 
         cfg2 = AudiobookConfig(tts_provider_name="mock-other")
-        pipeline_mod.preview_tts("Switch engines", cfg2)
+        tts_preview.preview_tts("Switch engines", cfg2)
         assert len(created) == 2, "A new provider should be created for a different engine"
         assert created[0].is_ready is False, "Previous preview provider must be cleaned up"
         assert created[1].is_ready is True
 
-        pipeline_mod._cleanup_preview_provider()
+        tts_preview._cleanup_preview_provider()
         assert created[1].is_ready is False
 
     def test_preview_switches_on_model_variant_change(self, monkeypatch):
-        from audiobook_factory import pipeline as pipeline_mod
+        from audiobook_factory import tts_preview
 
-        pipeline_mod._cleanup_preview_provider()
+        tts_preview._cleanup_preview_provider()
         created: list[MockTTSProvider] = []
 
         def _fake_get_tts_provider(name, config, device=None, dtype_override=None):
@@ -185,16 +185,16 @@ class TestPreviewProviderCache:
         )
 
         cfg1 = AudiobookConfig(tts_provider_name="mock", tts_model_name="variant-a")
-        pipeline_mod.preview_tts("Text 1", cfg1)
+        tts_preview.preview_tts("Text 1", cfg1)
         assert len(created) == 1
 
         cfg2 = AudiobookConfig(tts_provider_name="mock", tts_model_name="variant-b")
-        pipeline_mod.preview_tts("Text 2", cfg2)
+        tts_preview.preview_tts("Text 2", cfg2)
         assert len(created) == 2, "Changing model variant must trigger reload"
         assert created[0].is_ready is False, "Previous model variant must be cleaned up"
         assert created[1].is_ready is True
 
-        pipeline_mod._cleanup_preview_provider()
+        tts_preview._cleanup_preview_provider()
 
 
 class TestPoolIdleState:
@@ -248,9 +248,9 @@ class TestPreviewOfLongText:
 
         import soundfile as sf
 
-        from audiobook_factory import pipeline as pipeline_mod
+        from audiobook_factory import tts_preview
 
-        pipeline_mod._cleanup_preview_provider()
+        tts_preview._cleanup_preview_provider()
         calls: list[list[str]] = []
 
         class _Recording(MockTTSProvider):
@@ -266,9 +266,9 @@ class TestPreviewOfLongText:
         text = "\n\n".join(sentence * 3 for _ in range(4))          # about 1,000 characters
         cfg = AudiobookConfig(tts_provider_name="mock", max_len=399, pause=0.5, para_pause=1.0)
         try:
-            wav = pipeline_mod.preview_tts(text, cfg)
+            wav = tts_preview.preview_tts(text, cfg)
         finally:
-            pipeline_mod._cleanup_preview_provider()
+            tts_preview._cleanup_preview_provider()
 
         assert len(calls) == 1 and len(calls[0]) >= 3, "the text must be cut into chunks"
         assert all(len(chunk) <= 399 for chunk in calls[0])
@@ -277,9 +277,9 @@ class TestPreviewOfLongText:
         assert len(data) / rate > 1.0                           # one WAV with all chunks and pauses
 
     def test_short_text_still_goes_through_synthesize(self, monkeypatch):
-        from audiobook_factory import pipeline as pipeline_mod
+        from audiobook_factory import tts_preview
 
-        pipeline_mod._cleanup_preview_provider()
+        tts_preview._cleanup_preview_provider()
 
         class _NoBatch(MockTTSProvider):
             def synthesize_batch(self, *args, **kwargs):
@@ -290,6 +290,6 @@ class TestPreviewOfLongText:
             lambda name, config, device=None, dtype_override=None: _NoBatch(config, device="cpu"),
         )
         try:
-            assert pipeline_mod.preview_tts("Hello there.", AudiobookConfig(tts_provider_name="mock"))
+            assert tts_preview.preview_tts("Hello there.", AudiobookConfig(tts_provider_name="mock"))
         finally:
-            pipeline_mod._cleanup_preview_provider()
+            tts_preview._cleanup_preview_provider()

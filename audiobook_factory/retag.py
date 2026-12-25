@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable
 from .book_metadata import extra_tags, looks_like_image
 from .config import _VALID_OUTPUT_FORMATS, AudiobookConfig
 from .filename_sanitizer import _sanitize_base_name, make_safe_filename
-from .pipeline import _COVER_FORMATS, _ensure_valid_cover_image, _get_cover_flags
+from .chapter_files import _COVER_FORMATS, _ensure_valid_cover_image, _get_cover_flags
 
 Say = Callable[[str, str], None]
 
