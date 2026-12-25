@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import patch
 
 from audiobook_factory.narration_director import direct_rows, main
-from audiobook_factory.narration_memory import ChapterMemory, infer_speaker
+from audiobook_factory.narration_memory import (
+    ChapterMemory,
+    infer_speaker,
+    series_memory,
+)
 from tests.test_narration_director import FakeModel, _row
 
 _EMPTY: str = '{"annotations":[]}'
@@ -53,7 +59,7 @@ class NarrationMemoryTests(unittest.TestCase):
             '{"annotations":[{"index":0,"style":"tense"}]}',
             _EMPTY,
         ])
-        directed = list(direct_rows(rows, model, memory, batch_size=8))
+        directed = list(direct_rows(rows, model, memory))
         self.assertEqual(directed[0]["speaker"], "The Mask")
         self.assertEqual(directed[0]["character_id"], "the mask")
         self.assertEqual(directed[1]["character_id"], "mara")
@@ -266,6 +272,119 @@ class NarrationMemoryTests(unittest.TestCase):
             dict(_row("“Go.”"), chapter=1, locked=True, speaker="Rosa"),
         ]
         self.assertEqual(list(direct_rows(rows, None, ChapterMemory())), rows)
+
+
+class SeriesMemoryTests(unittest.TestCase):
+    """One JSON file carries characters from earlier volumes to later ones."""
+
+    def _run(self, path: Path, rows: list[dict[str, object]], *extra: str,
+             model: FakeModel | None = None) -> list[dict[str, object]]:
+        source, output = path / "book.jsonl", path / "out.jsonl"
+        source.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        (path / "local.gguf").write_bytes(b"model")
+        mode = ["--rules"] if model is None else ["--model", str(path / "local.gguf")]
+        module = ModuleType("llama_cpp")
+        with patch.dict(sys.modules, {"llama_cpp": module}), \
+                patch.object(module, "Llama", create=True, return_value=model), \
+                patch.object(sys, "argv", ["director", str(source), str(output), *mode, *extra]), \
+                redirect_stderr(io.StringIO()):
+            main()
+        return [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+
+    def test_later_volumes_never_leak_and_are_preserved(self) -> None:
+        earlier = {
+            "aliases": {"3": {"The Mask": "Mara"}}, "preferences": {"3": {"Mara": "soft"}},
+            "chapters": {"2": {"Ivo": "tense"}}, "notes": {"1": {"chapter": ["Old note."]}},
+        }
+        later = {
+            "aliases": {"1": {"The Mask": "Queen"}}, "preferences": {"1": {"Queen": "angry"}},
+            "chapters": {"1": {"Zed": "tense"}}, "notes": {"1": {"chapter": ["Spoiler note."]}},
+        }
+        rows = [dict(_row("“Away,” said The Mask."), chapter=1), dict(_row("“Go,” said Ivo."), chapter=1)]
+        results = []
+        for volumes in ({"1": earlier, "3": later}, {"1": earlier}):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory)
+                series = path / "series.json"
+                series.write_text(json.dumps({"volumes": volumes}), encoding="utf-8")
+                model = FakeModel([_EMPTY])
+                directed = self._run(path, rows, "--series", str(series), "--volume", "2", model=model)
+                saved = json.loads(series.read_text(encoding="utf-8"))["volumes"]
+                results.append((directed, model.prompts, saved["2"]))
+                self.assertEqual({key: saved[key] for key in volumes}, volumes)
+        self.assertEqual(results[0], results[1])
+        directed, prompts, own = results[0]
+        self.assertEqual([row["character_id"] for row in directed], ["mara", "ivo"])
+        self.assertEqual(directed[0]["style"], "soft")
+        self.assertEqual(prompts[0]["speaker_preferences"], {"Mara": "soft"})
+        self.assertEqual(prompts[0]["known_speakers"], ["Ivo"])
+        self.assertNotIn("note", json.dumps(prompts))
+        self.assertEqual(own, {"chapters": {"1": {"The Mask": "soft", "Ivo": "neutral"}}, "aliases": {}})
+
+    def test_alias_keeps_the_character_id_and_own_volume_wins(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            series = path / "series.json"
+            flags = ("--series", str(series), "--volume")
+            first = self._run(path, [dict(_row("“Go,” said the Captain."), chapter=1)], *flags, "1")
+            self.assertNotIn("character_id", first[0])
+            data = json.loads(series.read_text(encoding="utf-8"))
+            data["volumes"]["1"]["aliases"] = {"1": {"the Captain": "Ada"}}
+            data["volumes"]["1"]["preferences"] = {"1": {"Ada": "soft"}}
+            series.write_text(json.dumps(data), encoding="utf-8")
+            rows = [dict(_row("“Go,” said the Captain."), chapter=1)]
+            second = self._run(path, rows, *flags, "2")
+            self.assertEqual((second[0]["character_id"], second[0]["style"]), ("ada", "soft"))
+            data = json.loads(series.read_text(encoding="utf-8"))
+            data["volumes"]["2"].update(aliases={"1": {"The Captain": "Bea"}}, preferences={"1": {"Bea": "tense"}})
+            series.write_text(json.dumps(data), encoding="utf-8")
+            own = self._run(path, rows, *flags, "2")
+            self.assertEqual((own[0]["character_id"], own[0]["style"]), ("bea", "tense"))
+            saved = json.loads(series.read_text(encoding="utf-8"))["volumes"]
+            self.assertEqual(saved["1"], data["volumes"]["1"])
+            self.assertEqual(set(saved["2"]["aliases"]), {"1"})
+            self.assertEqual(set(saved["2"]["preferences"]), {"1"})
+            self.assertEqual(set(saved["2"]["chapters"]), {"1"})
+
+    def test_a_repointed_alias_leaves_earlier_preferences_with_their_character(self) -> None:
+        def volume(name: str, style: str) -> dict[str, object]:
+            return {"aliases": {"1": {"the Captain": name}}, "preferences": {"1": {"the Captain": style}}}
+
+        data = {"volumes": {"1": volume("Ada", "soft"), "2": volume("Bea", "tense")}}
+        preferences, aliases = series_memory(data, 3).before(1)
+        self.assertEqual(preferences, {"Ada": "soft", "Bea": "tense"})
+        self.assertEqual(aliases["the captain"], "Bea")
+
+    def test_circular_aliases_across_volumes_are_refused(self) -> None:
+        data = {"volumes": {"1": {"aliases": {"1": {"A": "B"}}}, "2": {"aliases": {"1": {"B": "A"}}}}}
+        with self.assertRaisesRegex(ValueError, "circular alias"):
+            series_memory(data, 2).before(1)
+
+    def test_refuses_invalid_series_files_and_options(self) -> None:
+        rows = [dict(_row("“Go,” said Rosa."), chapter=1)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            series = path / "series.json"
+            flags = ["--series", str(series), "--volume", "1"]
+            for content in (
+                "not json", "[]", "{}", '{"volumes":[]}', '{"volumes":{},"extra":1}',
+                '{"volumes":{"0":{}}}', '{"volumes":{"01":{}}}', '{"volumes":{"1":[]}}',
+                '{"volumes":{"9":{"notes":[]}}}', '{"volumes":{"9":{"chapters":{"1":{"A":"loud"}}}}}',
+            ):
+                series.write_text(content, encoding="utf-8")
+                with self.subTest(content=content), self.assertRaises(SystemExit):
+                    self._run(path, rows, *flags)
+                self.assertEqual(series.read_text(encoding="utf-8"), content)
+            series.unlink()
+            for extra in (
+                flags[:2], flags[2:], [*flags[:3], "0"], [*flags, "--memory", str(path / "cast.json")],
+                ["--series", str(path / "book.jsonl"), "--volume", "1"],
+            ):
+                with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                    self._run(path, rows, *extra)
+            with self.assertRaises(SystemExit):
+                self._run(path, [_row("“Go,” said Rosa.")], *flags)
+            self.assertFalse(series.exists())
 
 
 if __name__ == "__main__":

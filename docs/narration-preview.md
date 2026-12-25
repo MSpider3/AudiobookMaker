@@ -38,9 +38,17 @@ python -m audiobook_factory.narration_director book.jsonl reviewed.jsonl --rules
 python -m audiobook_factory.narration_director book.jsonl directed.jsonl --model /path/to/instruct.gguf --memory continuity.json
 ```
 
-A model pass over a whole book can take hours on a CPU. Each reply is saved beside the output in `directed.jsonl.partial`, so after an interruption run the same command again and it continues where it stopped. The file is removed when the pass finishes. If the model failed on some rows, the command says how many; those rows keep their rule-based style.
+A model pass over a whole book can take hours on a CPU. Each reply is saved beside the output in `directed.jsonl.partial`, so after an interruption run the same command again and it continues where it stopped. The file is removed when the pass finishes. At the end the command prints how many requests it made and how many failed. Rows with no usable answer keep their rule-based style.
 
-Use a separate memory file for each book. `preferences` and `aliases` take effect from their numbered chapter forward. Rules infer unambiguous names next to a single quotation and can use an approved preference when that person's dialogue would otherwise be neutral. Set `"locked": true` to protect an approved style, including an explicit neutral choice. Speaker labels and character IDs are for continuity with one narrator.
+### Scenes and summaries
+
+The model reads a book one scene at a time. A scene ends at a scene break, which the export marks with a two-second gap. A long scene is cut into windows of up to 8 rows, and one request covers one window. Use `--window 1` to `--window 8` to change that. Smaller windows mean more requests.
+
+Locked rows, titles, breaks, rows with a cue such as "she whispered" and rows whose style was already changed from the rules are shown to the model for context only. Its answers for them are ignored. If the reply for a window cannot be read, the window is asked again in two halves. If the model itself raises an error, the window is not asked again.
+
+The model may also write a one-line summary of the scene so far. It is passed on to the next window and to the next scene of the same chapter, so the model knows what just happened. It starts empty in every chapter. It is never saved in your script or memory file.
+
+Use a separate memory file for each book, or one series file for several volumes (below). `preferences` and `aliases` take effect from their numbered chapter forward. Rules infer unambiguous names next to a single quotation and can use an approved preference when that person's dialogue would otherwise be neutral. Set `"locked": true` to protect an approved style, including an explicit neutral choice. Speaker labels and character IDs are for continuity with one narrator.
 
 ```json
 {
@@ -50,7 +58,36 @@ Use a separate memory file for each book. `preferences` and `aliases` take effec
 }
 ```
 
-For a scene-specific note, use the exported ID of the first row in that scene as a key alongside `"chapter"`. The director treats the first row of each chapter and the row after a two-second scene gap as scene starts. Each scope accepts up to four notes of at most 240 characters. The GGUF pass sees the current chapter's notes and the active scene's notes, with short preceding excerpts from that scene. It can see previously observed speaker names. Observations are written under `chapters` for future passes. Add aliases and notes at the point where the reader learns them, and review the proposed styles before synthesis.
+For a scene-specific note, use the exported ID of the first row in that scene as a key alongside `"chapter"`. The director treats the first row of each chapter and the row after a two-second scene gap as scene starts. Each scope accepts up to four notes of at most 240 characters. The GGUF pass sees the current chapter's notes and the active scene's notes, with short preceding excerpts and the summary from that chapter. It can see previously observed speaker names. Observations are written under `chapters` for future passes. Add aliases and notes at the point where the reader learns them, and review the proposed styles before synthesis.
+
+### Remembering characters between volumes
+
+For a series, use `--series` with `--volume` instead of `--memory`. Keep one file for the whole series and direct the volumes in order.
+
+```sh
+python -m audiobook_factory.narration_director book1.jsonl directed1.jsonl --model /path/to/instruct.gguf --series series.json --volume 1
+python -m audiobook_factory.narration_director book2.jsonl directed2.jsonl --model /path/to/instruct.gguf --series series.json --volume 2
+```
+
+The command creates the file if it does not exist. Each volume has its own section, laid out like a single-book memory file. To reuse a `cast.json` you already have, put its contents under `"1"`.
+
+```json
+{
+  "volumes": {
+    "1": {
+      "aliases": {"4": {"The Captain": "Ada"}},
+      "preferences": {"4": {"Ada": "soft"}}
+    },
+    "2": {
+      "preferences": {"9": {"Ada": "tense"}}
+    }
+  }
+}
+```
+
+Here volume 2 knows from its first chapter that the Captain is Ada and starts her as `soft`. From chapter 9 she is `tense`.
+
+A volume gets three things from earlier volumes: aliases, approved preferences and the names of speakers already seen. Where two volumes disagree, the later one wins. Aliases that point at each other in a circle are reported as an error. Story notes and scene summaries stay in their own volume. Nothing from later volumes is used, so running volume 1 again after volume 3 gives away no spoilers. A run rewrites only its own volume's section.
 
 ## Pronunciation settings
 

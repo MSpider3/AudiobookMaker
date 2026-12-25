@@ -208,3 +208,41 @@ class ChapterMemory:
         if isinstance(scene_start, str) and scene_start.startswith(f"{chapter}:"):
             return scopes.get("chapter", []) + scopes.get(scene_start, [])
         return scopes.get("chapter", [])
+
+
+def series_memory(data: object, volume: int) -> ChapterMemory:
+    """Return one volume's memory, with earlier volumes' names and choices as chapter 0.
+
+    Notes are not carried over, and later volumes are only validated.
+    """
+    if not isinstance(data, dict) or data.keys() != {"volumes"}:
+        raise ValueError('series memory must be a JSON object like {"volumes": {"1": {...}}}')
+    try:
+        sections = _chapter_entries(data["volumes"])
+    except ValueError:
+        raise ValueError("series memory volumes require positive numbers and JSON objects") from None
+    volumes = {}
+    for number, section in sections.items():
+        try:
+            volumes[number] = ChapterMemory.from_dict(section)
+        except ValueError as error:
+            raise ValueError(f"series volume {number}: {error}") from None
+    memory = volumes.get(volume, ChapterMemory())
+    names: dict[str, str] = {}
+    aliases: dict[str, str] = {}
+    preferences: dict[str, str] = {}
+    for number in sorted(number for number in volumes if number < volume):
+        earlier = volumes[number]
+        for chapter in sorted(earlier.aliases):
+            aliases.update({alias.casefold(): name for alias, name in earlier.aliases[chapter].items()})
+        # Names are resolved as of this volume, so a later re-pointed alias cannot move them.
+        for source, carried in ((earlier.chapters, names), (earlier.preferences, preferences)):
+            for chapter in sorted(source):
+                for speaker, style in source[chapter].items():
+                    _remember(carried, _canonical_name(speaker, aliases), style)
+    for section, carried in (
+        (memory.chapters, names), (memory.aliases, aliases), (memory.preferences, preferences),
+    ):
+        if carried:
+            section[0] = carried
+    return memory
