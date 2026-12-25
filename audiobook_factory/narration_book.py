@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from difflib import SequenceMatcher
 from hashlib import sha256
 from pathlib import Path
 
@@ -15,6 +18,7 @@ from .narration_plan import plan
 from .narration_render import validate_rows
 from .text_extractor import ExtractedChapter
 
+_MOVES_DIR: str = "narration_moves"
 _FIELDS: frozenset[str] = frozenset({
     "chapter", "id", "text", "role", "emphasis", "style", "speaker",
     "character_id", "locked", "spoken_text", "pause_after_ms", "take", "takes",
@@ -135,10 +139,24 @@ def plan_rows(rows: list[dict], config: AudiobookConfig) -> list[NarratedChunk]:
     return result
 
 
+def _match_speech(previous: list[str], hashes: list[str], pinned: set[int]) -> dict[int, int]:
+    """Map new chunk indices to old ones with the same speech. Reading order tells repeated lines apart."""
+    blocks = SequenceMatcher(None, previous, hashes, autojunk=False).get_matching_blocks()
+    pairs = [(new + k, was + k) for was, new, size in blocks for k in range(size)]
+    return {new: was for new, was in pairs if new == was or was not in pinned}
+
+
 def reconcile_cache(path: Path, chapter: int, stored: str, current: str, voice: str,
                     chunks: list[NarratedChunk], styles: list[str | None] | None,
-                    max_len: int, redo: list[int] | None) -> bool:
-    """Keep the same physical speech only when both the manifest and chapter key agree."""
+                    max_len: int, redo: list[int] | None, *,
+                    key_file: Path, edited: Iterable[int] = ()) -> tuple[bool, dict[int, int]]:
+    """Keep speech whose text, voice and style are unchanged, moving it when a split shifts later chunks.
+
+    Hand-edited chunks (*edited*) hold other words than their manifest entry, so they never move.
+
+    Returns:
+        ``(stale, moved)``: whether the whole chunk cache must go, and ``{old index: new index}``.
+    """
     from . import chunk_store
     from .chapter_pipeline import _expand_chunks
     from .narration_director import _atomic_write
@@ -155,23 +173,49 @@ def reconcile_cache(path: Path, chapter: int, stored: str, current: str, voice: 
     valid = (stored and isinstance(old, dict) and old.get("key") == stored
              and isinstance(old.get("chunks"), list) and isinstance(old.get("choices"), list)
              and len(old["chunks"]) == len(old["choices"]))
-    candidates = path.parent / "narration_takes"
+    root = path.parent
+    candidates = root / "narration_takes"
+    staging = root / _MOVES_DIR
+    if staging.exists():
+        shutil.rmtree(staging)
+    moves: list[tuple[Path, Path]] = []
+    moved: dict[int, int] = {}
     if valid:
         previous = old["chunks"]
-        changed = {i for i, digest in enumerate(previous) if i >= len(hashes) or hashes[i] != digest}
-        changed.update(range(len(previous), len(hashes)))
-        changed.update(redo or [])
-        for index in changed:
-            folder = candidates / str(index)
-            if folder.exists():
-                shutil.rmtree(folder)
+        source = _match_speech(previous, hashes, set(edited))
+        for index in redo or []:
+            source.pop(index, None)
         # Switching between existing takes needs a new final chunk, not new candidates.
-        changed.update(i for i, pair in enumerate(zip(old["choices"], choices)) if pair[0] != pair[1])
-        chunk_store.remove_chunks(str(path.parent), chapter, list(changed))
-        if any(chunk_store.existing_chunk(str(path.parent), chapter, i) for i in changed):
+        final = {new for new, was in source.items() if old["choices"][was] == choices[new]}
+        moved = {was: new for new, was in source.items() if new != was}
+        for was, new in moved.items():
+            audio = chunk_store.existing_chunk(str(root), chapter, was) if new in final else None
+            if audio:
+                name = chunk_store.chunk_filename(chapter, new, Path(audio).suffix)
+                moves.append((Path(audio), root / name))
+            if (candidates / str(was)).is_dir():
+                moves.append((candidates / str(was), candidates / str(new)))
+        # Everything leaves its old place before anything takes a new one.
+        if moves:
+            staging.mkdir()
+        for n, (origin, _) in enumerate(moves):
+            os.replace(origin, staging / str(n))
+        for index in range(max(len(previous), len(hashes))):
+            if source.get(index) != index and (candidates / str(index)).exists():
+                shutil.rmtree(candidates / str(index))
+        changed = [i for i in range(max(len(previous), len(hashes))) if source.get(i) != i or i not in final]
+        chunk_store.remove_chunks(str(root), chapter, changed)
+        if any(chunk_store.existing_chunk(str(root), chapter, i) for i in changed):
             raise OSError("Could not invalidate stale narration audio")
+        if moves:
+            # Without a stored key an interrupted move is discarded, never replayed at the wrong line.
+            key_file.unlink(missing_ok=True)
     elif candidates.exists():
         shutil.rmtree(candidates)
     with _atomic_write(path) as stream:
         json.dump({"key": current, "chunks": hashes, "choices": choices}, stream)
-    return not valid and stored != current
+    for n, (_, target) in enumerate(moves):
+        os.replace(staging / str(n), target)
+    if moves:
+        staging.rmdir()
+    return not valid and stored != current, moved

@@ -2474,13 +2474,16 @@ def _process_chapter(
             except OSError as exc:
                 logger.debug("Could not write the voice-free cache key: %s", exc)
         takes = [(c.takes, c.take) for c in chunks] if getattr(chunks[0], "row_id", None) else []
+        moved: dict[int, int] = {}
         if takes and not _voice_gone(config):
             from .narration_book import reconcile_cache
 
             # A valid manifest can narrow chapter invalidation to individual chunks.
-            stale = reconcile_cache(
+            stale, moved = reconcile_cache(
                 Path(temp_dir) / _NARRATION_CACHE_FILE, idx, stored_key, cache_key,
                 _chunk_cache_fingerprint(config, _review_settings(config)), chunks, styles, config.max_len, redo_chunks,
+                key_file=Path(cache_key_path),
+                edited=chunk_store.edits_of(_progress_entry(prog_path_out, idx)),
             )
         if stale:
             removed = _clear_chunk_cache()
@@ -2497,6 +2500,14 @@ def _process_chapter(
                     kf.write(cache_key)
             except OSError as exc:
                 logger.warning("[Ch%d] Could not write chunk cache key: %s", idx, exc)
+
+        # A chunk whose audio is reused keeps its verification flag, at its new index if it moved.
+        taken = set(moved.values()) - moved.keys()  # slots now holding speech from another index
+        carried = [
+            {**flag, "chunk": index} for flag in chunk_store.entry_flags(prog_path_out, idx)
+            if (was := int(flag["chunk"])) not in taken
+            and chunk_store.existing_chunk(temp_dir, idx, index := moved.get(was, was))
+        ]
 
         # ── Synthesis ─────────────────────────────────────────────────────────
         voice_bytes = b""
@@ -2591,12 +2602,10 @@ def _process_chapter(
         )
 
         audio_seconds = (sum(chunk_durations) + sum(c.pause_after for c in chunks)) / (post_speed or 1.0)
-        carried = [] if redo_chunks is None else [
-            f for f in chunk_store.entry_flags(prog_path_out, idx) if int(f["chunk"]) not in set(redo_chunks)
-        ]
+        spoken_again = {f["chunk"] for f in flagged}
         update_chapter_fields(prog_path_out, idx, {
             "duration": round(audio_seconds, 2),
-            "flagged_chunks": sorted(carried + flagged, key=lambda item: item["chunk"]),
+            "flagged_chunks": sorted([f for f in carried if f["chunk"] not in spoken_again] + flagged, key=lambda item: item["chunk"]),
         })
         log(f"  [Ch{idx}] 🎧 {_format_hms(audio_seconds)} of audio.")
 
