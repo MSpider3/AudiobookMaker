@@ -38,6 +38,7 @@ if _ROOT not in sys.path:
 
 from audiobook_factory.pipeline import AudiobookConfig
 from audiobook_factory.tts_providers import qwen_provider as qp
+from audiobook_factory.tts_providers import qwen_files, qwen_import, qwen_language
 from audiobook_factory.tts_providers.qwen_provider import QwenTTSProvider
 
 _SAMPLES_PER_FRAME: int = 1920
@@ -553,7 +554,7 @@ class TestVoicePreset:
     def test_file_is_plain_tensors_and_metadata(self, env, voice_bytes, tmp_path):
         _, path, _ = self._saved(env, voice_bytes, tmp_path)
         payload = torch.load(path, map_location="cpu", weights_only=True)
-        assert payload["format_version"] == qp._PRESET_FORMAT_VERSION
+        assert payload["format_version"] == qwen_files._PRESET_FORMAT_VERSION
         assert payload["model_id"] == _BASE
         assert payload["tokenizer_type"] == "qwen3_tts_tokenizer_12hz"
         assert payload["sample_rate"] == 24000
@@ -591,7 +592,7 @@ class TestVoicePreset:
     def test_newer_format_version_is_rejected(self, env, voice_bytes, tmp_path):
         _, path, _ = self._saved(env, voice_bytes, tmp_path)
         payload = torch.load(path, map_location="cpu", weights_only=True)
-        payload["format_version"] = qp._PRESET_FORMAT_VERSION + 1
+        payload["format_version"] = qwen_files._PRESET_FORMAT_VERSION + 1
         torch.save(payload, path)
         with pytest.raises(ValueError, match="format version"):
             QwenTTSProvider.read_voice_preset_info(path)
@@ -722,7 +723,7 @@ class TestVoiceDesign:
 
         design_calls = FakeQwen3TTSModel.all_calls("design")
         assert len(design_calls) == 1, "the voice is designed exactly once"
-        calibration = qp._CALIBRATION_TEXTS["english"]
+        calibration = qwen_language._CALIBRATION_TEXTS["english"]
         assert design_calls[0]["texts"] == [calibration]
         assert design_calls[0]["instructs"] == [self._INSTRUCT]
         assert design_calls[0]["languages"] == ["English"]
@@ -767,7 +768,7 @@ class TestVoiceDesign:
         p = env.provider(**self._config())
         wav, sample_rate, text = p.design_voice()
         assert wav[:4] == b"RIFF" and sample_rate == 24000
-        assert text == qp._CALIBRATION_TEXTS["english"]
+        assert text == qwen_language._CALIBRATION_TEXTS["english"]
         assert p._model is None, "the VoiceDesign checkpoint is released after designing"
 
         p.synthesize_batch(["Chapter one."], b"")
@@ -797,7 +798,7 @@ class TestVoiceDesign:
         p.config.seed = 7
         p.config.language = "German"
         assert p._design_spec().key != base
-        assert p._design_spec().text == qp._CALIBRATION_TEXTS["german"]
+        assert p._design_spec().text == qwen_language._CALIBRATION_TEXTS["german"]
 
     def test_direct_mode_generates_every_chunk_with_voice_design(self, env):
         p = env.provider(**self._config(tts_options={"design_then_clone": False}))
@@ -817,14 +818,14 @@ class TestVoiceDesign:
         path = str(tmp_path / "designed.pt")
         info = a.save_voice_preset(path)
         assert info["source"] == "voice_design" and info["instruct"] == self._INSTRUCT
-        assert info["mode"] == "icl" and info["ref_text"] == qp._CALIBRATION_TEXTS["english"]
+        assert info["mode"] == "icl" and info["ref_text"] == qwen_language._CALIBRATION_TEXTS["english"]
 
         FakeQwen3TTSModel.reset()
         b = env.provider(**self._config(voice_preset=path, tts_instruct="Now something else entirely."))
         b.synthesize_batch(["Chapter one."], b"")
         assert [name for name, _ in FakeQwen3TTSModel.loads] == [_BASE], "a preset needs no design pass"
         assert b._model.prompt_calls == []
-        assert b._model.calls[0]["voice_clone_prompt"][0].ref_text == qp._CALIBRATION_TEXTS["english"]
+        assert b._model.calls[0]["voice_clone_prompt"][0].ref_text == qwen_language._CALIBRATION_TEXTS["english"]
 
 
 # ── 5. Generation controls ────────────────────────────────────────────────────
@@ -905,42 +906,42 @@ class TestGenerationKwargs:
 class TestTokenBudget:
 
     def test_scales_with_text_length(self):
-        short = qp._token_budget(["a" * 150])
-        long = qp._token_budget(["a" * 399])
-        assert qp._MIN_NEW_TOKENS < short < long
+        short = qwen_language._token_budget(["a" * 150])
+        long = qwen_language._token_budget(["a" * 399])
+        assert qwen_language._MIN_NEW_TOKENS < short < long
 
     def test_cjk_needs_far_more_tokens_than_latin(self):
-        latin = qp._token_budget(["a" * 300])
-        assert qp._token_budget(["字" * 300]) > 2 * latin
-        assert qp._token_budget(["あ" * 300]) > latin
-        assert qp._token_budget(["한" * 300]) > latin
+        latin = qwen_language._token_budget(["a" * 300])
+        assert qwen_language._token_budget(["字" * 300]) > 2 * latin
+        assert qwen_language._token_budget(["あ" * 300]) > latin
+        assert qwen_language._token_budget(["한" * 300]) > latin
 
     def test_floor_and_cap(self):
-        assert qp._token_budget(["Hi."]) == qp._MIN_NEW_TOKENS
-        assert qp._token_budget([""]) == qp._MIN_NEW_TOKENS
-        assert qp._token_budget(["字" * 100000]) == qp._MAX_NEW_TOKENS_CAP
+        assert qwen_language._token_budget(["Hi."]) == qwen_language._MIN_NEW_TOKENS
+        assert qwen_language._token_budget([""]) == qwen_language._MIN_NEW_TOKENS
+        assert qwen_language._token_budget(["字" * 100000]) == qwen_language._MAX_NEW_TOKENS_CAP
 
     def test_at_least_twice_the_expected_length(self):
         for text in ("word " * 79, "字" * 399, "12345 " * 60):
-            expected_frames = qp._estimate_speech_seconds(text) * qp._CODEC_FRAME_RATE_HZ
-            assert qp._token_budget([text]) >= 2 * expected_frames
+            expected_frames = qwen_language._estimate_speech_seconds(text) * qwen_language._CODEC_FRAME_RATE_HZ
+            assert qwen_language._token_budget([text]) >= 2 * expected_frames
 
     def test_latin_chunk_is_far_below_the_checkpoint_default(self):
         text = ("The quick brown fox jumps over the lazy dog. " * 9)[:399]
-        budget = qp._token_budget([text])
+        budget = qwen_language._token_budget([text])
         assert budget < 2048
         # ~28 s of speech at 150 words per minute must fit comfortably.
-        assert budget / qp._CODEC_FRAME_RATE_HZ > 2 * 28
+        assert budget / qwen_language._CODEC_FRAME_RATE_HZ > 2 * 28
 
     def test_batch_is_sized_for_its_longest_text(self):
         long = "a" * 399
-        assert qp._token_budget(["short", long, "mid " * 20]) == qp._token_budget([long])
+        assert qwen_language._token_budget(["short", long, "mid " * 20]) == qwen_language._token_budget([long])
 
     def test_provider_passes_the_budget(self, env, voice_bytes):
         p = env.provider(voice_transcript="Ref.")
         texts = ["Short one.", "b" * 350]
         p.synthesize_batch(texts, voice_bytes)
-        assert p._model.calls[0]["raw_kwargs"]["max_new_tokens"] == qp._token_budget(texts)
+        assert p._model.calls[0]["raw_kwargs"]["max_new_tokens"] == qwen_language._token_budget(texts)
 
     def test_option_overrides_the_budget(self, env, voice_bytes):
         p = env.provider(voice_transcript="Ref.", tts_options={"max_new_tokens": 777})
@@ -953,7 +954,7 @@ class TestTokenBudget:
         texts = ["A normal chunk.", "This one runs away.", "Another normal chunk."]
         out = p.synthesize_batch(texts, voice_bytes)
         calls = p._model.calls
-        budget = qp._token_budget(texts)
+        budget = qwen_language._token_budget(texts)
         assert [c["texts"] for c in calls] == [texts, ["This one runs away."]]
         assert calls[1]["raw_kwargs"]["max_new_tokens"] == 2 * budget
         expected = [len(t) * _SAMPLES_PER_FRAME / _SAMPLE_RATE for t in texts]
@@ -1269,7 +1270,7 @@ class TestFileLock:
 
         def work():
             for _ in range(5):
-                with qp._file_lock(lock_path):
+                with qwen_files._file_lock(lock_path):
                     active[0] += 1
                     if active[0] > 1:
                         overlaps[0] += 1
@@ -1285,18 +1286,18 @@ class TestFileLock:
 
     def test_lock_times_out(self, tmp_path):
         lock_path = str(tmp_path / "voice.lock")
-        with qp._file_lock(lock_path):
+        with qwen_files._file_lock(lock_path):
             with pytest.raises(TimeoutError):
-                with qp._file_lock(lock_path, timeout=0.3):
+                with qwen_files._file_lock(lock_path, timeout=0.3):
                     pass
 
     def test_marker_fallback_when_no_kernel_lock(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(qp, "_try_os_lock", lambda handle: None)
+        monkeypatch.setattr(qwen_files, "_try_os_lock", lambda handle: None)
         lock_path = str(tmp_path / "voice.lock")
-        with qp._file_lock(lock_path):
+        with qwen_files._file_lock(lock_path):
             assert os.path.exists(lock_path + ".excl")
             with pytest.raises(TimeoutError):
-                with qp._file_lock(lock_path, timeout=0.3):
+                with qwen_files._file_lock(lock_path, timeout=0.3):
                     pass
         assert not os.path.exists(lock_path + ".excl")
 
@@ -1333,16 +1334,16 @@ class TestTransformersCompatibilityShim:
         return wrapped_fn(func) if func is not None else wrapped_fn
 
     def test_only_the_bare_decorator_needs_the_shim(self):
-        assert qp._needs_check_model_inputs_shim(self._bare) is True
-        assert qp._needs_check_model_inputs_shim(self._factory) is False
-        assert qp._needs_check_model_inputs_shim(self._hybrid) is False
+        assert qwen_import._needs_check_model_inputs_shim(self._bare) is True
+        assert qwen_import._needs_check_model_inputs_shim(self._factory) is False
+        assert qwen_import._needs_check_model_inputs_shim(self._hybrid) is False
 
     @pytest.mark.parametrize("shape", ["_bare", "_factory", "_hybrid"])
     def test_decorated_forward_still_takes_keyword_arguments(self, shape, monkeypatch):
         import transformers.utils.generic as generic
 
         monkeypatch.setattr(generic, "check_model_inputs", getattr(self, shape))
-        qp._patch_check_model_inputs()
+        qwen_import._patch_check_model_inputs()
 
         class Model:
             @generic.check_model_inputs()          # exactly how qwen-tts writes it
@@ -1354,7 +1355,7 @@ class TestTransformersCompatibilityShim:
     def test_import_sink_is_never_closed(self):
         import logging
 
-        sink = qp._NULL_SINK
+        sink = qwen_import._NULL_SINK
         handler = logging.StreamHandler(sink)       # what a library does while output is redirected
         record = logging.LogRecord("x", logging.WARNING, __file__, 1, "still writable", None, None)
         handler.emit(record)                         # must not raise "I/O operation on closed file"
@@ -1381,7 +1382,7 @@ class TestDesignKeptInBookFolder:
         key = p._design_spec().key
         assert saved == [f"{key}.json", f"{key}.wav"]
         meta = json.loads((book / "designed_voice" / f"{key}.json").read_text(encoding="utf-8"))
-        assert meta["text"] == qp._CALIBRATION_TEXTS["english"] and meta["instruct"] == self._CONFIG["tts_instruct"]
+        assert meta["text"] == qwen_language._CALIBRATION_TEXTS["english"] and meta["instruct"] == self._CONFIG["tts_instruct"]
 
     def test_resume_on_a_fresh_machine_clones_the_saved_clip_without_redesigning(
         self, env, tmp_path, monkeypatch
@@ -1401,7 +1402,7 @@ class TestDesignKeptInBookFolder:
         assert FakeQwen3TTSModel.all_calls("design") == [], "the saved voice is reused, never re-designed"
         assert [name for name, _ in FakeQwen3TTSModel.loads] == [_BASE]
         call = resumed._model.prompt_calls[0]
-        assert call["ref_text"] == qp._CALIBRATION_TEXTS["english"]
+        assert call["ref_text"] == qwen_language._CALIBRATION_TEXTS["english"]
         with open(call["ref_audio"], "rb") as fh:
             assert fh.read() == clip
 

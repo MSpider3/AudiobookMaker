@@ -35,37 +35,40 @@ Upstream facts this module relies on
 * The speech tokenizer runs at 24 kHz with 1920 samples per code frame, i.e.
   12.5 frames per second.
 """
-
 from __future__ import annotations
 
 import contextlib
 import hashlib
-import inspect
 import json
 import logging
-import math
 import os
 import sys
 import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Iterator
+from typing import TYPE_CHECKING, Any, Callable
 
 from audiobook_factory.tts_providers.base_tts_provider import (
-    BaseTTSProvider,
-    ProviderInfo,
-    ProviderOption,
-    is_cuda_oom,
+    BaseTTSProvider, ProviderInfo, ProviderOption, is_cuda_oom,
 )
+from audiobook_factory.tts_providers.qwen_files import (
+    _PRESET_FORMAT, _PRESET_FORMAT_VERSION, _PRESET_META_KEYS, _atomic_write_bytes, _cache_root, _file_lock,
+    _preset_info, _read_json, _read_local_checkpoint_config, _read_preset_file,
+)
+from audiobook_factory.tts_providers.qwen_import import _import_qwen_tts
+from audiobook_factory.tts_providers.qwen_language import (
+    _AUTO_LANGUAGE, _CALIBRATION_TEXTS, _CODEC_FRAME_RATE_HZ, _LANGUAGES, _MAX_NEW_TOKENS_CAP,
+    _canonical_language, _static_language, _token_budget,
+)
+
+logger = logging.getLogger(__name__)
+
 
 if TYPE_CHECKING:
     from audiobook_factory.pipeline import AudiobookConfig
 
-logger = logging.getLogger(__name__)
-
 # ── Checkpoints ──────────────────────────────────────────────────────────────
-
 _MODEL_BASE_1B7: str = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
 _MODEL_BASE_0B6: str = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
 _MODEL_CUSTOM_1B7: str = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
@@ -78,32 +81,12 @@ _PRESET_SPEAKERS: tuple[str, ...] = (
     "Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ryan", "Aiden", "Ono_Anna", "Sohee",
 )
 _SPEAKER_DISPLAY: dict[str, str] = {name.lower(): name for name in _PRESET_SPEAKERS}
+
 # Upstream recommends a speaker's native language; used when no timbre is set.
 _DEFAULT_SPEAKER_BY_LANGUAGE: dict[str, str] = {
     "chinese": "serena", "english": "aiden", "japanese": "ono_anna", "korean": "sohee",
 }
 _FALLBACK_SPEAKER: str = "serena"
-
-# Languages every published checkpoint lists in talker_config.codec_language_id.
-_LANGUAGES: tuple[str, ...] = (
-    "Chinese", "English", "Japanese", "Korean", "German",
-    "French", "Russian", "Portuguese", "Spanish", "Italian",
-)
-_AUTO_LANGUAGE: str = "Auto"
-_LANGUAGE_ALIASES: dict[str, str] = {
-    "": "auto", "auto": "auto", "automatic": "auto", "detect": "auto",
-    "zh": "chinese", "zho": "chinese", "chi": "chinese", "cmn": "chinese",
-    "mandarin": "chinese", "中文": "chinese", "汉语": "chinese", "漢語": "chinese",
-    "en": "english", "eng": "english",
-    "ja": "japanese", "jp": "japanese", "jpn": "japanese", "日本語": "japanese",
-    "ko": "korean", "kor": "korean", "kr": "korean", "한국어": "korean",
-    "de": "german", "deu": "german", "ger": "german", "deutsch": "german",
-    "fr": "french", "fra": "french", "fre": "french", "français": "french", "francais": "french",
-    "ru": "russian", "rus": "russian", "русский": "russian",
-    "pt": "portuguese", "por": "portuguese", "português": "portuguese", "portugues": "portuguese",
-    "es": "spanish", "spa": "spanish", "español": "spanish", "espanol": "spanish",
-    "it": "italian", "ita": "italian", "italiano": "italian",
-}
 
 # ── Generation ───────────────────────────────────────────────────────────────
 
@@ -115,33 +98,10 @@ _UPSTREAM_GENERATE_KWARGS: frozenset[str] = frozenset({
     "subtalker_temperature", "max_new_tokens",
 })
 
-# Code frames per second: 24000 Hz output / 1920 samples per frame
-# (speech_tokenizer/config.json: output_sample_rate, decode_upsample_rate).
-_CODEC_FRAME_RATE_HZ: float = 12.5
-
-# Speech-duration estimate per character, deliberately on the slow side of
-# narration pace. Whitespace is free, so the Latin figure is per letter:
-# 150 words/min at ~4.7 letters per word is ~0.085 s per letter. Mandarin
-# narration runs 4-5 characters per second, Japanese ~7 morae per second and
-# Korean 5-6 syllables per second. A digit usually expands to a whole word.
-_SECONDS_PER_LETTER: float = 0.09
-_SECONDS_PER_HAN: float = 0.28
-_SECONDS_PER_KANA: float = 0.14
-_SECONDS_PER_HANGUL: float = 0.20
-_SECONDS_PER_DIGIT: float = 0.40
-_SECONDS_PER_PUNCTUATION: float = 0.20
-
-# Budget = expected frames x safety factor + padding, never below the floor
-# and never above what the checkpoints' own generation_config.json allows.
-_TOKEN_BUDGET_SAFETY: float = 2.5
-_TOKEN_BUDGET_PADDING: int = 25        # 2 s for leading / trailing silence
-_MIN_NEW_TOKENS: int = 150             # 12 s floor for very short chunks
-_MAX_NEW_TOKENS_CAP: int = 8192
 # A chunk whose audio is within this many frames of its budget never emitted
 # end-of-speech: it is either a runaway or was cut off. (Upstream returns
 # max_new_tokens - 1 frames for a row that never stops.)
 _BUDGET_HIT_TOLERANCE: int = 2
-
 _TORCH_COMPILE_MODE: str = "max-autotune"
 
 # ── Reference transcript (ASR) ───────────────────────────────────────────────
@@ -160,88 +120,18 @@ _ASR_MODELS: tuple[str, ...] = (
     "openai/whisper-tiny",
 )
 _ASR_SAMPLE_RATE: int = 16000
+
 # A failed transcription written by another process is trusted for this long,
 # so concurrent workers agree on the cloning mode without blocking a later run.
 _ASR_NEGATIVE_TTL_S: float = 900.0
 
 # ── Voice design ─────────────────────────────────────────────────────────────
-
 _DESIGN_CACHE_VERSION: int = 1
 _MIN_DESIGN_SECONDS: float = 1.0
 _BOOK_DESIGN_DIR: str = "designed_voice"   # in the book folder: the clip + transcript every resume clones
-# One or two neutral narration sentences (10-15 s of speech) per language.
-_CALIBRATION_TEXTS: dict[str, str] = {
-    "english": (
-        "The morning light spread slowly across the quiet valley, and somewhere in the "
-        "distance a church bell began to ring. She closed the old book, smiled to herself, "
-        "and wondered what the day would bring."
-    ),
-    "chinese": (
-        "清晨的阳光慢慢洒满了安静的山谷，远处传来一阵悠扬的钟声。"
-        "她合上那本旧书，轻轻一笑，心里想着今天会发生什么样的故事。"
-    ),
-    "japanese": (
-        "朝の光が静かな谷にゆっくりと広がり、遠くで鐘の音が鳴りはじめました。"
-        "彼女は古い本を閉じて、そっと微笑み、今日はどんな一日になるのだろうと考えました。"
-    ),
-    "korean": (
-        "아침 햇살이 고요한 골짜기에 천천히 퍼지고, 멀리서 종소리가 울리기 시작했습니다. "
-        "그녀는 낡은 책을 덮고 조용히 미소 지으며 오늘은 어떤 하루가 될지 생각했습니다."
-    ),
-    "german": (
-        "Das Morgenlicht breitete sich langsam über das stille Tal aus, und irgendwo in der "
-        "Ferne begann eine Glocke zu läuten. Sie schloss das alte Buch, lächelte leise und "
-        "fragte sich, was der Tag wohl bringen würde."
-    ),
-    "french": (
-        "La lumière du matin s'étendait lentement sur la vallée silencieuse, et quelque part "
-        "au loin une cloche se mit à sonner. Elle referma le vieux livre, sourit doucement et "
-        "se demanda ce que la journée lui réservait."
-    ),
-    "russian": (
-        "Утренний свет медленно разливался по тихой долине, и где-то вдалеке зазвонил колокол. "
-        "Она закрыла старую книгу, тихо улыбнулась и подумала о том, что принесёт ей этот день."
-    ),
-    "portuguese": (
-        "A luz da manhã espalhava-se lentamente pelo vale silencioso, e ao longe um sino "
-        "começou a tocar. Ela fechou o velho livro, sorriu baixinho e perguntou-se o que o dia "
-        "lhe traria."
-    ),
-    "spanish": (
-        "La luz de la mañana se extendía lentamente por el valle silencioso, y en algún lugar "
-        "a lo lejos una campana empezó a sonar. Ella cerró el viejo libro, sonrió en silencio "
-        "y se preguntó qué le traería el día."
-    ),
-    "italian": (
-        "La luce del mattino si diffondeva lentamente sulla valle silenziosa, e da qualche "
-        "parte in lontananza una campana cominciò a suonare. Lei chiuse il vecchio libro, "
-        "sorrise piano e si chiese che cosa le avrebbe portato la giornata."
-    ),
-}
 
-# ── Voice presets ────────────────────────────────────────────────────────────
-
-_PRESET_FORMAT: str = "abm-qwen3-tts-voice-preset"
-_PRESET_FORMAT_VERSION: int = 1
-_MAX_PRESET_BYTES: int = 64 * 1024 * 1024
-_MAX_PRESET_REF_FRAMES: int = 20000       # far beyond any sane reference clip
-_MAX_PRESET_EMBEDDING_DIM: int = 16384
-_MAX_PRESET_TEXT_CHARS: int = 20000
-_PRESET_META_KEYS: tuple[str, ...] = (
-    "format", "format_version", "model_id", "tts_model_size", "tokenizer_type",
-    "sample_rate", "speaker_embedding_dim", "created_at", "source", "language", "instruct",
-)
 # Reference clips longer than this slow every chunk down in ICL mode.
 _LONG_REFERENCE_SECONDS: float = 30.0
-
-# ── Shared on-disk cache ─────────────────────────────────────────────────────
-
-_CACHE_DIR_ENV: str = "ABM_QWEN_CACHE_DIR"
-_LOCK_TIMEOUT_S: float = 3600.0           # a design may include a 4.5 GB download
-_LOCK_STALE_S: float = 3600.0             # marker-file fallback only: holder presumed dead
-_LOCK_POLL_S: float = 0.2
-_MAX_JSON_BYTES: int = 4 * 1024 * 1024
-
 _MAX_PROMPT_CACHE: int = 5
 _MAX_VOICE_REF_CACHE: int = 8
 _VOICE_REF_CACHE: dict[str, str] = {}
@@ -250,8 +140,6 @@ _VOICE_REF_LOCK = threading.Lock()
 # Transcripts agreed on by every provider instance in this process.
 _SHARED_TRANSCRIPTS: dict[str, str] = {}
 _SHARED_TRANSCRIPT_LOCK = threading.Lock()
-
-_IMPORT_LOCK = threading.Lock()
 
 # ASR pipeline factory. None means "use transformers.pipeline"; transformers is
 # imported on first use so this module loads without it.
@@ -330,7 +218,6 @@ class _GenerationPlan:
 
 
 # ── Module helpers ───────────────────────────────────────────────────────────
-
 def _voice_ref_cache_get(key: str) -> str | None:
     with _VOICE_REF_LOCK:
         if key in _VOICE_REF_CACHE:
@@ -390,431 +277,14 @@ def _sanitize_dict_keys(obj: Any) -> None:
         _sanitize_obj(getattr(obj.model, "generation_config", None))
 
 
-def _cache_root() -> str:
-    """Directory shared by every provider instance and process on this machine."""
-    candidates: list[str] = []
-    override = (os.environ.get(_CACHE_DIR_ENV) or "").strip()
-    if override:
-        candidates.append(override)
-    candidates.append(os.path.join(os.path.expanduser("~"), ".cache", "audiobook_maker", "qwen"))
-    candidates.append(os.path.join(tempfile.gettempdir(), "abm_qwen_cache"))
-    for candidate in candidates:
-        try:
-            os.makedirs(candidate, exist_ok=True)
-        except OSError:
-            continue
-        if os.access(candidate, os.W_OK):
-            return candidate
-    raise RuntimeError(f"No writable cache directory for Qwen3-TTS (tried: {', '.join(candidates)}).")
-
-
-def _try_os_lock(handle: Any) -> bool | None:
-    """Tries a kernel file lock on *handle* without blocking.
-
-    Returns True when acquired, False when another holder has it, and None
-    when the platform or filesystem offers no kernel lock.
-    """
-    try:
-        import fcntl
-    except ImportError:
-        fcntl = None  # type: ignore[assignment]
-    if fcntl is not None:
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except BlockingIOError:
-            return False
-        except OSError:
-            return None
-    try:
-        import msvcrt
-    except ImportError:
-        return None
-    try:
-        handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
-        return True
-    except OSError:
-        return False
-
-
-def _release_os_lock(handle: Any) -> None:
-    try:
-        import fcntl
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        return
-    except ImportError:
-        pass
-    except OSError:
-        return
-    try:
-        import msvcrt
-        handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
-    except (ImportError, OSError):
-        pass
-
-
-@contextlib.contextmanager
-def _file_lock(lock_path: str, timeout: float = _LOCK_TIMEOUT_S) -> Iterator[None]:
-    """Cross-process and cross-thread mutual exclusion on *lock_path*.
-
-    Uses ``fcntl.flock`` on POSIX and ``msvcrt.locking`` on Windows, both of
-    which the kernel releases if the holder dies. Where neither works (some
-    network filesystems) it falls back to an exclusively created marker file
-    that is considered abandoned after ``_LOCK_STALE_S`` seconds.
-
-    Raises
-    ------
-    TimeoutError
-        If the lock is not obtained within *timeout* seconds.
-    """
-    os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
-    deadline = time.monotonic() + timeout
-    handle = open(lock_path, "a+b")
-    try:
-        state = _try_os_lock(handle)
-        while state is False:
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"Timed out waiting for lock {lock_path}")
-            time.sleep(_LOCK_POLL_S)
-            state = _try_os_lock(handle)
-        if state:
-            try:
-                yield
-            finally:
-                _release_os_lock(handle)
-            return
-    finally:
-        handle.close()
-
-    marker = lock_path + ".excl"
-    while True:
-        try:
-            os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-            break
-        except FileExistsError:
-            try:
-                if time.time() - os.path.getmtime(marker) > _LOCK_STALE_S:
-                    os.unlink(marker)
-                    continue
-            except OSError:
-                continue
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"Timed out waiting for lock {marker}")
-            time.sleep(_LOCK_POLL_S)
-    try:
-        yield
-    finally:
-        try:
-            os.unlink(marker)
-        except OSError:
-            pass
-
-
-def _atomic_write_bytes(path: str, data: bytes) -> None:
-    tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
-    with open(tmp_path, "wb") as fh:
-        fh.write(data)
-    os.replace(tmp_path, path)
-
-
-def _read_json(path: str) -> dict[str, Any] | None:
-    """Reads a small JSON object, or None when missing, oversized or malformed."""
-    try:
-        if not os.path.isfile(path) or os.path.getsize(path) > _MAX_JSON_BYTES:
-            return None
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def _read_local_checkpoint_config(path: str) -> dict[str, Any] | None:
-    """Returns config.json of a local Qwen3-TTS checkpoint directory, else None."""
-    if not path or not os.path.isdir(path):
-        return None
-    data = _read_json(os.path.join(path, "config.json"))
-    if data is None or data.get("model_type") != "qwen3_tts":
-        return None
-    return data
-
-
 def supports_dialogue_direction(model_id: str | None, language: str | None) -> bool:
     """Whether to plan English dialogue prompts for this exact checkpoint."""
     return model_id == _MODEL_CUSTOM_1B7 and _canonical_language(language) == "english"
 
 
-def _canonical_language(name: str | None) -> str | None:
-    """Maps a language name or code to upstream's lowercase name.
-
-    Returns ``"auto"`` for an explicit auto request and None when the name is
-    not one this module knows.
-    """
-    key = (name or "").strip().lower().replace("_", "-")
-    known = {language.lower() for language in _LANGUAGES}
-    for candidate in (key, key.split("-")[0], key.split("(")[0].strip(), key.split(" ")[0]):
-        if candidate in known:
-            return candidate
-        if candidate in _LANGUAGE_ALIASES:
-            return _LANGUAGE_ALIASES[candidate]
-    return None
-
-
-def _static_language(name: str | None) -> str:
-    """Language name for a call made before any model is loaded."""
-    canonical = _canonical_language(name)
-    if canonical is None or canonical == "auto":
-        return _AUTO_LANGUAGE
-    return canonical.title()
-
-
-def _estimate_speech_seconds(text: str) -> float:
-    """Estimates how long *text* takes to speak, by script.
-
-    A Han character is a whole syllable (often a whole word) while a Latin
-    letter is a fraction of one, so the same character count is several times
-    longer in Chinese than in English.
-    """
-    total = 0.0
-    for ch in text:
-        if ch.isspace():
-            continue
-        cp = ord(ch)
-        if (0x4E00 <= cp <= 0x9FFF or 0x3400 <= cp <= 0x4DBF
-                or 0xF900 <= cp <= 0xFAFF or 0x20000 <= cp <= 0x2FA1F):
-            total += _SECONDS_PER_HAN
-        elif 0x3040 <= cp <= 0x30FF or 0x31F0 <= cp <= 0x31FF or 0xFF66 <= cp <= 0xFF9F:
-            total += _SECONDS_PER_KANA
-        elif 0xAC00 <= cp <= 0xD7A3 or 0x1100 <= cp <= 0x11FF or 0x3130 <= cp <= 0x318F:
-            total += _SECONDS_PER_HANGUL
-        elif ch.isdigit():
-            total += _SECONDS_PER_DIGIT
-        elif ch.isalpha():
-            total += _SECONDS_PER_LETTER
-        else:
-            total += _SECONDS_PER_PUNCTUATION
-    return total
-
-
-def _token_budget(texts: list[str]) -> int:
-    """``max_new_tokens`` for a batch: sized for its longest text.
-
-    A batch generates until every row has emitted end-of-speech, so one
-    runaway row costs the whole budget. The budget is 2.5x the expected
-    length of the longest text plus padding, floored at 12 s and capped at
-    the checkpoints' own limit.
-    """
-    longest = max((_estimate_speech_seconds(text) for text in texts), default=0.0)
-    frames = math.ceil(longest * _CODEC_FRAME_RATE_HZ * _TOKEN_BUDGET_SAFETY) + _TOKEN_BUDGET_PADDING
-    return int(min(_MAX_NEW_TOKENS_CAP, max(_MIN_NEW_TOKENS, frames)))
-
-
-class _NullSink:
-    """A write-only stream that discards everything and can never be closed."""
-
-    def write(self, text: str) -> int:
-        return len(text)
-
-    def flush(self) -> None:
-        pass
-
-    def isatty(self) -> bool:
-        return False
-
-
-_NULL_SINK = _NullSink()
-
-
-def _needs_check_model_inputs_shim(decorator: Any) -> bool:
-    """True when ``check_model_inputs`` is a bare decorator that cannot be called without arguments.
-
-    transformers changed this helper's shape between patch releases:
-
-    * 4.57.1            ``check_model_inputs(func)``                     — bare decorator
-    * 4.57.3 (pinned)   ``check_model_inputs(tie_last_hidden_states=True)`` — decorator factory
-    * 4.57.6 and later  ``check_model_inputs(func=None, *, ...)``        — both forms
-
-    qwen-tts writes ``@check_model_inputs()``, which only the first shape
-    rejects. Patching the other two is not just unnecessary but harmful: a
-    factory made to return itself hands back its inner function in place of
-    the decorated ``forward``, and every decode then fails with
-    "wrapped_fn() got an unexpected keyword argument 'inputs_embeds'".
-    """
-    try:
-        parameters = list(inspect.signature(decorator).parameters.values())
-    except (TypeError, ValueError):
-        return False
-    if not parameters:
-        return False
-    first = parameters[0]
-    return (
-        first.name == "func"
-        and first.default is inspect.Parameter.empty
-        and first.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-    )
-
-
-def _patch_check_model_inputs() -> None:
-    """Lets qwen-tts import on transformers builds whose ``check_model_inputs`` is a bare decorator.
-
-    Applied only where :func:`_needs_check_model_inputs_shim` says the
-    ``@check_model_inputs()`` call form would raise; a call without arguments
-    is then made to return the decorator itself.
-    """
-    try:
-        import transformers.utils.generic as generic
-    except Exception:
-        return
-    original = getattr(generic, "check_model_inputs", None)
-    if original is None or getattr(original, "_is_patched_for_qwen", False):
-        return
-    if not _needs_check_model_inputs_shim(original):
-        return
-
-    def _patched_check(*args: Any, **kwargs: Any) -> Any:
-        if not args and not kwargs:
-            return original
-        return original(*args, **kwargs)
-
-    _patched_check._is_patched_for_qwen = True  # type: ignore[attr-defined]
-    generic.check_model_inputs = _patched_check
-
-
-def _import_qwen_tts() -> Any:
-    """Imports ``qwen_tts`` once and returns ``Qwen3TTSModel``.
-
-    The import prints banners to stdout/stderr. They are silenced only for the
-    duration of the import and only under ``_IMPORT_LOCK``, so two providers
-    loading in different threads cannot leave ``sys.stdout`` swapped.
-    """
-    with _IMPORT_LOCK:
-        module = sys.modules.get("qwen_tts")
-        if module is not None and hasattr(module, "Qwen3TTSModel"):
-            return module.Qwen3TTSModel
-        _patch_check_model_inputs()
-        try:
-            # Only stdout, and into a sink that is never closed: libraries
-            # imported here create logging handlers bound to the current
-            # stderr, and a handler left holding a closed file turns every
-            # later log record into "I/O operation on closed file".
-            with contextlib.redirect_stdout(_NULL_SINK):
-                from qwen_tts import Qwen3TTSModel  # type: ignore
-        except ImportError as exc:
-            raise RuntimeError(
-                "The qwen-tts package is not installed. Run: "
-                "pip install 'qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git'"
-            ) from exc
-        return Qwen3TTSModel
-
-
 def _prompt_item_class() -> Any:
     module = sys.modules.get("qwen_tts")
     return getattr(module, "VoiceClonePromptItem", None) or _PromptItem
-
-
-def _read_preset_file(path: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Loads and validates a voice preset without trusting its contents.
-
-    The file is read with ``torch.load(weights_only=True)``, which refuses to
-    unpickle anything but tensors and plain containers, and every field is
-    type- and range-checked before use.
-
-    Returns
-    -------
-    tuple[list[dict], dict]
-        Validated prompt items (tensors on CPU) and the metadata.
-
-    Raises
-    ------
-    ValueError
-        If the file is missing, too large, or not a valid preset.
-    """
-    import torch
-
-    if not path or not os.path.isfile(path):
-        raise ValueError(f"Voice preset not found: {path}")
-    size = os.path.getsize(path)
-    if size == 0 or size > _MAX_PRESET_BYTES:
-        raise ValueError(f"Voice preset {path} has an implausible size ({size} bytes).")
-    try:
-        payload = torch.load(path, map_location="cpu", weights_only=True)
-    except Exception as exc:
-        raise ValueError(f"{path} is not a valid Qwen3-TTS voice preset: {exc}") from exc
-    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list) or not payload["items"]:
-        raise ValueError(f"{path} is not a valid Qwen3-TTS voice preset: no prompt items.")
-
-    declared_format = payload.get("format")
-    if declared_format is not None and declared_format != _PRESET_FORMAT:
-        raise ValueError(f"{path} is a '{declared_format}' file, not a Qwen3-TTS voice preset.")
-    version = payload.get("format_version", 0)
-    if not isinstance(version, int) or isinstance(version, bool) or version > _PRESET_FORMAT_VERSION:
-        raise ValueError(
-            f"Voice preset {path} uses format version {version!r}; this build reads up to "
-            f"version {_PRESET_FORMAT_VERSION}. Update AudiobookMaker or re-save the preset."
-        )
-
-    items: list[dict[str, Any]] = []
-    for index, raw in enumerate(payload["items"]):
-        if not isinstance(raw, dict):
-            raise ValueError(f"Voice preset {path}: item {index} is not a mapping.")
-        embedding = raw.get("ref_spk_embedding")
-        if not torch.is_tensor(embedding) or not embedding.is_floating_point():
-            raise ValueError(f"Voice preset {path}: item {index} has no speaker embedding.")
-        embedding = embedding.detach().reshape(-1).to(torch.float32)
-        if not 0 < embedding.numel() <= _MAX_PRESET_EMBEDDING_DIM or not bool(torch.isfinite(embedding).all()):
-            raise ValueError(f"Voice preset {path}: item {index} has an invalid speaker embedding.")
-
-        x_vector_only = bool(raw.get("x_vector_only_mode", False))
-        icl_mode = bool(raw.get("icl_mode", not x_vector_only))
-        ref_text = raw.get("ref_text")
-        if ref_text is not None and (not isinstance(ref_text, str) or len(ref_text) > _MAX_PRESET_TEXT_CHARS):
-            raise ValueError(f"Voice preset {path}: item {index} has an invalid reference text.")
-
-        ref_code = raw.get("ref_code")
-        if x_vector_only or not icl_mode:
-            ref_code = None
-        if ref_code is not None:
-            if (not torch.is_tensor(ref_code) or ref_code.is_floating_point() or ref_code.is_complex()
-                    or ref_code.dtype == torch.bool or ref_code.ndim not in (1, 2)
-                    or not 0 < ref_code.shape[0] <= _MAX_PRESET_REF_FRAMES
-                    or ref_code.numel() == 0 or int(ref_code.min()) < 0):
-                raise ValueError(f"Voice preset {path}: item {index} has invalid reference codes.")
-            ref_code = ref_code.detach().to(torch.long)
-        if icl_mode and (ref_code is None or not (ref_text or "").strip()):
-            raise ValueError(
-                f"Voice preset {path}: item {index} is an ICL prompt without reference codes or text."
-            )
-        items.append({
-            "ref_code": ref_code,
-            "ref_spk_embedding": embedding,
-            "x_vector_only_mode": x_vector_only,
-            "icl_mode": icl_mode,
-            "ref_text": ref_text,
-        })
-
-    meta: dict[str, Any] = {}
-    for key in _PRESET_META_KEYS:
-        value = payload.get(key)
-        if isinstance(value, (str, int, float)) and not isinstance(value, bool):
-            meta[key] = value
-    return items, meta
-
-
-def _preset_info(path: str, items: list[dict[str, Any]], meta: dict[str, Any]) -> dict[str, Any]:
-    """Tensor-free description of a preset, for the UI."""
-    first = items[0]
-    code = first["ref_code"]
-    info = dict(meta)
-    info.update(
-        path=path,
-        mode="x_vector" if first["x_vector_only_mode"] else "icl",
-        ref_text=first["ref_text"] or "",
-        ref_frames=int(code.shape[0]) if code is not None else 0,
-        speaker_embedding_dim=int(first["ref_spk_embedding"].shape[-1]),
-    )
-    return info
 
 
 class QwenTTSProvider(BaseTTSProvider):

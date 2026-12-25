@@ -142,7 +142,7 @@ AudiobookMaker/
     └── tts_providers/                    ← One module per TTS engine
         ├── base_tts_provider.py          ← Provider contract + get_tts_provider() factory
         ├── registry.py                   ← Which engines exist (lazy imports)
-        ├── qwen_provider.py              ← Qwen3-TTS (default)
+        ├── qwen_provider.py              ← Qwen3-TTS (default; helpers in qwen_language, qwen_files, qwen_import)
         ├── indextts_provider.py          ← IndexTTS-2.5 / IndexTTS-2
         ├── moss_provider.py              ← MOSS-TTS
         ├── omnivoice_provider.py         ← OmniVoice
