@@ -73,7 +73,9 @@ def _fingerprint(config: AudiobookConfig) -> str:
     # The key already contains the final spoken text of this paragraph.
     voice = replace(config, narration_script=None, narration_dictionary=[], contextual_pronunciation=False)
     settings = asdict(voice)
-    settings.pop("voice_palette")  # its recording is voice_file by now; old take keys stay valid
+    # Newer settings that change no sound here (the palette recording is voice_file by now): old takes stay valid.
+    for name in ("voice_palette", "review_report"):
+        settings.pop(name)
     digest = sha256(json.dumps(settings, sort_keys=True).encode())
     for name in (config.voice_file, config.voice_preset, config.tts_options.get("emo_audio_prompt")):
         if name and Path(name).is_file():
