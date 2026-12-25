@@ -12,7 +12,7 @@ from typing import Any, Callable
 import gradio as gr  # type: ignore
 
 from audiobook_factory.book_metadata import read_epub_metadata
-from audiobook_factory.config import OUTPUT_PRESETS, QUALITY_PRESETS
+from audiobook_factory.config import DIRECTED_NARRATION_MODES, NARRATION_MODES, OUTPUT_PRESETS, QUALITY_PRESETS
 from audiobook_factory.pipeline import AudiobookConfig, preview_chapters
 from audiobook_factory.progress_io import read_progress_file
 from audiobook_factory.text_extractor import scan, extract, ScanResult, ExtractedChapter
@@ -67,6 +67,7 @@ _RESTORE_SLOTS: tuple[str, ...] = (
     "pronunciation_table", "epub_ocr", "page_ranges",
     "chapter_panel", "selected_chapters", "all_choices", "json_selected",
     "use_narration_script", "narration_file", "narration_settings",
+    "narration_pacing", "contextual_pronunciation", "emotional_continuity", "narration_mode", "reading_note",
 )
 
 
@@ -167,6 +168,44 @@ def on_output_preset_change(name: Any) -> tuple[Any, ...]:
         base = AudiobookConfig()
         values = {k: getattr(base, k) for k in _OUTPUT_PRESET_SLOTS} | values
     return tuple(gr.update(value=values[k]) if k in values else gr.update() for k in _OUTPUT_PRESET_SLOTS)
+
+
+_STYLE_ENGINE_SLOTS: tuple[str, ...] = ("tts_options", "options_epoch", "reading_note")
+_STYLE_SLOTS: tuple[str, ...] = (
+    "narration_pacing", "contextual_pronunciation", "emotional_continuity",
+    "verify_chunks", "review_report", *_STYLE_ENGINE_SLOTS,
+)
+
+
+def on_reading_engine(
+    mode: Any, provider: Any, model: Any, language: Any, instruct: Any, state: Any,
+) -> tuple[Any, ...]:
+    """Sets the reading style's delivery option for the engine now selected."""
+    if mode not in NARRATION_MODES:
+        return gr.update(), gr.update(), ""
+    from audiobook_factory.narration_delivery import mode_tts_options
+
+    key = engines._canonical_provider(provider)
+    options, note = mode_tts_options({
+        "tts_provider_name": key, "tts_model_name": model, "language": language, "tts_instruct": instruct,
+        "tts_options": engines._provider_options_for(state, key),
+    }, mode in DIRECTED_NARRATION_MODES)
+    new_state = {**(state if isinstance(state, dict) else {}), key: options}
+    return new_state, time.time(), f"ℹ️ {note}" if note else ""
+
+
+def on_reading_style(mode: Any, *engine: Any) -> tuple[Any, ...]:
+    """The user picked a reading style: move the controls it covers (still editable)."""
+    values = preset_updates(mode, NARRATION_MODES)
+    controls = tuple(
+        gr.update(value=values[k]) if k in values else gr.update() for k in _STYLE_SLOTS[:-len(_STYLE_ENGINE_SLOTS)]
+    )
+    return controls + on_reading_engine(mode, *engine)
+
+
+def on_studio_control(mode: Any) -> Any:
+    """Studio covers the check and the report; changing one of them leaves that style."""
+    return gr.update(value=_PRESET_CUSTOM) if mode == "studio" else gr.update()
 
 
 def on_model_change(provider: Any, model: Any) -> tuple[Any, ...]:
@@ -522,6 +561,9 @@ def on_progress_upload_handler(file_obj: Any) -> list[Any]:
             "use_narration_script": gr.update(value=rows is not None),
             "narration_file": gr.update(value=None),
             "narration_settings": narration,
+            **{key: flag(key) for key in ("narration_pacing", "contextual_pronunciation", "emotional_continuity")},
+            "narration_mode": gr.update(value=_PRESET_CUSTOM),   # the file stores settings, not a style
+            "reading_note": "",
             "epub_ocr": gr.update(value=bool(ui_extra.get("epub_ocr", settings.get("epub_ocr", False)))),
             "page_ranges": gr.update(value=str(ui_extra.get("page_ranges") or "")),
         })

@@ -13,16 +13,17 @@ from pathlib import Path
 
 from .chunk_planner import SpeechChunk, plan_chunks
 from .config import AudiobookConfig
+from .narration_continuity import carried_styles, turn_speakers
 from .narration_delivery import Direction
-from .narration_memory import infer_speaker
 from .narration_plan import plan
 from .narration_render import validate_rows
+from .narration_timing import region_gaps
 from .text_extractor import ExtractedChapter
 
 _MOVES_DIR: str = "narration_moves"
 _FIELDS: frozenset[str] = frozenset({
     "chapter", "id", "text", "role", "emphasis", "style", "speaker",
-    "character_id", "locked", "spoken_text", "pause_after_ms", "take", "takes",
+    "character_id", "locked", "spoken_text", "pause_after_ms", "take", "takes", "region",
 })
 
 
@@ -55,28 +56,45 @@ def read_book_script(path: str | Path) -> list[dict]:
     return rows
 
 
-def book_rows(tasks: list[tuple[int, ExtractedChapter]], language: str = "English") -> list[dict]:
-    """Generate chapter-scoped anchors from the actual extraction, excluding credits."""
+def _chapter_rows(num: int, chapter: ExtractedChapter, english: bool, continuity: bool) -> list[dict]:
+    """Rows of one chapter with its markup cues, speakers and (optionally) fading moods."""
+    rows = plan(chapter.text if (chapter.text or "").strip() else " ".join(chapter.sentences or []))
+    counts = Counter(r["text"] for r in rows)
     result = []
-    for num, chapter in tasks:
-        rows = plan(chapter.text if (chapter.text or "").strip() else " ".join(chapter.sentences or []))
-        counts = Counter(r["text"] for r in rows)
-        for i, source in enumerate(rows):
-            text = source["text"]
-            row = dict(source, chapter=num, id=f"{num}:{source['id']}")
-            if language.lower().split("-")[0] not in ("english", "en", "eng"):
-                row["style"] = "neutral"
-            elif source["role"] == "dialogue" and (speaker := infer_speaker(text)):
-                row["speaker"] = speaker
-            cues = chapter.narration_cues
-            if counts[text] == 1 and text in cues:
-                following, spans = cues[text]
-                if following and i + 1 < len(rows) and rows[i + 1]["text"] == following:
-                    row["pause_after_ms"] = 2000
-                if spans:
-                    row["emphasis"] = spans
-            result.append(row)
+    for i, source in enumerate(rows):
+        text = source["text"]
+        row = dict(source, chapter=num, id=f"{num}:{source['id']}")
+        if not english:
+            row["style"] = "neutral"
+        cues = chapter.narration_cues
+        if counts[text] == 1 and text in cues:
+            following, spans, *region = cues[text]
+            if following and i + 1 < len(rows) and rows[i + 1]["text"] == following:
+                row["pause_after_ms"] = 2000
+            if spans:
+                row["emphasis"] = spans
+            if region:
+                row["region"] = region[0]
+                if english and region[0] in ("thought", "letter") and row["style"] == "neutral":
+                    row["style"] = "soft"
+        result.append(row)
+    region_gaps(result)
+    if not english:
+        return result
+    speakers = turn_speakers(result)
+    styles = carried_styles(result, speakers) if continuity else [row["style"] for row in result]
+    for row, speaker, style in zip(result, speakers, styles):
+        row["style"] = style
+        if speaker and row["role"] == "dialogue":
+            row["speaker"] = speaker
     return result
+
+
+def book_rows(tasks: list[tuple[int, ExtractedChapter]], language: str = "English",
+              *, continuity: bool = False) -> list[dict]:
+    """Generate chapter-scoped anchors from the actual extraction, excluding credits."""
+    english = language.lower().split("-")[0] in ("english", "en", "eng")
+    return [row for num, chapter in tasks for row in _chapter_rows(num, chapter, english, continuity)]
 
 
 def validate_book(tasks: list[tuple[int, ExtractedChapter]], edits: list[dict],
@@ -109,7 +127,13 @@ def validate_book(tasks: list[tuple[int, ExtractedChapter]], edits: list[dict],
     if not expected:
         raise ValueError("No spoken paragraphs in selected chapters")
     for row, edit in zip(validate_rows(expected, selected), selected):
-        if edit.get("role", row["role"]) != row["role"]:
+        # Scripts exported before more speaking verbs were known call some of these lines narration.
+        # Only a tag before the quote could have read as narration then.
+        older = (row["role"] == "dialogue" and edit.get("role") == "narration"
+                 and not row["text"].startswith(('"', "“", "‘", "'")))
+        if older:
+            row["role"] = "narration"
+        elif edit.get("role", row["role"]) != row["role"]:
             raise ValueError(f"Cannot change source role at {row['id']}")
         for key in ("locked", "character_id"):
             if key in edit:
@@ -122,11 +146,11 @@ def validate_book(tasks: list[tuple[int, ExtractedChapter]], edits: list[dict],
 
 
 def script_rows(tasks: list[tuple[int, ExtractedChapter]], edits: list[dict] | None,
-                language: str = "English", *, partial: bool = False) -> list[dict]:
+                language: str = "English", *, partial: bool = False, continuity: bool = False) -> list[dict]:
     """Rows to export for review: the edited ones, and fresh ones for chapters without edits."""
     reviewed = {} if edits is None else validate_book(tasks, edits, language, partial=partial)
     return [row for num, chapter in tasks
-            for row in reviewed.get(num) or book_rows([(num, chapter)], language)]
+            for row in reviewed.get(num) or book_rows([(num, chapter)], language, continuity=continuity)]
 
 
 def plan_rows(rows: list[dict], config: AudiobookConfig) -> list[NarratedChunk]:
@@ -147,13 +171,13 @@ def plan_rows(rows: list[dict], config: AudiobookConfig) -> list[NarratedChunk]:
             raise ValueError(f"No speech left for row {row['id']}")
         for piece in pieces:
             result.append(NarratedChunk(
-                **vars(piece), row_id=row["id"], display=row["text"], style=row["style"],
+                **{**vars(piece), "region": row.get("region", "")}, row_id=row["id"], display=row["text"], style=row["style"],
                 takes=row.get("takes", 1), take=row.get("take"), reviewed=config.narration_script is not None,
             ))
         gap = row["pause_after_ms"] / 1000
         if config.narration_script is None and not config.narration_pacing:
             gap = config.para_pause
-        result[-1] = replace(result[-1], pause_after=gap)
+        result[-1] = replace(result[-1], pause_after=gap, scene_end=row["pause_after_ms"] >= 2000)
     if result and config.narration_script is None:
         result[-1] = replace(result[-1], pause_after=config.pause)
     return result

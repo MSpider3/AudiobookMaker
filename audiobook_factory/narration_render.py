@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .config import AudiobookConfig, validate
 from .narration_delivery import delivery_scope, stresses_words, with_emphasis
-from .narration_rules import STYLES
+from .narration_rules import REGIONS, STYLES
 from .narration_plan import plan_file
 from .voice_palette import palette_file, sidecar_words
 
@@ -37,9 +37,11 @@ def validate_rows(rows: list[dict], edits: list[dict]) -> list[dict]:
     for row, edit in zip(rows, edits):
         if not isinstance(edit, dict) or any(edit.get(k) != row[k] for k in ("id", "text")):
             raise ValueError(f"Script differs from source at {row['id']}")
-        for key in ("style", "pause_after_ms", "takes", "take", "spoken_text", "speaker"):
+        for key in ("style", "pause_after_ms", "takes", "take", "spoken_text", "speaker", "region"):
             if key in edit:
                 row[key] = edit[key]
+        if "region" in edit and edit["region"] not in REGIONS:
+            raise ValueError(f"Invalid region at {row['id']}")
         if row["style"] not in STYLES or not isinstance(row.get("speaker", ""), str):
             raise ValueError(f"Invalid direction at {row['id']}")
         for key, low, high in (("pause_after_ms", 0, 10000), ("takes", 1, 3),
@@ -74,7 +76,7 @@ def _fingerprint(config: AudiobookConfig) -> str:
     voice = replace(config, narration_script=None, narration_dictionary=[], contextual_pronunciation=False)
     settings = asdict(voice)
     # Newer settings that change no sound here (the palette recording is voice_file by now): old takes stay valid.
-    for name in ("voice_palette", "review_report"):
+    for name in ("voice_palette", "review_report", "emotional_continuity"):
         settings.pop(name)
     digest = sha256(json.dumps(settings, sort_keys=True).encode())
     for name in (config.voice_file, config.voice_preset, config.tts_options.get("emo_audio_prompt")):

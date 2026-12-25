@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import re
 
-from audiobook_factory.config import OUTPUT_PRESETS, QUALITY_PRESETS
+from audiobook_factory.config import NARRATION_MODES, OUTPUT_PRESETS, QUALITY_PRESETS
 
 
 _PREVIEW_DEFAULT_MINUTES: float = 4.0
@@ -249,6 +249,13 @@ def _build_parser(epilog: str | None = None) -> argparse.ArgumentParser:
     nar.add_argument("--preset", choices=list(QUALITY_PRESETS), default=None,
                      help="Quality preset; your own flags win over it. "
                           + "; ".join(f"{n}: {d['description']}" for n, d in QUALITY_PRESETS.items()))
+    nar.add_argument("--narration-mode", choices=list(NARRATION_MODES), default=None,
+                     help="Reading style; your own flags win over it. "
+                          + "; ".join(f"{n}: {d['description']}" for n, d in NARRATION_MODES.items()))
+    nar.add_argument("--narration-pacing", action=argparse.BooleanOptionalAction,
+                     help="Pauses that follow the text: paragraphs, scene breaks and dialogue.")
+    nar.add_argument("--emotional-continuity", action=argparse.BooleanOptionalAction,
+                     help="Carry a speaker's mood over their next lines.")
     nar.add_argument("--output-preset", choices=list(OUTPUT_PRESETS), default=None,
                      help="Output format preset; your own flags win over it. "
                           + "; ".join(f"{n}: {d['description']}" for n, d in OUTPUT_PRESETS.items()))

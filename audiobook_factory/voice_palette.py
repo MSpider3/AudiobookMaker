@@ -104,9 +104,9 @@ def line_references(config: AudiobookConfig, chunks: list) -> list[tuple[str, st
     if chunks and getattr(chunks[0], "reviewed", False):
         styles = [chunk.style for chunk in chunks]
     else:
-        from .narration_continuity import dialogue_styles
+        from .narration_continuity import chunk_styles
 
-        styles = dialogue_styles([c.text for c in chunks], [c.paragraph_end for c in chunks])
+        styles = chunk_styles(chunks, config.emotional_continuity)
     folder = Path(config.voice_palette)
     loaded: dict[Path, tuple[str, str, bytes]] = {}
     result = []

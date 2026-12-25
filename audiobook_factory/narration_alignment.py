@@ -129,8 +129,8 @@ def remap_spans(
 def align_cues(
     source: str,
     spoken: list[str],
-    cues: dict[str, tuple[str, list[tuple[int, int]]]],
-) -> dict[str, tuple[str, list[tuple[int, int]]]]:
+    cues: dict[str, tuple],
+) -> dict[str, tuple]:
     """Project source cues by paragraph order without rerunning pronunciation regexes."""
     from .narration_plan import plan
 
@@ -144,9 +144,9 @@ def align_cues(
     for i, (old, new) in enumerate(zip(original, spoken)):
         if old not in cues or source_counts[old] != 1 or target_counts[new] != 1:
             continue
-        following, spans = cues[old]
+        following, spans, *region = cues[old]
         next_text = ""
         if following and i + 1 < len(original) and original[i + 1] == following:
             next_text = spoken[i + 1]
-        result[new] = (next_text, remap_spans(old, new, spans))
+        result[new] = (next_text, remap_spans(old, new, spans), *region)
     return result

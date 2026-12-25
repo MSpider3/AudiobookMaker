@@ -11,11 +11,12 @@ from pathlib import Path
 from typing import TypedDict
 
 from .narration_rules import classify
-from .narration_timing import target_gap_ms
+from .narration_timing import region_gaps, target_gap_ms
 
 
 class _MarkupFields(TypedDict, total=False):
     emphasis: list[tuple[int, int]]
+    region: str
 
 
 class Segment(_MarkupFields):
@@ -30,7 +31,7 @@ class Segment(_MarkupFields):
 
 def plan(text: str) -> list[Segment]:
     """Keep paragraph content intact and attach scene gaps to preceding speech."""
-    return _plan_blocks((part.strip(), None) for part in re.split(r"\r?\n(?:[ \t]*\r?\n)+", text))
+    return _plan_blocks((part.strip(), None, None) for part in re.split(r"\r?\n(?:[ \t]*\r?\n)+", text))
 
 
 def plan_html(markup: str) -> list[Segment]:
@@ -58,16 +59,16 @@ def plan_file(source: Path) -> list[Segment]:
 
 
 def _plan_blocks(
-    blocks: Iterable[tuple[str, list[tuple[int, int]] | None]],
+    blocks: Iterable[tuple[str, list[tuple[int, int]] | None, str | None]],
 ) -> list[Segment]:
     counts: Counter[str] = Counter()
     rows: list[Segment] = []
-    for paragraph, emphasis in blocks:
+    for paragraph, emphasis, region in blocks:
         if not paragraph:
             continue
         role, style = classify(paragraph)
         if rows and rows[-1]["pause_after_ms"] == 0:
-            rows[-1]["pause_after_ms"] = target_gap_ms(rows[-1]["role"], role)
+            rows[-1]["pause_after_ms"] = target_gap_ms(rows[-1]["role"], role, rows[-1]["text"], paragraph)
         if role == "scene_break":
             continue
         digest = sha256(paragraph.encode()).hexdigest()[:24]
@@ -76,6 +77,11 @@ def _plan_blocks(
                             role=role, style=style, pause_after_ms=0))
         if emphasis is not None:
             rows[-1]["emphasis"] = emphasis
+        if region:
+            rows[-1]["region"] = region
+            if region in ("thought", "letter") and style == "neutral":
+                rows[-1]["style"] = "soft"
+    region_gaps(rows)
     return rows
 
 

@@ -87,11 +87,10 @@ def _non_default_ui(tmp_path, **overrides) -> dict:
         "use_narration_script": True, "narration_file": None,
         "narration_settings": {
             "narration_script": [{"chapter": 2, "id": "2:example", "text": "Hale spoke."}],
-            "narration_pacing": True,
-            "contextual_pronunciation": True,
             "narration_dictionary": [{"term": "Hale", "locale": "en", "rendering": "Hayl", "source": "book",
                                       "approved": True, "locked": True, "confidence": 1}],
         },
+        "narration_pacing": True, "contextual_pronunciation": True, "emotional_continuity": True,
     }
     ui.update(overrides)
     assert set(ui) == set(form._UI_KEYS)

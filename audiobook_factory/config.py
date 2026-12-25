@@ -121,6 +121,31 @@ OUTPUT_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
+# How the book is read, same shape again. The engine's own per-line delivery
+# (a tts_options entry, not a field) goes with the DIRECTED_NARRATION_MODES:
+# see narration_delivery.mode_tts_options.
+NARRATION_MODES: dict[str, dict[str, Any]] = {
+    "classic": {
+        "description": "Plain reading, as before.",
+        "settings": {"narration_pacing": False, "contextual_pronunciation": False, "emotional_continuity": False},
+    },
+    "natural": {
+        "description": "Pauses that follow the text, and clear English words said the right way.",
+        "settings": {"narration_pacing": True, "contextual_pronunciation": True, "emotional_continuity": False},
+    },
+    "expressive": {
+        "description": "Natural, plus mood carried over lines and the engine's own delivery of dialogue.",
+        "settings": {"narration_pacing": True, "contextual_pronunciation": True, "emotional_continuity": True},
+    },
+    "studio": {
+        "description": "Expressive, plus a Whisper transcript check and a review report. Slowest.",
+        "settings": {"narration_pacing": True, "contextual_pronunciation": True, "emotional_continuity": True,
+                     "verify_chunks": "asr", "review_report": True},
+    },
+}
+DIRECTED_NARRATION_MODES: frozenset[str] = frozenset({"expressive", "studio"})
+
+
 def apply_preset(
     name: str, settings: dict, explicit: set[str] | None = None,
     presets: dict[str, dict[str, Any]] = QUALITY_PRESETS,
@@ -248,6 +273,7 @@ class AudiobookConfig:
     # ── Narration quality ─────────────────────────────────────────────────────
     pack_sentences:           bool  = True     # Speak a paragraph's sentences together (up to max_len) for natural prosody
     narration_pacing:         bool  = False    # Apply context-aware narration pauses
+    emotional_continuity:     bool  = False    # Carry a speaker's mood over the next lines
     normalize_speech_text:    bool  = True     # Rewrite numerals, currency, dates, abbreviations into speakable form
     verify_chunks:            str   = "duration"  # "off" | "duration" | "asr" — check each chunk and re-synthesize failures
     verify_max_retries:       int   = 2        # Re-synthesis attempts for a chunk that fails verification
@@ -373,7 +399,7 @@ def validate(config: AudiobookConfig) -> None:
     """
     if getattr(config, "narration_script", None) is not None and not isinstance(config.narration_script, list):
         raise ValueError("narration_script must be a list of reviewed rows")
-    for name in ("contextual_pronunciation", "narration_pacing"):
+    for name in ("contextual_pronunciation", "narration_pacing", "emotional_continuity"):
         if type(getattr(config, name, False)) is not bool:
             raise ValueError(f"{name} must be a boolean")
     if getattr(config, "narration_dictionary", []) != []:

@@ -65,7 +65,8 @@ def on_export_narration_script(
         return message, gr.update(value=None), gr.update()
     tasks = _narration_tasks(chapters)
     try:
-        rows = script_rows(tasks, form._reviewed_script(ui), language, partial=not shared._file_path(ui.get("narration_file")))
+        rows = script_rows(tasks, form._reviewed_script(ui), language, partial=not shared._file_path(ui.get("narration_file")),
+                           continuity=bool(ui.get("emotional_continuity")))
         if not rows:
             raise ValueError("No spoken paragraphs in the selected chapters.")
         download = shared._temp_file("narration.jsonl")

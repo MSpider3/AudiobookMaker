@@ -143,6 +143,8 @@ class SpeechChunk:
         sentence-level timing inside a multi-sentence chunk.
     paragraph_end : bool
         True when this chunk closes a paragraph.
+    scene_end : bool
+        True when a scene break follows; set with narration pacing on or off.
     """
 
     text: str
@@ -150,6 +152,36 @@ class SpeechChunk:
     sentences: tuple[str, ...] = field(default_factory=tuple)
     paragraph_end: bool = False
     emphasis: tuple[tuple[int, int], ...] = ()
+    region: str = ""
+    scene_end: bool = False
+
+
+def _scene_ends(paragraphs: list[str], cues: dict | None, source_text: str | None, text: str) -> list[bool]:
+    """Per paragraph, whether a star divider or an extracted scene cue follows it."""
+    from audiobook_factory.narration_rules import classify
+
+    stripped = [paragraph.strip() for paragraph in paragraphs]
+    spoken = [p for p in stripped if p and classify(p)[0] != "scene_break"]
+    if cues and source_text is not None and source_text != text:
+        from audiobook_factory.narration_alignment import align_cues
+
+        cues = align_cues(source_text, spoken, cues)
+    counts = Counter(spoken)
+    ends = [False] * len(paragraphs)
+    previous = None
+    for index, paragraph in enumerate(stripped):
+        if not paragraph:
+            continue
+        if classify(paragraph)[0] == "scene_break":
+            if previous is not None:
+                ends[previous] = True
+            continue
+        if cues and previous is not None:
+            before = stripped[previous]
+            if counts[before] == 1 and before in cues and cues[before][0] == paragraph:
+                ends[previous] = True
+        previous = index
+    return ends
 
 
 def _rejoin_dialogue_tags(sentences: list[str], max_len: int) -> list[str]:
@@ -239,11 +271,13 @@ def plan_chunks(
     max_len = max(1, int(max_len))
     # Each paragraph with the limit that suits its script.
     counts: Counter[str] = Counter()
-    paragraphs: list[tuple[list[str], int, float, str]] = []
+    regions: dict[str, str] = {}
+    paragraphs: list[tuple[list[str], int, float, str, bool]] = []
 
     if text and text.strip():
         if narration_pacing:
             from audiobook_factory.narration_plan import plan
+            from audiobook_factory.narration_timing import region_gaps
 
             rows = plan(text)
             if narration_cues and source_text is not None and source_text != text:
@@ -256,14 +290,22 @@ def plan_chunks(
                     key = row["text"]
                     if counts[key] == 1 and key in narration_cues and narration_cues[key][0] == following["text"]:
                         row["pause_after_ms"] = 2000
-            blocks = ((row["text"], row["pause_after_ms"] / 1000) for row in rows)
+                for row in rows:
+                    cue = narration_cues.get(row["text"], ())
+                    if counts[row["text"]] == 1 and len(cue) > 2:
+                        row["region"] = cue[2]
+                        regions[row["text"]] = cue[2]
+                region_gaps(rows)
+            blocks = ((row["text"], row["pause_after_ms"] / 1000, row["pause_after_ms"] >= 2000) for row in rows)
         else:
-            blocks = ((paragraph, para_pause) for paragraph in text.split("\n\n"))
-        for paragraph, gap in blocks:
+            raw = text.split("\n\n")
+            ends = _scene_ends(raw, narration_cues, source_text, text)
+            blocks = ((paragraph, para_pause, end) for paragraph, end in zip(raw, ends))
+        for paragraph, gap, scene_end in blocks:
             limit = char_limit(paragraph, max_len)
             pieces = smart_sentence_splitter(paragraph, limit)
             if pieces:
-                paragraphs.append((pieces, limit, gap, paragraph))
+                paragraphs.append((pieces, limit, gap, paragraph, scene_end))
     else:
         # No paragraph structure survives in a flat sentence list, so it is
         # read as one paragraph rather than pausing long after every line.
@@ -273,12 +315,13 @@ def plan_chunks(
             if sentence and sentence.strip():
                 flat.extend(smart_sentence_splitter(sentence, limit))
         if flat:
-            paragraphs.append((flat, limit, para_pause, ""))
+            paragraphs.append((flat, limit, para_pause, "", False))
 
     chunks: list[SpeechChunk] = []
-    for pieces, limit, gap, paragraph in paragraphs:
+    for pieces, limit, gap, paragraph, scene_end in paragraphs:
         offset = 0
         spans = ()
+        region = regions.get(paragraph, "")
         if narration_pacing and narration_cues and paragraph in narration_cues and counts[paragraph] == 1:
             spans = narration_cues[paragraph][1]
         pieces = _rejoin_dialogue_tags(pieces, limit)
@@ -305,9 +348,11 @@ def plan_chunks(
             chunks.append(SpeechChunk(
                 text=spoken,
                 emphasis=emphasis,
+                region=region,
                 pause_after=float(gap if last else pause),
                 sentences=group,
                 paragraph_end=last,
+                scene_end=last and scene_end,
             ))
 
     if chunks:

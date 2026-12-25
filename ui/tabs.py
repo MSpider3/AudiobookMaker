@@ -9,7 +9,8 @@ from typing import Any
 import gradio as gr  # type: ignore
 
 from audiobook_factory import voice_palette
-from audiobook_factory.config import OUTPUT_PRESETS, QUALITY_PRESETS
+from audiobook_factory.config import NARRATION_MODES, OUTPUT_PRESETS, QUALITY_PRESETS
+from audiobook_factory.narration_delivery import direction_option
 from ui import engines, form, handlers, results, shared, voice_clip
 
 _FORMAT_GUIDE: str = """
@@ -320,6 +321,11 @@ def voice_studio_tab(C: dict[str, Any], d: SimpleNamespace, w: SimpleNamespace, 
                         outputs=[C["tts_options"]],
                         show_progress="hidden",
                     )
+                    if option.key == direction_option(key):
+                        # .input is a hand change only: the reading style no longer describes it.
+                        component.input(
+                            lambda: handlers._PRESET_CUSTOM, outputs=[C["narration_mode"]], show_progress="hidden",
+                        )
 
         gr.Markdown("### 4 · Voice test")
         w.test_text = gr.Textbox(label="Test text", value=shared._DEFAULT_TEST_TEXT, lines=3)
@@ -340,6 +346,30 @@ def advanced_tab(C: dict[str, Any], d: SimpleNamespace) -> None:
             value=handlers._PRESET_CUSTOM,
             info="Fills the chunk check and retry controls below; you can still change them.",
         )
+
+        gr.Markdown("### Reading style")
+        C["narration_mode"] = gr.Dropdown(
+            label="Reading style",
+            choices=[(f"{n}: {p['description']}", n) for n, p in NARRATION_MODES.items()]
+            + [("Custom", handlers._PRESET_CUSTOM)],
+            value=handlers._PRESET_CUSTOM,
+            info="Sets the three boxes below and the engine's dialogue delivery. Studio also turns on the "
+                 "Whisper check and the review report; other styles leave those as they are.",
+        )
+        C["reading_note"] = gr.Markdown("")
+        with gr.Row():
+            C["narration_pacing"] = gr.Checkbox(
+                label="Narration pacing", value=d.base.narration_pacing,
+                info="Pauses that follow the text: paragraphs, scene breaks and dialogue.",
+            )
+            C["contextual_pronunciation"] = gr.Checkbox(
+                label="Contextual pronunciation", value=d.base.contextual_pronunciation,
+                info="Says clear English cases such as 'read' and 'lead' the right way.",
+            )
+            C["emotional_continuity"] = gr.Checkbox(
+                label="Mood continuity", value=d.base.emotional_continuity,
+                info="Carries a speaker's mood over their next lines.",
+            )
 
         gr.Markdown("### Narration")
         with gr.Row():

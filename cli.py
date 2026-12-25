@@ -619,7 +619,8 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         path = os.path.abspath(os.path.expanduser(export_script))
         try:
             rows = script_rows(numbered, cfg.narration_script, cfg.language,
-                               partial=not getattr(args, "narration_script", None))
+                               partial=not getattr(args, "narration_script", None),
+                               continuity=cfg.emotional_continuity)
             with open(path, "x", encoding="utf-8") as fh:
                 for row in rows:
                     fh.write(json.dumps(row, ensure_ascii=False) + "\n")

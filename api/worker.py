@@ -22,6 +22,7 @@ from audiobook_factory.config import QUALITY_PRESETS, apply_preset, validate
 from audiobook_factory.pipeline import AudiobookConfig, CancelToken, run_pipeline
 from audiobook_factory.book_metadata import looks_like_image
 from audiobook_factory.utils import is_inside as _is_inside
+from audiobook_factory.narration_rules import REGIONS
 from audiobook_factory.text_extractor import ExtractedChapter
 
 logger = logging.getLogger(__name__)
@@ -125,12 +126,13 @@ def prepare_chapters(raw: list[dict]) -> list[ExtractedChapter]:
         if not isinstance(cues, dict):
             raise ConfigError("invalid_config", "Expected a narration cue map", "narration_cues")
         for text, cue in cues.items():
-            if (not isinstance(cue, (list, tuple)) or len(cue) != 2 or not isinstance(cue[0], str)
+            if (not isinstance(cue, (list, tuple)) or len(cue) not in (2, 3) or not isinstance(cue[0], str)
+                    or (len(cue) == 3 and cue[2] not in REGIONS)
                     or not isinstance(cue[1], list) or any(
                         not isinstance(span, (list, tuple)) or len(span) != 2
                         or not all(type(n) is int for n in span) or not 0 <= span[0] < span[1] <= len(text)
                         for span in cue[1])):
-                raise ConfigError("invalid_config", "Invalid scene or emphasis cue", "narration_cues")
+                raise ConfigError("invalid_config", "Invalid scene, emphasis or region cue", "narration_cues")
         chapters.append(ExtractedChapter(
             num=ch.get("num", index), title=ch.get("title", ""), text=ch.get("text", ""),
             sentences=ch.get("sentences", []), narration_cues=cues,

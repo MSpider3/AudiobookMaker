@@ -76,7 +76,7 @@ _BOOK_TAG_KEYS: tuple[str, ...] = (
 )
 _PER_BOOK_TAG_KEYS: tuple[str, ...] = ("series", "series_index", "year", "description")
 _RESTORED_NARRATION_FIELDS: tuple[str, ...] = (
-    "narration_script", "narration_pacing", "contextual_pronunciation", "narration_dictionary",
+    "narration_script", "narration_dictionary",
 )
 _UI_KEYS: tuple[str, ...] = (
     # Book
@@ -100,6 +100,7 @@ _UI_KEYS: tuple[str, ...] = (
     "regen_missing", "resume_incomplete_chunks",
     "pronunciation_file", "pronunciation_table",
     "use_narration_script", "narration_file", "narration_settings",
+    "narration_pacing", "contextual_pronunciation", "emotional_continuity",
 )
 
 # AudiobookConfig fields that deliberately have no control. Every other field
@@ -283,8 +284,9 @@ def _build_config(
         verify_min_voice_similarity=shared._num(ui.get("verify_min_voice_similarity"), base.verify_min_voice_similarity),
         pronunciation_map=_merge_pronunciation(ui.get("pronunciation_file"), ui.get("pronunciation_table")),
         narration_script=_reviewed_script(ui),
-        narration_pacing=narration.get("narration_pacing", base.narration_pacing),
-        contextual_pronunciation=narration.get("contextual_pronunciation", base.contextual_pronunciation),
+        narration_pacing=bool(get("narration_pacing")),
+        contextual_pronunciation=bool(get("contextual_pronunciation")),
+        emotional_continuity=bool(get("emotional_continuity")),
         narration_dictionary=narration.get("narration_dictionary", base.narration_dictionary),
     )
     validate(cfg)   # the same checks as the CLI and the API; the controls keep values in range

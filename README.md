@@ -473,6 +473,8 @@ python cli.py generation_progress.json --force-reprocess
 | `--ocr` | Also read text inside pictures and scanned pages (EPUB, PDF). Needs EasyOCR; off by default and slower. It only works when the book is read from the file: a JSON that already holds chapter text is used as it is. Pass it again when you resume a `--book` run that has no saved chapter text. |
 | `--book-credits` / `--retail-check` | Spoken opening and closing credits / write the ACX-style retail report. |
 | `--review-report` | Write `<Book> - review.html`: failures, places to listen to and final file levels. |
+| `--narration-mode` | [Reading style](docs/narration-preview.md#reading-styles): `classic`, `natural`, `expressive` or `studio`. Your own flags win. |
+| `--narration-pacing`, `--emotional-continuity` | Pauses that follow the text / carry a speaker's mood over their next lines (`--no-…` turns a saved one off). |
 | `--output-preset` | Ready-made output settings: `phone`, `natural`, `archive` or `retail`. Your own flags win. |
 | `--abs-library-dir` | Also place the finished book in this Audiobookshelf library as `Author/Series/Title`. |
 | `--gpu-count`, `--batch-size` | GPUs to use and chunks per batch (0 = automatic). |
@@ -680,6 +682,10 @@ python -m audiobook_factory.review_report audiobook_output/MyBook
 ```
 
 The page is also written when you stop a run, so it covers what is finished. Times come from the subtitle files, so keep LRC, SRT or WebVTT on. A line with no clear match has no time. Unusual-sound lines are found only while the kept chunks still exist (before "Finish book"). The page never changes audio or progress files.
+
+### 📖 Reading styles
+
+Pick **Reading style** on the Advanced tab, or use `--narration-mode`: `classic` (plain, the default behaviour), `natural` (pacing and pronunciation), `expressive` (adds mood and dialogue delivery) or `studio` (adds the Whisper check and review report). See the [table of what each one turns on](docs/narration-preview.md#reading-styles).
 
 ### 🎛️ Output presets
 

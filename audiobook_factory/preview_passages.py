@@ -34,7 +34,7 @@ _HARD: re.Pattern[str] = re.compile(r"\d|\b(?:Mr|Mrs|Dr|Prof|St|Capt|Col|Gen|Lt|
 _NAME: re.Pattern[str] = re.compile(r"(?<=[a-z,;] )[A-Z][a-z]{2,}")
 # Row values a reviewer may have set; the address (chapter, id, text, role) is rebuilt.
 _CARRIED: tuple[str, ...] = (
-    "style", "speaker", "character_id", "locked", "spoken_text", "pause_after_ms", "take", "takes",
+    "style", "speaker", "character_id", "locked", "spoken_text", "pause_after_ms", "take", "takes", "region",
 )
 
 
@@ -186,7 +186,8 @@ def _preview_chapter(number: int, passage: Passage, source: ExtractedChapter,
 def preview_book(tasks: list[tuple[int, ExtractedChapter]], config: AudiobookConfig,
                  minutes: float) -> tuple[list[ExtractedChapter], list[dict] | None, list[Passage]]:
     """The preview's chapters, its narration script (None for a classic book) and what was picked."""
-    rows = script_rows(tasks, config.narration_script, config.language, partial=True)
+    rows = script_rows(tasks, config.narration_script, config.language, partial=True,
+                       continuity=config.emotional_continuity)
     passages = pick_passages(tasks, rows, minutes * 60, config.speed, config.language)
     reviewed = {row["chapter"] for row in config.narration_script or []}
     sources = dict(tasks)

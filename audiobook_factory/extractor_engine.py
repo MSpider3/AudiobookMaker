@@ -869,7 +869,8 @@ class DocumentIngestor:
         if not normalized.strip():
             return None
         cues = {}
-        if any(re.search(r"<(?:hr|em|strong|b|i)\b|\*\s*\*\s*\*", frag, re.I)
+        if any(re.search(r"<(?:hr|em|strong|b|i|blockquote)\b|\*\s*\*\s*\*"
+                         r"|(?:class|epub:type|role)=[^>]*(?:epigraph|poem|poetry|verse|stanza|letter)", frag, re.I)
                for _, frag in section.parts):
             from audiobook_factory.narration_source import extract_cues
 

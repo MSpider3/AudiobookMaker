@@ -19,29 +19,92 @@ _CLAUSE_END = re.compile("".join(rf"(?<!\b{title})" for title in _TITLES) + r"\.
 _QUOTE = re.compile(
     r'"[^"\n]+"|“[^”\n]+”|‘[^\n]+?’(?!\w)|(?<!\w)\'[^\n]+?\'(?!\w)'
 )
-_ATTRIBUTION = re.compile(
-    r"\b(said|asked|answered|replied|whispered|murmured|muttered|"
-    r"snapped|hissed|growled|shouted|yelled|cried)\b",
+# The one list of speaking verbs. A style verb also says how the line is spoken.
+_STYLE = {
+    "whispered": "soft", "murmured": "soft", "muttered": "soft", "breathed": "soft", "sighed": "soft",
+    "hissed": "tense", "begged": "tense", "pleaded": "tense", "sobbed": "tense", "stammered": "tense",
+    "stuttered": "tense", "warned": "tense", "demanded": "tense", "urged": "tense", "sneered": "tense",
+    "snapped": "angry", "growled": "angry", "snarled": "angry", "barked": "angry", "roared": "angry",
+    "shouted": "projected", "yelled": "projected", "cried": "projected", "screamed": "projected",
+    "bellowed": "projected", "called": "projected",
+}
+# Verbs that only say who spoke.
+_PLAIN = (
+    "said", "asked", "answered", "replied", "told", "added", "continued", "went on", "remarked",
+    "explained", "observed", "noted", "agreed", "admitted", "announced", "repeated", "declared",
+    "insisted", "suggested", "offered", "began", "finished", "wondered", "responded", "informed",
+)
+_ATTRIBUTION = re.compile(rf"\b({'|'.join((*_PLAIN, *_STYLE))})\b", re.IGNORECASE)
+_PHRASES = {
+    "angry": r"angrily|furiously|savagely|in a rage|through (?:gritted|clenched) teeth",
+    "soft": r"softly|quietly|gently|in a (?:low|soft|quiet|small|hushed) voice|in a whisper"
+            r"|under (?:his|her|their) breath",
+    "tense": r"nervously|anxiously|urgently|tensely|fearfully|desperately",
+    "projected": r"loudly|at the top of (?:his|her|their) (?:voice|lungs)",
+}
+_PHRASE = "|".join(f"(?P<{style}>{words})" for style, words in _PHRASES.items())
+# A manner phrase right beside the verb: "angrily said", "said Ada softly".
+_MANNER_BEFORE = re.compile(rf"\b(?:{_PHRASE})\s+$", re.IGNORECASE)
+_MANNER_AFTER = re.compile(
+    r"(?:\s+(?:he|she|they|him|her|them|the \w+|(?:to|at) \w+|(?-i:[A-Z])[\w'’-]*)){0,2}"
+    rf"\s*,?\s*\b(?:{_PHRASE})(?=\s*(?:$|[,:—–]|(?:and|as|to)\b))",
     re.IGNORECASE,
 )
+_MANNER = re.compile(rf",?\s*\b(?:{_PHRASE})\b", re.IGNORECASE)
+REGIONS = ("quote", "poem", "letter", "epigraph", "thought")
 _NEGATION = re.compile(
     r"\b(?:not|never|no|hardly|barely)\b|n['’]t\b", re.IGNORECASE
 )
 # A verb taking an object is an action; one in a subordinate clause reports other speech.
 _OBJECT = re.compile(r"\s+(?:a|an|his|their|its|my|your|our)\b", re.IGNORECASE)
-_SUBORDINATE = re.compile(r"\b(?:as|why|when|while|because|how|if|that|after|before|until)\b[^,]*$", re.IGNORECASE)
+_SUBORDINATE = re.compile(
+    r"\b(?:as|why|when|while|because|how|if|that|after|before|until|what|which|who|where)\b[^,]*$",
+    re.IGNORECASE,
+)
 STYLES = ("neutral", "soft", "tense", "angry", "projected")
-_STYLE = {
-    "whispered": "soft",
-    "murmured": "soft",
-    "muttered": "soft",
-    "snapped": "angry",
-    "hissed": "tense",
-    "growled": "angry",
-    "shouted": "projected",
-    "yelled": "projected",
-    "cried": "projected",
-}
+# These verbs are also plain actions: "called her mother", "barked his shin", "breathed deeply".
+_ACTION = re.compile(
+    r"\s+(?:a|an|the|his|her|him|their|them|its|my|me|your|our|us|in|on|for|deeply)\b", re.IGNORECASE
+)
+_ALSO_ACTIONS = frozenset({"called", "breathed", "barked", "demanded", "sighed", "urged", "warned"})
+_NOT_A_PERSON = re.compile(r"\b(?:dog|hound|wind|engine|sea|fire|crowd|thunder|gun|door)s?\s+$", re.IGNORECASE)
+# "He roared with laughter" is not speech; "the man called Smith" is a name.
+_WITH_GLEE = re.compile(r"\s+with\s+(?:\w+\s+)?(?:laughter|joy|delight|mirth)\b", re.IGNORECASE)
+_NAMED_THING = re.compile(
+    r"\b(?:man|boy|girl|woman|lady|child|person|fellow|place|town|village|house|ship|dog|one)\s+$",
+    re.IGNORECASE,
+)
+_PROPER_NAME = re.compile(r"\s+[A-Z]")
+
+
+def _is_action(clause: str, cue: re.Match[str]) -> bool:
+    """Whether the verb is something done, or reports other speech, rather than this line."""
+    verb, before = cue[0].lower(), clause[: cue.start()]
+    if _SUBORDINATE.search(before):
+        return True
+    if verb == "snapped":
+        return bool(_OBJECT.match(clause, cue.end()))
+    if verb in ("roared", "screamed", "sobbed") and _WITH_GLEE.match(clause, cue.end()):
+        return True
+    if verb == "called" and _NAMED_THING.search(before) and _PROPER_NAME.match(clause, cue.end()):
+        return True
+    if verb not in _STYLE or verb in ("whispered", "murmured", "muttered", "shouted", "yelled", "cried"):
+        return False
+    return bool(_NOT_A_PERSON.search(before)
+                or (verb in _ALSO_ACTIONS and _ACTION.match(clause, cue.end())))
+
+
+def _cue_styles(clause: str) -> set[str]:
+    """Styles named by the speaking verbs of one clause and the words beside them."""
+    styles = set()
+    for cue in _ATTRIBUTION.finditer(clause):
+        if _is_action(clause, cue):
+            continue
+        styles.add(_STYLE.get(cue[0].lower()))
+        for manner in (_MANNER_BEFORE.search(clause[: cue.start()]), _MANNER_AFTER.match(clause, cue.end())):
+            if manner:
+                styles.add(manner.lastgroup)
+    return styles - {None}
 
 
 def classify(text: str) -> tuple[str, str]:
@@ -74,17 +137,10 @@ def classify(text: str) -> tuple[str, str]:
     for tag in tags:
         tag = tag.strip(" ,:;—–")
         first_clause = _CLAUSE_END.split(tag, maxsplit=1)[0]
-        if len(first_clause.split()) > 8 or _NEGATION.search(first_clause):
-            continue
-        for cue in _ATTRIBUTION.finditer(first_clause):
-            style = _STYLE.get(cue[0].lower())
-            if (
-                _SUBORDINATE.search(first_clause[: cue.start()])
-                or (cue[0].lower() == "snapped" and _OBJECT.match(first_clause, cue.end()))
-            ):
-                continue
-            if style:
-                styles.add(style)
+        if len(first_clause.split()) <= 8 and not _NEGATION.search(first_clause):
+            styles |= _cue_styles(first_clause)
+    if styles == {"angry", "projected"}:  # "shouted angrily" is anger, out loud
+        styles = {"angry"}
     if len(styles) == 1:
         return "dialogue", styles.pop()
     return "dialogue", "neutral"

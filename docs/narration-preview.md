@@ -11,21 +11,83 @@ python -m audiobook_factory.narration_plan chapter.html > chapter.jsonl
 python -m unittest discover -s tests -p test_narration_plan.py
 ```
 
-Use UTF-8 English text with blank lines between paragraphs. Put chapter headings and `***` scene dividers on their own paragraphs. The preview prints one JSON object per spoken paragraph. It keeps dialogue and attribution together. Whispered, murmured and muttered suggest soft delivery. Snapped, hissed and growled suggest tension. Shouted, yelled and cried suggest projection. Conflicting styles fall back to neutral.
+Use UTF-8 English text with blank lines between paragraphs. Put chapter headings and `***` scene dividers on their own paragraphs. The preview prints one JSON object per spoken paragraph. It keeps dialogue and attribution together. The speaking verbs and words beside them suggest a style (see the table below). Conflicting styles fall back to neutral.
 
 Each ID combines a digest of trimmed text with its occurrence number within this input. Inserting identical paragraphs can renumber duplicates. The pause is a target total gap in milliseconds. A scene divider replaces the normal gap and never becomes speech.
+
+## What the built-in rules read
+
+English only. Anything unclear stays neutral. The rules run without a model. None of this has been judged by a listener on a real engine yet.
+
+| Style | Speaking verbs | Words right beside the verb |
+|---|---|---|
+| soft | whispered, murmured, muttered, breathed, sighed | softly, quietly, gently, in a low/soft/quiet/small/hushed voice, in a whisper, under his breath |
+| tense | hissed, begged, pleaded, sobbed, stammered, stuttered, warned, demanded, urged, sneered | nervously, anxiously, urgently, tensely, fearfully, desperately |
+| angry | snapped, growled, snarled, barked, roared | angrily, furiously, savagely, in a rage, through gritted/clenched teeth |
+| projected | shouted, yelled, cried, screamed, bellowed, called | loudly, at the top of his voice/lungs |
+
+Verbs such as said, asked, told, added, continued, went on, remarked and explained only show who spoke. “Not angrily”, “she called her mother” or “the man who screamed” give no style. Words inside the quotation are never read as instructions. A shout said angrily is angry.
+
+A script exported by an older version still loads. Some of its lines may say `narration` where a new export says `dialogue`.
+
+## Pauses
+
+These apply with narration pacing on, or through a reviewed script.
+
+| Situation | Pause |
+|---|---|
+| Line cut off by a dash inside the quotes | 0.15 s |
+| Two short lines in a row with no “he said” (rapid talk) | 0.2 s |
+| Other dialogue to dialogue | 0.3 s |
+| Ordinary paragraphs, and dialogue to narration | 0.7 s |
+| Line or paragraph trailing off with “...” | 0.2 s more |
+| Into or out of a quoted block | at least 1.0 s |
+| Into or out of a letter, poem or epigraph | at least 1.2 s |
+| After a title | 1.5 s |
+| Scene break | 2.0 s |
+
+## Letters, poems, quoted blocks and thoughts
+
+From HTML and EPUB books the app notes a `region` for each paragraph: `quote` (blockquote), `epigraph`, `poem` (marked as poem or verse, or a blockquote broken into three or more lines), `letter` (marked as letter), and `thought` (italics over a whole sentence or paragraph of more than three words, with nothing in quotation marks). Marking means a class or `epub:type` with that exact word; styling done only in CSS is not seen. A region changes pauses. Thoughts and letters are also read softly when dialogue delivery or voice styles are on, and then only with narration pacing on or through a script. A whole paragraph is read softly even if only one sentence of it is italic.
+
+In a script, `region` is optional. Books extracted before this need fresh extraction.
+
+## Speakers in exported scripts
+
+A line with a clear name beside it gets that `speaker`. In a two-person exchange, later unnamed lines are filled in by turns (A, B, A, B). Filling stops at a scene break, a longer narration paragraph, a third name, or a tag the app cannot read. When unsure, no speaker is written. Check them in the export.
+
+## Mood that carries over (optional)
+
+`emotional_continuity` is off by default. When on, the same speaker’s next line without a cue of its own keeps a little of the mood: after angry or projected it is tense, after tense it is tense, after soft it is soft. The line after that is neutral again. A new cue, a scene break, a new chapter or two narration paragraphs in a row end it. Narration stays neutral. It needs a known speaker, so it does nothing where the app cannot tell who is talking. Scene breaks are seen with narration pacing on or off, from a `***` divider or one noted when the book was extracted. Reviewed script rows are never changed. It works through dialogue delivery or voice styles. A chapter already marked finished is not remade just by turning it on.
 
 ## Markup preview
 
 UTF-8 HTML and XHTML work with the standard library. EPUB uses the existing extractor dependencies and follows linear spine items, skipping navigation. The preview reads source blocks before cleanup. It can include front matter and footnotes. A horizontal rule or standalone star divider sets a two-second scene gap. Each markup row includes emphasis ranges for em, i, strong and b. Each pair indexes normalized row text in Unicode characters, starting at zero and excluding the end. CSS styling is outside this preview.
 
+## Reading styles
+
+One choice sets how the book is read. In the web page, pick **Reading style** on the Advanced tab. On the command line, use `--narration-mode`. The default is today's behaviour.
+
+| Style | Narration pacing | Contextual pronunciation | Mood continuity | Engine's own dialogue delivery | Also |
+|---|---|---|---|---|---|
+| `classic` | off | off | off | off | |
+| `natural` | on | on | off | off | |
+| `expressive` | on | on | on | on | |
+| `studio` | on | on | on | on | Whisper transcript check and review report |
+
+The engine's own delivery is **Emotion source → directed** on IndexTTS, and **Dialogue delivery → directed** on Qwen 1.7B CustomVoice, Fish, Higgs and Kitten 1.7B. It works for English books. With another engine, model or language, the rest of the style still applies and you are told so. An emotion source you set yourself (for example IndexTTS `script`, or your own emotion vector) is kept. `classic` and `natural` turn delivery off only if it was `directed`.
+
+Your own command-line flags win over the style, and the style wins over the saved settings file. The style itself is not saved, only the settings it changed, so a restored progress file shows **Custom**. Only `studio` changes the chunk check and the review report; picking another style afterwards leaves them as they are.
+
+The expressive parts have not been judged by ear as a whole on a real engine. Listen to one chapter first.
+
 ## Opt-in chapter pacing
 
-Set `AudiobookConfig(narration_pacing=True)` or include `"narration_pacing": true` in the settings JSON for a fresh generation. The pipeline applies suggested gaps between surviving paragraphs, in seconds. Existing sentence and final pauses remain configured. See the gap calculation below. Flat sentence lists retain legacy timing.
+Turn narration pacing on with the `natural`, `expressive` or `studio` reading style, the `--narration-pacing` flag, or the **Narration pacing** box on the Advanced tab. From Python or a settings JSON, use `narration_pacing=True` / `"narration_pacing": true`. The pipeline applies suggested gaps between surviving paragraphs, in seconds. Existing sentence and final pauses remain configured. See the gap calculation below. Flat sentence lists retain legacy timing.
 
 ## Extraction and synthesis checkpoint
 
-Fresh EPUB and HTML extraction stores scene transitions and emphasis separately from cleaned chapter text. With narration pacing enabled, a horizontal rule or star divider between matching paragraphs sets a two-second gap. Emphasis ranges are relative to the final speech chunk. The director can use emphasis as context for paragraph delivery. Providers apply delivery at chunk level.
+Fresh EPUB and HTML extraction stores scene transitions and emphasis separately from cleaned chapter text. With narration pacing on (a reading style other than `classic`, `--narration-pacing` or the **Narration pacing** box), a horizontal rule or star divider between matching paragraphs sets a two-second gap. Emphasis ranges are relative to the final speech chunk. The director can use emphasis as context for paragraph delivery. Providers apply delivery at chunk level.
 
 Matching is conservative. The planner aligns source and speech paragraphs in order when the paragraph count stays the same. Scene gaps can survive substitutions on either side. Emphasis follows whole-token expansions and whitespace changes during packing. Duplicate paragraphs, ambiguous edits and changed paragraphs over 500 tokens may lose emphasis. Keep paragraph boundaries intact in pronunciation rules. The pipeline does not reinsert removed content. Existing exports need fresh extraction to recover markup.
 
@@ -156,7 +218,7 @@ The server checks reviewed rows against the selected chapters before queueing. S
 
 ## Experimental IndexTTS dialogue delivery
 
-With IndexTTS selected, choose **Emotion source → directed** or set `tts_options={"emotion_mode": "directed"}`. This is separate from narration pacing. The default remains `auto`. The provider checks each final English synthesis chunk for explicit dialogue tags and applies a native emotion vector without changing the text or speaker reference. No extra emotion classifier is loaded. Other languages, ordinary narration and ambiguous cues retain speaker conditioning.
+With IndexTTS selected, choose **Emotion source → directed** or set `tts_options={"emotion_mode": "directed"}`. This is separate from narration pacing. The `expressive` and `studio` reading styles choose it for you. The default remains `auto`. The provider checks each final English synthesis chunk for explicit dialogue tags and applies a native emotion vector without changing the text or speaker reference. No extra emotion classifier is loaded. Other languages, ordinary narration and ambiguous cues retain speaker conditioning.
 
 Soft delivery uses calm, tense delivery blends a little anger and fear, angry delivery (“snapped”, “growled”) uses 0.8, the value of the vectors in upstream’s own examples, and projected delivery blends anger and surprise. These are experimental approximations. A calm vector does not guarantee a whisper. The whole chunk receives the vector, including attribution. When the chapter planner splits one double-quoted line and its short attribution within a paragraph, it assigns direction before dispatch. A separate attribution stays neutral. Multiple quotations and ambiguous tags fall back to individual chunk analysis. The direction follows each chunk index through secondary splitting and retries. Edited chunks use their own text. A changed direction invalidates the chapter’s speech cache. The emotion strength option controls the blend: at the default 0.65 an angry line is a little under half anger, the rest is the narrator’s own clip. In angry lines, pauses between words are cut to 0.15 seconds, or 0.4 seconds if the line has punctuation inside, because the model tends to stop mid-sentence there. Lines already spoken keep their old sound until you redo them.
 
@@ -178,11 +240,11 @@ Fish Audio S2 Pro, Higgs Audio v3 and Kitten TTS 2 (the 1.7B model) read deliver
 | tense | `[tense]` | read plainly | `[stern]` |
 | stressed word | `[emphasis] word` | no control | `(((word)))` |
 
-Short words in italics or bold are stressed, in neutral lines too. This needs narration pacing on, or a reviewed script; otherwise the italics are not kept. A word that occurs twice in a line stays plain, because the wrong one could be stressed. The tags are added inside the engine, so checks and subtitles never see them. On Higgs a line’s tag replaces the book-wide emotion or style for that line. Fish still removes the book’s own brackets.
+Short words in italics or bold are stressed, in neutral lines too. This needs narration pacing on (a reading style other than `classic`, `--narration-pacing` or the **Narration pacing** box), or a reviewed script; otherwise the italics are not kept. A word that occurs twice in a line stays plain, because the wrong one could be stressed. The tags are added inside the engine, so checks and subtitles never see them. On Higgs a line’s tag replaces the book-wide emotion or style for that line. Fish still removes the book’s own brackets.
 
 ## Accounting for silence in generated speech
 
-With narration pacing enabled, chapter assembly and multi-chunk previews subtract existing trailing and leading silence from each target gap before inserting padding. Reviewed rows use the same gap accounting during full-book generation. For example, 100 ms at the end of one clip and 200 ms at the start of the next leave 400 ms to add for a 700 ms target. Existing gaps longer than the target remain intact.
+With narration pacing on (reading style, `--narration-pacing` or the **Narration pacing** box), chapter assembly and multi-chunk previews subtract existing trailing and leading silence from each target gap before inserting padding. Reviewed rows use the same gap accounting during full-book generation. For example, 100 ms at the end of one clip and 200 ms at the start of the next leave 400 ms to add for a 700 ms target. Existing gaps longer than the target remain intact.
 
 The detector checks up to 600 ms at each edge for samples above 0.00001 in absolute amplitude. It credits at most 500 ms per edge. When both windows are silent it keeps the planned padding. It does not detect room tone or identify breaths. Chapter subtitles and duration estimates use the adjusted gaps. Final chapter padding remains unchanged. The default path skips the extra audio reads.
 

@@ -6,7 +6,7 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
-from .narration_rules import _ATTRIBUTION, _QUOTE, _TITLES, STYLES
+from .narration_rules import _ATTRIBUTION, _MANNER, _QUOTE, _TITLES, STYLES
 
 _SPEAKER: re.Pattern[str] = re.compile(r"[^\W\d_][\w .'’\-]{0,39}")
 _MAX_SPEAKERS: int = 64
@@ -71,7 +71,7 @@ def infer_speaker(text: str, known: Collection[str] = ()) -> str | None:
     for tag in (before.rstrip(" ,:"), after):
         if not tag:
             continue
-        match = _TAG.fullmatch(tag)
+        match = _TAG.fullmatch(_MANNER.sub("", tag))
         if match is None:
             return None
         name = _OPENERS.sub("", match["name_first"] or match["verb_first"])

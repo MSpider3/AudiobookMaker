@@ -80,12 +80,63 @@ _STRESS = {"fish": "[emphasis] {}", "kitten": "((({})))"}
 
 def uses_tags(engine: str, language: str | None) -> bool:
     """Whether *engine* takes delivery tags in its text. The cues are English, like the rules."""
-    return engine in _TAGS and (language or "english").strip().lower() == "english"
+    return engine in _TAGS and (language or "english").strip().lower() in ("english", "en")
 
 
 def stresses_words(engine: str) -> bool:
     """Whether *engine* documents a way to stress one word. Qwen ignored a written request for it."""
     return engine in _STRESS
+
+
+def direction_option(engine: str) -> str | None:
+    """The ``tts_options`` key that turns on *engine*'s own per-line delivery, or None."""
+    if engine == "indextts":
+        return "emotion_mode"
+    return "dialogue_delivery" if engine == "qwen" or engine in _TAGS else None
+
+
+def _can_direct(engine: str, model: str | None, language: str | None) -> bool:
+    """Whether this checkpoint and book language can be directed."""
+    from .tts_providers.registry import provider_info
+
+    if direction_option(engine) is None:
+        return False
+    info = provider_info(engine)
+    model = model if model in info.models else info.default_model
+    if engine == "qwen":
+        from .tts_providers.qwen_provider import supports_dialogue_direction
+        return supports_dialogue_direction(model, language or "English")
+    if engine == "kitten" and model != info.default_model:
+        return False
+    return (language or "english").strip().lower() in ("english", "en")
+
+
+def mode_tts_options(settings: dict, directed: bool) -> tuple[dict, str | None]:
+    """``tts_options`` for a reading style, and a sentence when its delivery part is not applied.
+
+    *settings* holds AudiobookConfig field names. A new dict is returned; the
+    user's other options, and an emotion source they chose, are kept.
+    """
+    from .tts_providers.registry import canonical_name
+
+    engine = canonical_name(settings.get("tts_provider_name") or "qwen")
+    options = dict(settings.get("tts_options") or {})
+    key = direction_option(engine)
+    if not directed:
+        if key and options.get(key) == "directed":
+            del options[key]
+        return options, None
+    if not _can_direct(engine, settings.get("tts_model_name"), settings.get("language")):
+        return options, ("This engine, model or book language has no delivery of its own for single lines; "
+                         "the rest of the reading style still applies.")
+    current = options.get(key) or ""
+    own = current not in ("", "off", "auto", "directed")
+    if engine == "indextts" and current in ("", "auto"):
+        # "auto" already follows a description, vector or clip the user gave.
+        own = any((settings.get("tts_instruct"), options.get("emo_vector"), options.get("emo_audio_prompt")))
+    if own:
+        return options, "Your own emotion setting for this engine is kept."
+    return {**options, key: "directed"}, None
 
 
 def tagged_line(engine: str, text: str, spoken: str) -> str:

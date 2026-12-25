@@ -9,7 +9,7 @@ import re
 from typing import Any, Iterable
 
 from audiobook_factory.config import (
-    _FALSE_WORDS, _TRUE_WORDS, OUTPUT_PRESETS, QUALITY_PRESETS, AudiobookConfig, apply_preset,
+    _FALSE_WORDS, _TRUE_WORDS, DIRECTED_NARRATION_MODES, NARRATION_MODES, OUTPUT_PRESETS, QUALITY_PRESETS, AudiobookConfig, apply_preset,
 )
 from audiobook_factory.progress_io import read_progress_file
 from headless.console import _CliError, _info, _warn
@@ -53,6 +53,9 @@ _VALUE_FLAGS: tuple[tuple[str, str], ...] = (
     ("verify", "verify_chunks"),
     ("min_voice_similarity", "verify_min_voice_similarity"),
     ("footnotes", "footnotes"),
+    ("contextual_pronunciation", "contextual_pronunciation"),
+    ("narration_pacing", "narration_pacing"),
+    ("emotional_continuity", "emotional_continuity"),
 )
 
 # argparse destination → (AudiobookConfig field, value set when the flag is present).
@@ -215,8 +218,6 @@ def _apply_cli_overrides(meta: dict, settings: dict, args: Any) -> None:
         with open(path, encoding="utf-8-sig", errors="replace") as fh:
             settings["voice_transcript"] = fh.read().strip()
 
-    if getattr(args, "contextual_pronunciation", None) is not None:
-        settings["contextual_pronunciation"] = args.contextual_pronunciation
     if getattr(args, "narration_dictionary", None):
         settings["narration_dictionary"] = [
             entry for value in args.narration_dictionary for entry in _read_dictionary(value)
@@ -256,6 +257,19 @@ def _apply_cli_overrides(meta: dict, settings: dict, args: Any) -> None:
         settings["redo_chapters"] = list(args.redo)
 
 
+def _apply_mode_delivery(settings: dict, mode: str | None) -> None:
+    """Sets the engine option of the reading style."""
+    if not mode:
+        return
+    from audiobook_factory.narration_delivery import mode_tts_options
+
+    options, note = mode_tts_options(settings, mode in DIRECTED_NARRATION_MODES)
+    if options or "tts_options" in settings:
+        settings["tts_options"] = options
+    if note:
+        print(_info(f"  ℹ️  {note}"))
+
+
 def _finish_settings(
     meta: dict,
     settings: dict,
@@ -292,7 +306,7 @@ def _finish_settings(
     # Same engine defaults as the UI; keys the user set stay as they are.
     from audiobook_factory.tts_providers.registry import apply_recommended_settings
     chosen = [(getattr(args, dest, None), presets) for dest, presets in
-              (("preset", QUALITY_PRESETS), ("output_preset", OUTPUT_PRESETS))]
+              (("preset", QUALITY_PRESETS), ("output_preset", OUTPUT_PRESETS), ("narration_mode", NARRATION_MODES))]
     if any(name for name, _ in chosen):
         # Over values saved in the JSON, under flags typed now. Before the engine
         # defaults (the two touch different fields).
@@ -302,12 +316,15 @@ def _finish_settings(
             if name:
                 apply_preset(name, settings, flagged, presets)
     apply_recommended_settings(settings["tts_provider_name"], settings, explicit)
-
     pairs = getattr(args, "tts_option", None)
-    if pairs:
-        options = dict(settings.get("tts_options") or {})
-        options.update(_parse_tts_options(settings["tts_provider_name"], list(pairs)))
-        settings["tts_options"] = options
+    typed = _parse_tts_options(settings["tts_provider_name"], list(pairs)) if pairs else {}
+    if typed:
+        settings["tts_options"] = {**(settings.get("tts_options") or {}), **typed}
+    # The style sees what was typed, so it keeps an emotion source given there ...
+    _apply_mode_delivery(settings, getattr(args, "narration_mode", None))
+    if typed:
+        # ... and a typed value still wins over the style.
+        settings["tts_options"] = {**(settings.get("tts_options") or {}), **typed}
 
 
 def _load_config(args: Any, *, fallback_output_dir: bool = False) -> tuple[dict, dict, list[dict], str]:

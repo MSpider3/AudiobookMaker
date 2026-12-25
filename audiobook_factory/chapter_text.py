@@ -17,7 +17,9 @@ from audiobook_factory import voice_palette
 from audiobook_factory.config import AudiobookConfig
 from audiobook_factory.credits import is_credit_entry
 from audiobook_factory import chunk_store
-from audiobook_factory.narration_delivery import Direction, stresses_words, uses_tags, with_emphasis
+from audiobook_factory.narration_delivery import (
+    Direction, direction_option, stresses_words, uses_tags, with_emphasis,
+)
 from audiobook_factory.text_extractor import ExtractedChapter
 from audiobook_factory.progress_io import read_progress_file
 
@@ -105,7 +107,7 @@ def _directed_styles(config: AudiobookConfig, chunks: list) -> list[Direction | 
     from audiobook_factory.tts_providers.registry import canonical_name
 
     name = canonical_name(config.tts_provider_name)
-    if options.get("emotion_mode" if name == "indextts" else "dialogue_delivery") != "directed":
+    if options.get(direction_option(name)) != "directed":
         return None
     if name == "qwen":
         from audiobook_factory.tts_providers.qwen_provider import supports_dialogue_direction
@@ -116,8 +118,8 @@ def _directed_styles(config: AudiobookConfig, chunks: list) -> list[Direction | 
     if chunks and getattr(chunks[0], "reviewed", False):
         styles = [chunk.style for chunk in chunks]
     else:
-        from audiobook_factory.narration_continuity import dialogue_styles
-        styles = dialogue_styles([c.text for c in chunks], [c.paragraph_end for c in chunks])
+        from audiobook_factory.narration_continuity import chunk_styles
+        styles = chunk_styles(chunks, getattr(config, "emotional_continuity", False))
     if stresses_words(name):
         styles = [with_emphasis(style, c.text, c.emphasis) for style, c in zip(styles, chunks)]
     return styles if any(styles) else None
