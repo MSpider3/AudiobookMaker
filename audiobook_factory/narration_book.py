@@ -64,7 +64,8 @@ def _chapter_rows(num: int, chapter: ExtractedChapter, language: str, continuity
     """
     english = language.lower().split("-")[0] in ("english", "en", "eng")
     cued = english or cue_code(language) is not None
-    rows = plan(chapter.text if (chapter.text or "").strip() else " ".join(chapter.sentences or []), language)
+    rows = plan(chapter.text if (chapter.text or "").strip() else " ".join(chapter.sentences or []), language,
+                chapter.narration_cues)
     counts = Counter(r["text"] for r in rows)
     result = []
     for i, source in enumerate(rows):
@@ -74,14 +75,15 @@ def _chapter_rows(num: int, chapter: ExtractedChapter, language: str, continuity
             row["style"] = "neutral"
         cues = chapter.narration_cues
         if counts[text] == 1 and text in cues:
-            following, spans, *region = cues[text]
+            following, spans, *rest = cues[text]
+            region = rest[0] if rest else ""
             if following and i + 1 < len(rows) and rows[i + 1]["text"] == following:
                 row["pause_after_ms"] = 2000
             if spans:
                 row["emphasis"] = spans
             if region:
-                row["region"] = region[0]
-                if cued and region[0] in ("thought", "letter") and row["style"] == "neutral":
+                row["region"] = region
+                if cued and region in ("thought", "letter") and row["style"] == "neutral":
                     row["style"] = "soft"
         result.append(row)
     region_gaps(result)
@@ -160,7 +162,7 @@ def script_rows(tasks: list[tuple[int, ExtractedChapter]], edits: list[dict] | N
             for row in reviewed.get(num) or book_rows([(num, chapter)], language, continuity=continuity)]
 
 
-def plan_rows(rows: list[dict], config: AudiobookConfig) -> list[NarratedChunk]:
+def plan_rows(rows: list[dict], config: AudiobookConfig, cues_by_text: dict | None = None) -> list[NarratedChunk]:
     """Keep row boundaries and reuse the existing engine-aware sentence packer."""
     from .chapter_text import _prepare_speech_text
 
@@ -170,10 +172,12 @@ def plan_rows(rows: list[dict], config: AudiobookConfig) -> list[NarratedChunk]:
             raise ValueError("Use a fixed voice or clone for multiple takes")
         spoken = _prepare_speech_text(row.get("spoken_text", row["text"]), config,
                                       contextual="spoken_text" not in row)
-        cues = {row["text"]: ("", row["emphasis"])} if row.get("emphasis") else None
+        cue = (cues_by_text or {}).get(row["text"], ())
+        dash = cue[3:] if row["role"] == "dialogue" else ()
+        cues = {row["text"]: ("", row.get("emphasis", []), "", *dash)} if row.get("emphasis") or dash else None
         pieces = plan_chunks(spoken, None, config.max_len, config.pause, config.pause,
                              pack_sentences=config.pack_sentences, narration_pacing=bool(cues),
-                             narration_cues=cues, source_text=row["text"])
+                             narration_cues=cues, source_text=row["text"], language=config.language)
         if not pieces:
             raise ValueError(f"No speech left for row {row['id']}")
         for piece in pieces:
@@ -197,7 +201,7 @@ def plan_book(tasks: list[tuple[int, ExtractedChapter]], config: AudiobookConfig
     planned = {num: plan_rows(rows, config) for num, rows in reviewed.items()}
     if config.contextual_pronunciation or config.narration_dictionary:
         plain = replace(config, narration_script=None)
-        planned.update((num, plan_rows(book_rows([(num, chapter)], config.language), plain))
+        planned.update((num, plan_rows(book_rows([(num, chapter)], config.language), plain, chapter.narration_cues))
                        for num, chapter in tasks if num not in reviewed)
     return planned
 

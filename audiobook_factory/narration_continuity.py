@@ -199,8 +199,12 @@ def _foreign_styles(chunks: list, code: str) -> list[str | None]:
         offset = 0
         for i, text in zip(group, texts):
             stop = offset + len(text)
-            if style != "neutral" and any(offset < right and stop > left for left, right in spans):
-                styles[i] = style
+            found = getattr(chunks[i], "dash_style", None)
+            if found is None:  # not dash dialogue from the book: read the chunk text itself
+                speaks = style != "neutral" and any(offset < right and stop > left for left, right in spans)
+                found = style if speaks else ""
+            if found:
+                styles[i] = found
             elif getattr(chunks[i], "region", "") in _GENTLE_REGIONS:
                 styles[i] = "soft"
             offset = stop + 1

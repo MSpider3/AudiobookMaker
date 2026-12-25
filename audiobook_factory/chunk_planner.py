@@ -154,6 +154,42 @@ class SpeechChunk:
     emphasis: tuple[tuple[int, int], ...] = ()
     region: str = ""
     scene_end: bool = False
+    # Set only for dash dialogue: the style of a chunk that holds speech, "" for any other of its chunks.
+    dash_style: str | None = None
+
+
+def _dash_readings(text: str, cues: dict | None, source_text: str | None, language: str) -> dict[str, tuple]:
+    """``{paragraph: (style, speech ranges)}`` for the paragraphs *cues* show to be dash dialogue."""
+    if not any(len(cue) > 3 for cue in (cues or {}).values()):
+        return {}
+    from audiobook_factory.narration_alignment import align_cues
+    from audiobook_factory.narration_languages import dash_reading
+    from audiobook_factory.narration_plan import plan
+
+    paragraphs = [row["text"] for row in plan(text)]
+    if source_text is not None and source_text != text:
+        cues = align_cues(source_text, paragraphs, cues)
+    counts = Counter(paragraphs)
+    return {p: reading for p in paragraphs
+            if counts[p] == 1 and (reading := dash_reading(cues.get(p), language))}
+
+
+def _speech_styles(paragraph: str, groups: list, reading: tuple) -> list[str]:
+    """*reading*'s style for each group of sentences that holds speech, "" for the rest."""
+    from audiobook_factory.narration_alignment import remap_spans
+
+    style, ranges = reading
+    packed = join_sentences([join_sentences(group) for group in groups])
+    ranges = remap_spans(paragraph, packed, ranges)
+    result, offset = [], 0
+    for group in groups:
+        spoken = join_sentences(group)
+        start = packed.find(spoken, offset)
+        if start >= 0:
+            offset = start + len(spoken)
+        speaks = start >= 0 and any(a < offset and b > start for a, b in ranges)
+        result.append(style if speaks and style != "neutral" else "")
+    return result
 
 
 def _scene_ends(paragraphs: list[str], cues: dict | None, source_text: str | None, text: str) -> list[bool]:
@@ -263,7 +299,7 @@ def plan_chunks(
     source_text : str, optional
         Chapter before pronunciation and speech normalization.
     language : str
-        Book language, for the dialogue rules of narration pacing.
+        Book language, for the dialogue rules of narration pacing and dash dialogue.
 
     Returns
     -------
@@ -276,6 +312,7 @@ def plan_chunks(
     counts: Counter[str] = Counter()
     regions: dict[str, str] = {}
     paragraphs: list[tuple[list[str], int, float, str, bool]] = []
+    dashed = _dash_readings(text or "", narration_cues, source_text, language)
 
     if text and text.strip():
         if narration_pacing:
@@ -287,6 +324,8 @@ def plan_chunks(
                 from audiobook_factory.narration_alignment import align_cues
 
                 narration_cues = align_cues(source_text, [row["text"] for row in rows], narration_cues)
+            if dashed:
+                rows = plan(text, language, narration_cues)
             if narration_cues:
                 counts = Counter(row["text"] for row in rows)
                 for row, following in zip(rows, rows[1:]):
@@ -295,7 +334,7 @@ def plan_chunks(
                         row["pause_after_ms"] = 2000
                 for row in rows:
                     cue = narration_cues.get(row["text"], ())
-                    if counts[row["text"]] == 1 and len(cue) > 2:
+                    if counts[row["text"]] == 1 and len(cue) > 2 and cue[2]:
                         row["region"] = cue[2]
                         regions[row["text"]] = cue[2]
                 region_gaps(rows)
@@ -329,6 +368,8 @@ def plan_chunks(
             spans = narration_cues[paragraph][1]
         pieces = _rejoin_dialogue_tags(pieces, limit)
         groups = _pack(pieces, limit) if pack_sentences else [(p,) for p in pieces]
+        reading = dashed.get(paragraph.strip())
+        speech = _speech_styles(paragraph.strip(), groups, reading) if reading else [None] * len(groups)
         if spans:
             packed = join_sentences([join_sentences(group) for group in groups])
             if packed != paragraph:
@@ -356,6 +397,7 @@ def plan_chunks(
                 sentences=group,
                 paragraph_end=last,
                 scene_end=last and scene_end,
+                dash_style=speech[position],
             ))
 
     if chunks:

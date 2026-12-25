@@ -10,6 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import TypedDict
 
+from .narration_languages import dash_reading
 from .narration_rules import classify
 from .narration_timing import region_gaps, target_gap_ms
 
@@ -29,10 +30,10 @@ class Segment(_MarkupFields):
     pause_after_ms: int
 
 
-def plan(text: str, language: str = "English") -> list[Segment]:
+def plan(text: str, language: str = "English", cues: dict | None = None) -> list[Segment]:
     """Keep paragraph content intact and attach scene gaps to preceding speech."""
     blocks = ((part.strip(), None, None) for part in re.split(r"\r?\n(?:[ \t]*\r?\n)+", text))
-    return _plan_blocks(blocks, language)
+    return _plan_blocks(blocks, language, cues)
 
 
 def plan_html(markup: str, language: str = "English") -> list[Segment]:
@@ -62,6 +63,7 @@ def plan_file(source: Path, language: str = "English") -> list[Segment]:
 def _plan_blocks(
     blocks: Iterable[tuple[str, list[tuple[int, int]] | None, str | None]],
     language: str = "English",
+    cues: dict | None = None,
 ) -> list[Segment]:
     counts: Counter[str] = Counter()
     rows: list[Segment] = []
@@ -69,6 +71,8 @@ def _plan_blocks(
         if not paragraph:
             continue
         role, style = classify(paragraph, language)
+        if reading := dash_reading((cues or {}).get(paragraph), language):
+            role, style = "dialogue", reading[0]
         if rows and rows[-1]["pause_after_ms"] == 0:
             rows[-1]["pause_after_ms"] = target_gap_ms(rows[-1]["role"], role, rows[-1]["text"], paragraph)
         if role == "scene_break":

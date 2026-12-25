@@ -204,7 +204,9 @@ def _emphasis_html(text: str, mask: str) -> str:
 
 def _section_cues(blocks: list[_Block], text: str, normalizer) -> dict:
     """Narration cues of one chapter, from the markup its paragraphs kept."""
-    if not any(b.html or _DIVIDER.fullmatch(b.text.strip()) for b in blocks):
+    # A leading dash marks dialogue in some languages and is gone from the chapter text.
+    if not any(b.html or _DIVIDER.fullmatch(b.text.strip()) or b.text.lstrip().startswith(("—", "–", "―"))
+               for b in blocks):
         return {}
     from audiobook_factory.narration_source import extract_cues
 

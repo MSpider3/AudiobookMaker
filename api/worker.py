@@ -121,6 +121,14 @@ def _require_palette_folder(value: Any) -> None:
     )
 
 
+def _is_dash_cue(region: Any, dash: Any, length: int) -> bool:
+    """The region ("" for none) and ``(printed paragraph, speech ranges)`` of a paragraph opening with a dash."""
+    return ((region == "" or region in REGIONS) and isinstance(dash, (list, tuple)) and len(dash) == 2
+            and isinstance(dash[0], str) and isinstance(dash[1], list) and all(
+                isinstance(span, (list, tuple)) and len(span) == 2 and all(type(n) is int for n in span)
+                and 0 <= span[0] < span[1] <= length for span in dash[1]))
+
+
 def prepare_chapters(raw: list[dict]) -> list[ExtractedChapter]:
     """Deserialize extraction metadata without accepting pre-planned synthesis jobs."""
     chapters = []
@@ -129,8 +137,9 @@ def prepare_chapters(raw: list[dict]) -> list[ExtractedChapter]:
         if not isinstance(cues, dict):
             raise ConfigError("invalid_config", "Expected a narration cue map", "narration_cues")
         for text, cue in cues.items():
-            if (not isinstance(cue, (list, tuple)) or len(cue) not in (2, 3) or not isinstance(cue[0], str)
+            if (not isinstance(cue, (list, tuple)) or len(cue) not in (2, 3, 4) or not isinstance(cue[0], str)
                     or (len(cue) == 3 and cue[2] not in REGIONS)
+                    or (len(cue) == 4 and not _is_dash_cue(cue[2], cue[3], len(text)))
                     or not isinstance(cue[1], list) or any(
                         not isinstance(span, (list, tuple)) or len(span) != 2
                         or not all(type(n) is int for n in span) or not 0 <= span[0] < span[1] <= len(text)

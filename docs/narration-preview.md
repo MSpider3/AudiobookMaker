@@ -46,6 +46,8 @@ Manner words such as "en voz baja", "à voix basse", "leise", "sottovoce" or "ba
 
 Read as speech: « », “ ”, "…" and ‘ ’; in German also „ “, ‚ ‘ and » «; in Spanish, French, Italian and Portuguese also a paragraph that opens with a dash, with the tag after a second dash (or, in French, after a comma: "— Viens, dit-il."). Beside or after speech the tag must start with its verb. A negation, "the wind whispered", a German "rief an" (a phone call) or anything else unclear stays neutral.
 
+Dash dialogue works from real books (TXT, Markdown, HTML, EPUB, Word, ODT and PDF). The book text is still spoken and subtitled without the dashes, as before; the app only remembers where they were. A list such as "— pan" (small letter, or no punctuation at the end) is not taken for speech. A paragraph that appears more than once in a chapter is left as narration. Books extracted before this need fresh extraction.
+
 What changes for these books:
 
 - With narration pacing on, or a reviewed script, dash, „ “ and « » speech (and speech after "Ana dijo:") is now dialogue. Dialogue followed by dialogue pauses 0.3 s where it paused 0.7 s. The rapid-talk 0.2 s pause and the cut-off pause are still English-punctuation only.

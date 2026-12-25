@@ -11,6 +11,8 @@ import unicodedata
 from functools import lru_cache
 from typing import NamedTuple
 
+from .narration_rules import cue_code
+
 
 class _Table(NamedTuple):
     """One language's words as regex pieces; verbs are written in the past and present forms of novels."""
@@ -272,6 +274,38 @@ def analyse(paragraph: str, code: str) -> tuple[str, str, list[tuple[int, int]]]
     if styles == {"angry", "projected"}:  # shouted in anger
         styles = {"angry"}
     return "dialogue", styles.pop() if len(styles) == 1 else "neutral", spans
+
+
+def speech_ranges(printed: str, text: str) -> list[tuple[int, int]]:
+    """Where the spoken parts of a dash paragraph sit in *text*, the same paragraph without its dashes."""
+    from .text_normalizer import TextNormalizer
+
+    found, offset = [], 0
+    for start, end in _dashed(printed)[0]:
+        part = printed[start:end].translate(TextNormalizer._SMART_Q).strip()
+        at = text.find(part, offset) if part else -1
+        if at >= 0:
+            offset = at + len(part)
+            found.append((at, offset))
+    return found
+
+
+def dash_reading(cue: tuple | list | None, language: str | None) -> tuple[str, list[tuple[int, int]]] | None:
+    """``(style, speech ranges)`` when the cue of a paragraph shows it is dash dialogue in *language*."""
+    code = cue_code(language)
+    if code not in _DASH_LANGUAGES or not cue or len(cue) < 4:
+        return None
+    printed, ranges = cue[3]
+    printed = compose(printed)
+    # "— « Viens ! » dit-il." is read by its quotation marks, as before.
+    if _rules(code).quote.match(printed.replace("\n", " ").lstrip(f" {_DASHES}¡¿")):
+        return None
+    # A list ("— pan", "— leche.") is not speech: a line starts with a capital and ends like a sentence.
+    first = next((char for char in printed if char.isalpha()), "")
+    if first.islower() or not printed.rstrip().endswith(tuple(f".!?…»\"”:{_DASHES}")):
+        if not any(_rules(code).verb.search(tag) for tag in _dashed(printed)[2]):
+            return None
+    return analyse(printed, code)[1], [tuple(span) for span in ranges]
 
 
 def compose(text: str) -> str:
