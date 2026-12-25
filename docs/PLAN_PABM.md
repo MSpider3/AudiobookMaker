@@ -258,7 +258,7 @@ Pronunciation priority:
 
 Store term, locale, context/sense, chosen rendering, source, confidence and lock status. Generated fantasy-name pronunciations remain suggestions until approved. Preview difficult words and verify pronunciation selectively. Invalidate only dependent speech.
 
-**Checkpoint** — Both renderers support manual speech overrides, approved locale and context dictionaries, and conservative English rules for lead, read and wind. Unapproved entries are ignored. Conflicting equal-priority entries preserve the source. Dictionary sharing across volumes, more languages and selective transcription checks remain.
+**Checkpoint** — Both renderers support manual speech overrides, approved locale and context dictionaries, and conservative English rules for lead, read and wind. Unapproved entries are ignored. Conflicting equal-priority entries preserve the source. The CLI combines one or more dictionary files, so volumes of a series can share one. Automatic discovery of series dictionaries, more languages and selective transcription checks remain.
 
 ### Phase 10 — Technical, performance and narrative QC
 
@@ -383,7 +383,7 @@ The full roadmap above remains the scope. Resume from the first unfinished depen
 1. Recheck the live PR, focused CI and local changes. Keep neutral output as a fallback and collect blind scores for the sample.
 2. **Harden reviewed book generation.** Keep the existing integration and tests. Expand interrupted resume and publishing checks across long books, mixed scripts, changed split boundaries and notebook restarts. Verify actual encoded audio and subtitle timing.
 3. Expand extraction format and cue fidelity, speaker attribution, typed direction schema, persistent book/scene/character memory, chapter snapshots and spoiler regression tests. Expand provider capability declarations. Improve LLM context, validation, checkpoints, diagnostics and CPU efficiency.
-4. Integrate palette identity validation. Extend the approved pronunciation dictionary across volumes and persist independent edits.
+4. Integrate palette identity validation. Persist independent edits.
 5. Calibrate the existing verifier and candidate ranking against real audio. Add style-aware performance checks, acoustic diagnostics, conservative transition repair, configurable mastering and final encoded-output verification.
 6. Add representative passage selection and unified settings to existing headless API/CLI, notebooks and current UI. Implement production presets only when corresponding capabilities work.
 7. Benchmark and optimize on local hardware, single/dual T4s and long chapters/books. Verify all classic paths, fallback and recovery, collect blind evaluations, update docs and perform final independent review before making the PR ready for merge.

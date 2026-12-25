@@ -685,6 +685,9 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="Clear the script saved in the progress JSON.")
     nar.add_argument("--contextual-pronunciation", action=argparse.BooleanOptionalAction,
                      help="Apply conservative English pronunciation rules to speech only.")
+    nar.add_argument("--narration-dictionary", metavar="PATH", action="append",
+                     help="JSON list of approved pronunciations, replacing the saved one. Repeat it to "
+                          "combine a series dictionary with a book's own.")
     nar.add_argument("--speed", type=float, default=None, help="Speaking speed (1.0 = normal).")
     nar.add_argument("--pause", type=float, default=None, metavar="SEC",
                      help="Pause between sentences, in seconds.")
@@ -1066,6 +1069,20 @@ def _existing_file_arg(value: str, flag: str) -> str:
     return path
 
 
+def _read_dictionary(value: str) -> list[dict]:
+    """Entries of one ``--narration-dictionary`` file."""
+    from audiobook_factory.narration_pronunciation import validate_entries
+
+    path = _existing_file_arg(value, "--narration-dictionary")
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            entries = json.load(fh)
+        validate_entries(entries)
+    except (OSError, ValueError) as exc:
+        raise _CliError(f"--narration-dictionary: '{path}': {exc}") from exc
+    return entries
+
+
 def _apply_cli_overrides(meta: dict, settings: dict, args: Any) -> None:
     """Writes every flag given on the command line into *meta* / *settings*.
 
@@ -1116,6 +1133,10 @@ def _apply_cli_overrides(meta: dict, settings: dict, args: Any) -> None:
 
     if getattr(args, "contextual_pronunciation", None) is not None:
         settings["contextual_pronunciation"] = args.contextual_pronunciation
+    if getattr(args, "narration_dictionary", None):
+        settings["narration_dictionary"] = [
+            entry for value in args.narration_dictionary for entry in _read_dictionary(value)
+        ]
     if getattr(args, "narration_script", None):
         from audiobook_factory.narration_book import read_book_script
         path = _existing_file_arg(args.narration_script, "--narration-script")

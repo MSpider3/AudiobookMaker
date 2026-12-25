@@ -76,6 +76,31 @@ class BookScriptCliTests(unittest.TestCase):
         code, output = self._main("--no-narration-script", "--dry-run")
         self.assertEqual(code, 0, output)
 
+    def test_series_and_book_dictionaries_replace_the_saved_one(self):
+        entry = dict(term="Auralis", rendering="aw RAL iss", locale="en", source="series",
+                     approved=True, locked=False, confidence=1)
+        files = [self.root / "series.json", self.root / "book.json"]
+        files[0].write_text(json.dumps([entry]), encoding="utf-8")
+        files[1].write_text(json.dumps([dict(entry, term="Nyra", source="book")]), encoding="utf-8")
+        self.job["settings"]["narration_dictionary"] = [dict(entry, term="Old")]
+        self._save()
+        args = [part for path in files for part in ("--narration-dictionary", path)]
+        gpu_pool = SimpleNamespace(GPUDetector=SimpleNamespace(detect_devices=lambda: ["cpu"]))
+        with patch.dict("sys.modules", {"audiobook_factory.gpu_pool": gpu_pool}), \
+             patch("cli._check_provider_installed"), patch("cli._generate", return_value=0) as generate:
+            code, output = self._main(*args)
+        self.assertEqual(code, 0, output)
+        self.assertEqual([e["term"] for e in generate.call_args.args[0].narration_dictionary], ["Auralis", "Nyra"])
+
+        files[1].write_text(json.dumps([dict(entry, approved="yes")]), encoding="utf-8")
+        code, output = self._main("--dry-run", *args)
+        self.assertEqual(code, 1, output)
+        self.assertIn("requires a boolean approved", output)
+        files[1].write_text("not json", encoding="utf-8")
+        code, output = self._main("--dry-run", *args)
+        self.assertEqual(code, 1, output)
+        self.assertIn("book.json", output)
+
     def test_reports_invalid_jsonl_line(self):
         self.script.write_text("\n[]\n", encoding="utf-8")
         code, output = self._main("--narration-script", self.script, "--dry-run")

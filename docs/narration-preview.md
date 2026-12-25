@@ -52,7 +52,7 @@ For a scene-specific note, use the exported ID of the first row in that scene as
 
 ## Pronunciation settings
 
-Enable `--contextual-pronunciation` on the CLI or set `"contextual_pronunciation": true` in the settings JSON to use conservative English rules for contexts such as “lead pipe” and “they will lead”. A nonempty `narration_dictionary` also invokes the resolver. Add entries to the progress JSON's `settings` object or the generation API's `config` object.
+Enable `--contextual-pronunciation` on the CLI or set `"contextual_pronunciation": true` in the settings JSON to use conservative English rules for contexts such as “lead pipe” and “they will lead”. A nonempty `narration_dictionary` also invokes the resolver. Keep the entries in a JSON list and pass it with `--narration-dictionary series.json`. Use the same file for every volume of a series, and repeat the option to add a book's own list: `--narration-dictionary series.json --narration-dictionary book.json`. The files replace the dictionary saved with the book. You can also add entries to the progress JSON's `settings` object or the generation API's `config` object.
 
 ```json
 {
