@@ -295,6 +295,7 @@ class AudiobookConfig:
     pack_sentences:           bool  = True     # Speak a paragraph's sentences together (up to max_len) for natural prosody
     narration_pacing:         bool  = False    # Apply context-aware narration pauses
     emotional_continuity:     bool  = False    # Carry a speaker's mood over the next lines
+    speak_together:           bool  = False    # Speak the lines of all chapters in shared batches (short previews)
     normalize_speech_text:    bool  = True     # Rewrite numerals, currency, dates, abbreviations into speakable form
     verify_chunks:            str   = "duration"  # "off" | "duration" | "asr" | "difficult" — check each chunk and re-synthesize failures
     verify_max_retries:       int   = 2        # Re-synthesis attempts for a chunk that fails verification
@@ -423,7 +424,7 @@ def validate(config: AudiobookConfig) -> None:
     if getattr(config, "narration_script", None) is not None and not isinstance(config.narration_script, list):
         raise ValueError("narration_script must be a list of reviewed rows")
     for name in ("contextual_pronunciation", "narration_pacing", "emotional_continuity", "audio_repair",
-                 "extended_pronunciation", "series_dictionary"):
+                 "extended_pronunciation", "series_dictionary", "speak_together"):
         if type(getattr(config, name, False)) is not bool:
             raise ValueError(f"{name} must be a boolean")
     if getattr(config, "narration_dictionary", []) != []:

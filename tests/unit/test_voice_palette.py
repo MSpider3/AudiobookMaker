@@ -552,3 +552,35 @@ def test_a_palette_without_neutral_is_not_ready_in_the_ui(tmp_path, monkeypatch)
     problem = form._voice_problem(_config(tmp_path, voice_palette=str(folder)))
 
     assert problem and "neutral.wav" in problem
+
+
+@pytest.mark.parametrize("engine, styled_change", [("qwen", True), ("mock", False)])
+def test_a_new_neutral_recording_changes_styled_lines_only_where_it_is_heard(tmp_path, engine, styled_change):
+    """Qwen takes the identity of every line from neutral.wav; other engines use each recording alone."""
+    folder = _palette(tmp_path / "palette")
+    config = _config(tmp_path, voice_palette=str(folder), tts_provider_name=engine)
+    chunks = chapter_text._plan_chapter_chunks(config, ExtractedChapter(num=1, title="One", text=_TEXT, sentences=[]))[2]
+    before = chapter_text._line_keys(config, chunks)
+    _wav(folder / "neutral.wav", 0.7)
+    after = chapter_text._line_keys(config, chunks)
+    assert [old != new for old, new in zip(before, after)] == [True, styled_change, styled_change, True]
+
+
+def test_a_line_that_lost_the_narrators_voice_is_said_again_from_neutral(tmp_path, calls, monkeypatch):
+    from audiobook_factory.chunk_verifier import VOICE_DIFFERS, ChunkVerdict, ChunkVerifier
+
+    folder = _palette(tmp_path / "palette")
+    heard: list[str] = []
+
+    def check(self, text, *args, **kwargs):
+        heard.append(text)
+        lost = text == _SOFT and heard.count(_SOFT) == 1
+        return ChunkVerdict(not lost, f"{VOICE_DIFFERS} (similarity 0.31, floor 0.43)" if lost else "", float(lost))
+
+    monkeypatch.setattr(ChunkVerifier, "check", check)
+    _run(_config(tmp_path, voice_palette=str(folder), verify_chunks="duration"))
+
+    soft = [(words, ref) for batch in calls for text, words, ref in batch if text == _SOFT]
+    assert [words for words, _ in soft] == ["words of soft", "words of neutral"]
+    assert soft[1][1] == (folder / "neutral.wav").read_bytes()
+    assert _spoken(calls)[_ANGRY] == "words of tense"  # the next recording is not disturbed

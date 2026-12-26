@@ -140,7 +140,15 @@ def _line_keys(config: AudiobookConfig, chunks: list) -> list | None:
     voices = voice_palette.line_references(config, chunks)
     # Hash each recording once, not once per line.
     digests = {path: voice_palette.digest(voice) for path, voice in {v[0]: v for v in voices}.items()}
-    return [[styles[i] if styles else None, digests[voice[0]]] for i, voice in enumerate(voices)]
+    keys = [[styles[i] if styles else None, digests[voice[0]]] for i, voice in enumerate(voices)]
+    from audiobook_factory.tts_providers.registry import canonical_name
+
+    if canonical_name(config.tts_provider_name) != "qwen":
+        return keys
+    # Qwen speaks styled lines with the identity of neutral.wav, so that is part of their key too.
+    neutral = voice_palette.palette_file(Path(config.voice_palette), "neutral")
+    narrator = hashlib.sha256(neutral.read_bytes()).hexdigest()
+    return [key + [narrator] if voice[0] != str(neutral) else key for key, voice in zip(keys, voices)]
 
 
 def _review_settings(config: AudiobookConfig) -> list[str]:

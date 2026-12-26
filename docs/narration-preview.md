@@ -249,7 +249,7 @@ A volume gets three things from earlier volumes: aliases, approved preferences a
 
 ## Voice styles of one narrator
 
-You can give the app several recordings of the same narrator, one for each way of speaking. Dialogue lines are then read with the matching recording. This works in full books. It has been tested with a mock engine only, never on a GPU, so listen to one chapter before you make a whole book.
+You can give the app several recordings of the same narrator, one for each way of speaking. Dialogue lines are then read with the matching recording. This works in full books. In the first GPU test, with generated recordings, the emotion fitted but the voice seemed to change between lines. Qwen now keeps the voice of `neutral.wav` for every line and takes only the way of speaking from the other recordings. That has not been heard yet, so listen to one chapter before you make a whole book.
 
 Put the files in one folder:
 
@@ -267,7 +267,7 @@ How to record:
 
 - Use one narrator for all files. Different people give a voice that changes from line to line.
 - Use the same room and microphone, with 5 to 15 seconds of clean speech in each file.
-- Record the narrator really speaking that way. A real recording works better than an imitation or a generated sample.
+- Record the narrator really speaking that way. Do not use generated samples: their pitch and tone shift from one style to the next, and the book then sounds like several people.
 
 Use it with `--voice-palette DIR`, or with **Voice styles (optional)** in the Voice Studio tab. `--voice-palette ""` turns it off. No voice file is needed: `neutral.wav` takes its place. The command line refuses `--voice-file` while voice styles are on. The app keeps a copy of the files in the book folder.
 
@@ -275,7 +275,7 @@ The engine must clone voices from a recording. For Qwen, choose a Base model. A 
 
 Styles come from your reviewed rows. Chapters without reviewed rows use the built-in rules. This is separate from **Dialogue delivery**: voice styles change the recording, and dialogue delivery adds an instruction or a tag. You can use both.
 
-In a reviewed book, changing one recording or transcript remakes only the lines that use it. In other books, a chapter that uses the changed file is remade in full. Turning voice styles on or off remakes finished chapters. With **Voice consistency check** on, a warning names any recording that sounds like a different speaker than `neutral.wav`. It does not stop the run.
+In a reviewed book, changing one recording or transcript remakes only the lines that use it, except that with Qwen a new `neutral.wav` remakes every line, because it gives them all their voice. In other books, a chapter that uses the changed file is remade in full. Turning voice styles on or off remakes finished chapters. With **Voice consistency check** on, a warning names any recording that sounds like a different speaker than `neutral.wav`. It does not stop the run. With that check on, a line that no longer sounds like the narrator is also said again from `neutral.wav`: plainer, but the same voice.
 
 When the speaker-similarity model is already on this computer (or `--verify-voice` is on), each recording is compared with `neutral.wav`, and one that may be another person or is very poor is named with its score. It never stops the run, the review report lists the scores, and nothing is downloaded only for this. The limit has not been tested on real recordings.
 
@@ -328,7 +328,7 @@ The **Chunks** tab lists the takes of a chunk and can make 2 or 3 of them, also 
 
 ## Preview passages from a reviewed book
 
-`python cli.py generation_progress.json --narration-script script.jsonl --preview-passages 4` speaks a few minutes picked from the whole book into `<output>/preview/`. The chosen rows keep their speaker, style, emphasis, pause, take and `spoken_text`. Your script file is not changed. See the README for how passages are picked.
+`python cli.py generation_progress.json --narration-script script.jsonl --preview-passages 4` speaks a few minutes picked from the whole book into `<output>/preview/`. The chosen rows keep their speaker, style, emphasis, pause, take and `spoken_text`. Your script file is not changed. All passages are spoken together to fill the engine's batches, and each still becomes its own file. See the README for how passages are picked.
 
 ## Generation API
 

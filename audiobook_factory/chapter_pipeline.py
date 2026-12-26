@@ -37,7 +37,8 @@ from audiobook_factory.chunk_planner import _chunk
 from audiobook_factory.config import AudiobookConfig, CancelToken, retake_config
 from audiobook_factory.narration_delivery import Direction, delivery_scope
 from audiobook_factory.narration_quality import inspect_clip
-from audiobook_factory import chunk_store
+from audiobook_factory import chunk_store, voice_palette
+from audiobook_factory.chunk_verifier import VOICE_DIFFERS
 from audiobook_factory.utils import _check_rust, _cleanup_chunk_files
 
 if TYPE_CHECKING:
@@ -481,11 +482,17 @@ def _verify_and_repair(
             chunk_index, best[3], attempt, retries,
         )
         try:
+            speaking, reference = config, voice_ref
+            if best[3].startswith(VOICE_DIFFERS) and getattr(config, "voice_palette", ""):
+                # This style's recording pulls the voice away: say the line from neutral.wav instead.
+                speaking = voice_palette.reference(config)
+                reference = Path(speaking.voice_file).read_bytes()
+                provider.config = speaking
             seed = int(getattr(config, "seed", -1) if getattr(config, "seed", -1) is not None else -1)
             if seed >= 0:
                 # A fixed seed would reproduce the same bad take.
-                provider.config = retake_config(config, attempt=attempt)
-            new_audio, new_duration = provider.synthesize(text, voice_ref, return_bytes=True)
+                provider.config = retake_config(speaking, attempt=attempt)
+            new_audio, new_duration = provider.synthesize(text, reference, return_bytes=True)
             new_audio = _as_wav_bytes(new_audio, chunk_index)
         except CancelledError:
             raise

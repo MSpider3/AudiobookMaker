@@ -46,7 +46,7 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable
 
 from audiobook_factory.tts_providers.base_tts_provider import (
@@ -132,7 +132,7 @@ _BOOK_DESIGN_DIR: str = "designed_voice"   # in the book folder: the clip + tran
 
 # Reference clips longer than this slow every chunk down in ICL mode.
 _LONG_REFERENCE_SECONDS: float = 30.0
-_MAX_PROMPT_CACHE: int = 5
+_MAX_PROMPT_CACHE: int = 6  # a voice folder needs five recordings and the narrator's identity
 _MAX_VOICE_REF_CACHE: int = 8
 _VOICE_REF_CACHE: dict[str, str] = {}
 _VOICE_REF_LOCK = threading.Lock()
@@ -960,7 +960,24 @@ class QwenTTSProvider(BaseTTSProvider):
         if preset:
             return self._preset_prompt(preset)
         reference = self._reference_for(voice_ref)
-        return self._build_prompt(reference, reference.text)
+        return self._as_narrator(self._build_prompt(reference, reference.text), reference)
+
+    def _as_narrator(self, items: list[Any], reference: _Reference) -> list[Any]:
+        """With a voice folder, speak a styled recording's delivery with the identity of ``neutral.wav``.
+
+        The clone prompt carries both apart: the recording's sound codes (how it
+        is said) and a speaker embedding (who says it). Without a transcript
+        there are no sound codes, and the embedding is all the style there is.
+        """
+        folder = getattr(self.config, "voice_palette", "")
+        neutral = os.path.join(folder, "neutral.wav") if folder else ""
+        if not os.path.isfile(neutral) or getattr(items[0], "ref_code", None) is None:
+            return items
+        identity = self._voice_ref_digest(neutral) or self._voice_ref_signature(neutral)
+        if identity == reference.identity:
+            return items
+        narrator = self._build_prompt(_Reference(path=neutral, identity=identity, text=None, origin={}), None)
+        return [replace(items[0], ref_spk_embedding=narrator[0].ref_spk_embedding)]
 
     # ── Voice presets ────────────────────────────────────────────────────────
 

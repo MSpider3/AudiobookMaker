@@ -118,6 +118,7 @@ _CONFIG_FIELDS_NOT_IN_UI: frozenset[str] = frozenset({
     "preview_mode",          # "Preview Chapters" has its own handler
     "retry_failed_at_end",   # always on
     "nfe_step",              # an engine option (tts_options) now
+    "speak_together",        # previews of passages set it
     "book_first_chapter",    # from the book scan (_with_book_span)
     "book_last_chapter",
 })

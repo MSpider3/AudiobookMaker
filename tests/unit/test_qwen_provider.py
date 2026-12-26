@@ -511,6 +511,44 @@ class TestVoiceClone:
         p.synthesize_batch(["A chunk."], voice_bytes)
         assert [c["ref_text"] for c in p._model.prompt_calls] == ["Version one.", "Version two."]
 
+    @staticmethod
+    def _voice_folder(tmp_path) -> str:
+        import soundfile as sf
+        for i, style in enumerate(("neutral", "soft")):
+            sf.write(tmp_path / f"{style}.wav", np.full(24000 + 100 * i, 0.1 + 0.2 * i, dtype=np.float32), 24000)
+        return str(tmp_path)
+
+    def test_voice_folder_keeps_the_delivery_and_takes_the_identity_of_neutral(self, env, tmp_path):
+        folder = self._voice_folder(tmp_path)
+        p = env.provider(voice_palette=folder, voice_file=f"{folder}/soft.wav", voice_transcript="Soft words.")
+        soft = (tmp_path / "soft.wav").read_bytes()
+        p.synthesize_batch(["A soft line."], soft)
+        p.synthesize_batch(["Another soft line."], soft)
+
+        model = p._model
+        styled, spoken = model.calls[0]["voice_clone_prompt"][0], model.calls[1]["voice_clone_prompt"][0]
+        own = model.create_voice_clone_prompt(f"{folder}/soft.wav", "Soft words.")[0]
+        narrator = model.create_voice_clone_prompt(f"{folder}/neutral.wav", None, True)[0]
+        assert not torch.equal(own.ref_spk_embedding, narrator.ref_spk_embedding)
+        assert torch.equal(styled.ref_spk_embedding, narrator.ref_spk_embedding)
+        assert torch.equal(styled.ref_code, own.ref_code)
+        assert styled.ref_text == "Soft words." and styled.icl_mode is True
+        _assert_same_prompt(styled, spoken)
+        assert len(model.prompt_calls) == 2 + 2  # each recording once, plus the two made above
+
+    def test_neutral_lines_of_a_voice_folder_use_their_own_prompt(self, env, tmp_path):
+        folder = self._voice_folder(tmp_path)
+        p = env.provider(voice_palette=folder, voice_file=f"{folder}/neutral.wav", voice_transcript="Plain words.")
+        p.synthesize_batch(["A plain line."], (tmp_path / "neutral.wav").read_bytes())
+        assert len(p._model.prompt_calls) == 1
+
+    def test_a_style_without_transcript_keeps_its_own_embedding(self, env, tmp_path):
+        """The embedding is all such a recording gives, so replacing it would remove the style."""
+        folder = self._voice_folder(tmp_path)
+        p = env.provider(voice_palette=folder, voice_file=f"{folder}/soft.wav", tts_options={"auto_transcribe": False})
+        p.synthesize_batch(["A soft line."], (tmp_path / "soft.wav").read_bytes())
+        assert len(p._model.prompt_calls) == 1
+
     def test_missing_reference_is_a_clear_error(self, env):
         p = env.provider()
         with pytest.raises(ValueError, match="voice_file"):

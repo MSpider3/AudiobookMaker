@@ -84,6 +84,7 @@ _MAX_SCORE: float = 9.0
 # Speaker embeddings of 1-3 word chunks ("No.", "And then?") score 0.4 against the narrator
 # although the voice is right (GPU run); real chunks of one voice score ~0.78.
 MIN_VOICE_CHECK_SECONDS: float = 2.0
+VOICE_DIFFERS: str = "voice differs from the narrator"  # start of the reason; the repair step reads it
 # Whisper plus the speaker model, when a UI-side trial scores takes.
 SCORING_MIN_FREE_GB: float = 3.0
 # Cap on the score of a take that has audio. Kept below the chapter pipeline's
@@ -656,7 +657,7 @@ class ChunkVerifier:
         # Badness grows with the gap below the floor; capped like every other score.
         return ChunkVerdict(
             False,
-            f"voice differs from the narrator (similarity {similarity:.2f}, floor {floor:.2f})",
+            f"{VOICE_DIFFERS} (similarity {similarity:.2f}, floor {floor:.2f})",
             min(_MAX_SCORE, 1.0 + (floor - similarity) * 5.0),
         )
 

@@ -84,7 +84,7 @@ def _fingerprint(config: AudiobookConfig) -> str:
     settings = asdict(voice)
     # Newer settings that change no sound here (the palette recording is voice_file by now): old takes stay valid.
     for name in ("voice_palette", "review_report", "emotional_continuity", "audio_repair", "room_tone", "voice_polish",
-                 "redo_takes", "extended_pronunciation", "series_dictionary"):
+                 "redo_takes", "extended_pronunciation", "series_dictionary", "speak_together"):
         settings.pop(name)
     digest = sha256(json.dumps(settings, sort_keys=True).encode())
     for name in (config.voice_file, config.voice_preset, config.tts_options.get("emo_audio_prompt")):

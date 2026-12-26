@@ -240,5 +240,5 @@ def preview_config(config: AudiobookConfig, script: list[dict] | None) -> Audiob
     """The run's own settings, pointed at ``<output>/preview``, without credits or library export."""
     return replace(
         config, output_dir=os.path.join(config.output_dir, "preview"), narration_script=script,
-        book_credits=False, abs_library_dir="", selected_chapters=[],
+        book_credits=False, abs_library_dir="", selected_chapters=[], speak_together=True,
     )

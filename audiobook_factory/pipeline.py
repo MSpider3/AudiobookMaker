@@ -17,6 +17,7 @@ from __future__ import annotations
 import atexit
 import concurrent.futures
 import dataclasses
+import itertools
 import logging
 import os
 import queue
@@ -98,6 +99,7 @@ atexit.register(_subtitle_executor.shutdown, wait=True)
 _TEMP_DIR.mkdir(parents=True, exist_ok=True)
 
 _MINIMUM_CHAPTER_WAV_BYTES: int = 10_000
+_MAX_CHAPTERS_TOGETHER: int = 64  # speak_together keeps one waiting thread per chapter
 _NARRATION_CACHE_FILE: str = "narration_chunks.json"
 _ETA_REPORT_INTERVAL_SEC: float = 60.0
 # Below this share of the work the extrapolation is too noisy to print.
@@ -777,7 +779,7 @@ def _run_pipeline(
                 progress(sum_frac, total)
                 eta.update(num, frac)
 
-        def _process(num_chapter, pinned_device: str | tuple[str, ...] | None = None):
+        def _process(num_chapter, pinned_device: str | tuple[str, ...] | None = None, together: Any = None):
             num, chapter = num_chapter
             position = positions[num]
             if cancel.is_cancelled:
@@ -848,6 +850,7 @@ def _run_pipeline(
                     post_speed=post_speed,
                     discard_cache=forced,
                     redo_chunks=redo_chunks,
+                    **({"together": together} if together else {}),
                 )
                 if path:
                     with _lock:
@@ -861,7 +864,25 @@ def _run_pipeline(
                 _update_chapter_prog(num, 1.0)
 
         max_parallel = _get_chapter_parallelism(pool, config)
-        if max_parallel > 1 and config.parallel_mode == "auto":
+        if config.speak_together and pool is not None and 1 < len(tasks) <= _MAX_CHAPTERS_TOGETHER:
+            from audiobook_factory import shared_speech
+
+            together = shared_speech.SharedSpeech([num for num, _ in tasks], cancel, log)
+
+            def _process_together(task: tuple[int, ExtractedChapter], device: str) -> None:
+                try:
+                    _process(task, device, together)  # the device is for what it must speak on its own
+                except _CANCELLED_ERRORS:
+                    cancel.cancel()
+                except Exception as exc:
+                    log(f"[Pipeline] Chapter execution error: {exc}")
+                finally:
+                    together.leave(task[0])
+
+            # Every chapter needs its own thread: each waits until all have their lines ready.
+            with ThreadPoolExecutor(max_workers=len(tasks)) as executor:
+                list(executor.map(_process_together, tasks, itertools.cycle(pool.devices)))
+        elif max_parallel > 1 and config.parallel_mode == "auto":
             batch_size = _chapter_batch_size(pool, config)
             wanted = {
                 num: _gpus_wanted(chapter, config, batch_size, len(pool.devices)) for num, chapter in tasks
@@ -1229,6 +1250,7 @@ def _process_chapter_with_retry(
     post_speed: float = 1.0,
     discard_cache: bool = False,
     redo_chunks: list[int] | None = None,
+    together: Any = None,
 ) -> str | None:
     """Wraps _process_chapter with automatic retry logic and backoff.
 
@@ -1277,6 +1299,7 @@ def _process_chapter_with_retry(
                 verifier=verifier,
                 post_speed=post_speed,
                 redo_chunks=redo_chunks,
+                **({"together": together} if together else {}),
             )
 
             if path and os.path.exists(path) and os.path.getsize(path) >= _MINIMUM_CHAPTER_WAV_BYTES:
@@ -1428,6 +1451,7 @@ def _process_chapter(
     verifier: Any = None,
     post_speed: float = 1.0,
     redo_chunks: list[int] | None = None,
+    together: Any = None,
 ) -> str | None:
     """Generate audio for one chapter. Returns output file path.
 
@@ -1451,6 +1475,7 @@ def _process_chapter(
         redo_chunks: Re-synthesize only these chunks and take the rest from
             the chunk cache (see ``_flagged_redo_problem``); an empty list
             re-masters the chapter from its cached chunks alone.
+        together: Optional ``SharedSpeech`` that speaks this chapter's lines with other chapters'.
     """
     from audiobook_factory.chapter_pipeline import _expand_chunks, run_chapter_pipeline
 
@@ -1606,7 +1631,7 @@ def _process_chapter(
                 config, narration_pacing=config.narration_pacing or bool(takes),
                 resume_incomplete_chunks=config.resume_incomplete_chunks or redo_chunks is not None,
             )
-        chunk_durations = run_chapter_pipeline(
+        speech: dict[str, Any] = dict(
             sentences=tts_jobs,
             voice_ref=voice_bytes,
             out_wav_path=chapter_wav_path,
@@ -1631,6 +1656,9 @@ def _process_chapter(
             chunk_text_overrides=overrides,
             **({"more_takes": dict.fromkeys(redo_chunks, more)} if more > 1 else {}),
         )
+        if together is not None:
+            speech = together.speak(idx, speech)
+        chunk_durations = run_chapter_pipeline(**speech)
 
         if cancel.is_cancelled:
             return None
