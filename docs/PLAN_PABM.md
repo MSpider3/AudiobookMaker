@@ -5,7 +5,7 @@ Combined architecture, implementation roadmap and developer handover for Audiobo
 **Project owner:** Mehul Golecha (MSpider3)  
 **Development branch:** `feature/narration-preview` · [Draft PR #11](https://github.com/MSpider3/AudiobookMaker/pull/11)  
 **Implementation checkpoint** — 26 December 2026. Every phase below is built and tested without a GPU, except the points listed under *What remains*.
-**Full local CPU suite** — 3,761 passed, 13 skipped, 0 failed (Python 3.10, no GPU, no optional Rust extension). CI runs only the narration tests; check the live branch before relying on any result.
+**Full local CPU suite** — 3,763 passed, 13 skipped, 0 failed (Python 3.10, no GPU, no optional Rust extension). CI runs only the narration tests; check the live branch before relying on any result.
 
 **What remains**
 
@@ -297,7 +297,7 @@ Proposed chain: verified speech → boundary/artifact repair → assembly/timeli
 
 Proposed presets: Original (minimal), Natural (preserve dynamics), Studio (controlled vocal processing), Mobile (clarity), Retail (distributor-specific), and Custom. Avoid fixed filter frequencies, heavy compression, or one noise floor for every voice. Measure RMS and LUFS separately. Verify loudness, peaks, noise, dynamic range, encoded duration, chapter division, cover, metadata, subtitles, and output formats. Check actual current distributor specifications before claiming compliance.
 
-**Checkpoint** — Reviewed books use the existing book encoder, tags, chapter and combined output, and source-text subtitle timeline. The review report measures length, loudness, true peak, chapter marks and tags of the encoded files, and an encoded chapter that came out short is an error. `--output-preset` offers phone, natural, archive and retail settings, and `voice_polish` is the studio processing. `--update-tags-only` rewrites title, author, series, cover and chapter tags of finished files without speaking or re-encoding. Combined OGG books carry chapter marks and the book's own title. Acceptance by a distributor can only be tested by submitting a book.
+**Checkpoint** — Reviewed books use the existing book encoder, tags, chapter and combined output, and source-text subtitle timeline. The review report measures length, loudness, true peak, chapter marks and tags of the encoded files, and an encoded chapter that came out short is an error. `--output-preset` offers phone, natural, archive and retail settings, and `voice_polish` is the studio processing. `--update-tags-only` rewrites title, author, series, cover and chapter tags of finished files without speaking or re-encoding. Combined OGG books carry chapter marks and the book's own title. Acceptance by a distributor can only be tested by submitting a book. Chapter marks and subtitles of a joined MP3 book now count the encoder padding that a copied chapter keeps, about 60 ms each at 24 kHz; before, they fell further behind with every chapter. In a joined M4B they follow the file's own timestamps. Only a program that ignores those hears a drift there, so it is left as it is.
 
 ### Phase 13 — Smart caches and selective regeneration
 

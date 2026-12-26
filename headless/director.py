@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import signal
 import subprocess
 import sys
 import tempfile
@@ -74,7 +75,12 @@ def _run_director(rows: list[dict], output: Path, model: Path, genre: str, takes
         source.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
         command = [sys.executable, "-m", "audiobook_factory.narration_director", str(source), str(output),
                    "--model", str(model), "--extra-notes", "--require-answers", f"--genre={genre}"]
-        code = subprocess.run(command + ([] if takes else ["--no-takes"]), cwd=_ROOT).returncode
+        # A plain SIGTERM would leave the director running; an exception makes run() stop it.
+        previous = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        try:
+            code = subprocess.run(command + ([] if takes else ["--no-takes"]), cwd=_ROOT).returncode
+        finally:
+            signal.signal(signal.SIGTERM, previous)
     if code:
         raise _CliError(
             f"The director stopped (exit status {code}; see the lines above). Nothing was spoken. "

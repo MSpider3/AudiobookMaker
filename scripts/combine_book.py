@@ -346,6 +346,29 @@ def probe_full(path: str) -> tuple[float, str, int, int, int]:
             int(stream.get("channels") or 0), bitrate)
 
 
+def packet_seconds(path: str) -> float:
+    """Time all encoded frames of *path* take when copied into a book (0.0 when it cannot be read).
+
+    An MP3's own duration leaves out about 60 ms of encoder padding. A copied
+    chapter keeps it, and an MP3 book has no timestamps that would skip it.
+    """
+    result = subprocess.run(
+        [_require("ffprobe"), "-v", "error", "-select_streams", "a:0",
+         "-show_entries", "packet=duration:stream=time_base", "-of", "csv", path],
+        capture_output=True, text=True,
+    )
+    ticks, unit = 0, 0.0
+    for line in result.stdout.splitlines():
+        kind, _, value = line.strip().partition(",")
+        value = value.split(",")[0]
+        if kind == "packet" and value.isdigit():
+            ticks += int(value)
+        elif kind == "stream" and "/" in value:
+            top, bottom = value.split("/")
+            unit = int(top) / int(bottom)
+    return ticks * unit
+
+
 def _metadata_escape(value: str) -> str:
     """Escapes a value for an FFmpeg metadata file."""
     escaped = re.sub(r"([=;#\\\n])", r"\\\1", value or "")
@@ -440,6 +463,9 @@ def combine_audio(chapters: list[Chapter], book: Book, output: str, cover: str, 
                 raise CombineError(f"Could not convert {chapter.audio}: {result.stderr.strip()[-300:]}")
             parts[chapter.audio] = converted
             chapter.seconds = probe(converted)[0]
+    if copy and output_format == "mp3":
+        for chapter in chapters:
+            chapter.seconds = packet_seconds(parts[chapter.audio]) or chapter.seconds
 
     with_chapters = output_format in _CHAPTER_FORMATS
     metadata = os.path.join(scratch, "metadata.txt")

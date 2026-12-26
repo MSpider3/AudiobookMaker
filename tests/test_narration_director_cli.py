@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import cli
+from headless import director
 
 _STUB = '''
 import json, os
@@ -235,6 +237,18 @@ class DirectorCliTests(unittest.TestCase):
         code, output, generate = self._main()
         self.assertEqual(code, 1, output)
         self.assertIn("cannot read", output)
+
+    def test_stopping_the_program_stops_the_director(self) -> None:
+        before = signal.getsignal(signal.SIGTERM)
+
+        def child(*_, **__):
+            os.kill(os.getpid(), signal.SIGTERM)
+            self.fail("the director went on")
+
+        with patch.object(director.subprocess, "run", child), self.assertRaises(SystemExit) as stopped:
+            director._run_director([], self.root / "x.jsonl", self.model, "", True)
+        self.assertEqual(stopped.exception.code, 143)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
     def test_missing_llama_cpp_stops_with_a_plain_message(self) -> None:
         with patch("importlib.util.find_spec", return_value=None):

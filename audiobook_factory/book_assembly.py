@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import concurrent.futures
+import importlib.util
 import logging
 import os
 import subprocess
 import sys
+from types import ModuleType
 from typing import Callable
 
 import soundfile as sf
@@ -95,6 +97,17 @@ def _enabled_subtitle_exts(config: AudiobookConfig) -> list[str]:
                             (".vtt", config.export_vtt)) if on]
 
 
+def _combine_script() -> ModuleType:
+    """``scripts/combine_book.py``, loaded by path; it stays standalone."""
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "scripts", "combine_book.py")
+    spec = importlib.util.spec_from_file_location("_combine_book_script", script)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(spec.name, module)   # @dataclass looks its module up in sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
 def _write_book_subtitles(
     config: AudiobookConfig,
     chapter_subs: list[dict[str, str]],
@@ -103,7 +116,7 @@ def _write_book_subtitles(
 ) -> list[str]:
     """Merges chapter subtitles into one file per type next to the combined audio.
 
-    Reuses ``scripts/combine_book.py`` (loaded by path; it stays standalone).
+    Reuses ``scripts/combine_book.py``.
     Never raises: a failure logs a warning and returns no extensions.
 
     Args:
@@ -117,14 +130,7 @@ def _write_book_subtitles(
     if not any(chapter_subs) or len(durations) != len(chapter_subs):
         return []
     try:
-        import importlib.util
-
-        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                              "scripts", "combine_book.py")
-        spec = importlib.util.spec_from_file_location("_combine_book_script", script)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules.setdefault(spec.name, module)   # @dataclass looks its module up in sys.modules
-        spec.loader.exec_module(module)
+        module = _combine_script()
         chapters = [
             module.Chapter(number=i, title="", subtitles=subs, seconds=sec)
             for i, (subs, sec) in enumerate(zip(chapter_subs, durations), 1)
@@ -247,8 +253,9 @@ def _combine_chapters(
         for key, value in extra_tags(config):
             fh.write(f"{key}={_ffmetadata_escape(value)}\n")
         start_ms = 0
+        padded = _combine_script().packet_seconds if fmt == "mp3" else lambda _path: 0.0
         for number, (p, title) in enumerate(zip(files, titles)):
-            end_ms = start_ms + max(1, int(round(_probe_duration(p) * 1000)))
+            end_ms = start_ms + max(1, int(round((padded(p) or _probe_duration(p)) * 1000)))
             title = title or os.path.splitext(os.path.basename(p))[0]
             if fmt == "ogg":
                 fh.write(_vorbis_chapter_tags(number, start_ms, title))

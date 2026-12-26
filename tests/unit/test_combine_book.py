@@ -140,6 +140,24 @@ class TestCombine:
         chapters = cb.match_chapters(files, book, allow_missing=False)
         assert cb.combine_audio(chapters, book, str(root / "again.mp3"), "", 64, str(root)) is True
 
+    def test_mp3_chapter_times_do_not_drift(self, tmp_path):
+        """A copied MP3 chapter keeps its encoder padding, and MP3 has no timestamps to hide it."""
+        from audiobook_factory.book_assembly import _combine_chapters
+        from audiobook_factory.config import AudiobookConfig
+
+        files = [str(tmp_path / f"{n:02d}.mp3") for n in range(12)]
+        for number, path in enumerate(files):
+            _tone(path, 1 + number * 0.05)
+        chapters = [cb.Chapter(number=n, title="x", audio=path) for n, path in enumerate(files, 1)]
+        assert cb.combine_audio(chapters, cb.Book(title="B", author=""), str(tmp_path / "a.mp3"), "", 64, str(tmp_path))
+        seconds: list[float] = []
+        config = AudiobookConfig(output_dir=str(tmp_path / "app"), book_title="B", output_format="mp3")
+        joined = _combine_chapters(config, files, ["x"] * 12, seconds)
+        for total, book in ((sum(c.seconds for c in chapters), tmp_path / "a.mp3"), (sum(seconds), joined)):
+            pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", str(book), "-f", "s16le", "-"],
+                                 capture_output=True, check=True).stdout
+            assert total == pytest.approx(len(pcm) / 2 / 24000, abs=0.1)
+
     def test_progress_file_is_found_among_the_inputs(self, downloads):
         root, part1, archive = downloads
         shutil.copy(root / "generation_progress.json", part1 / "generation_progress.json")
