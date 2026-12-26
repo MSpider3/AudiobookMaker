@@ -173,10 +173,6 @@ class SileroProvider(BaseTTSProvider):
         self._model_id: str = ""
         self._lock = threading.RLock()
 
-    @property
-    def device(self) -> str:
-        return self._device
-
     @staticmethod
     def model_commercial_use(model_id: str) -> bool:
         """True when the weights of *model_id* may be used commercially (MIT)."""

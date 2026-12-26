@@ -211,7 +211,7 @@ class TestLoadWithoutTheLock:
 class TestEngineSwitch:
 
     def test_other_engine_cannot_load_while_one_is_loading(self, manager):
-        from audiobook_factory import pipeline as pipeline_mod
+        from audiobook_factory import tts_preview
 
         load_a = _gated(manager)
         thread, out = _start_load(manager, "engine-a", load_a)
@@ -222,7 +222,7 @@ class TestEngineSwitch:
             _promptly(manager.get_pool, "engine-b", load_b.factory, min_vram_gb=0.0)
         assert load_b.created == [], "engine-b must not load next to engine-a"
         with pytest.raises(RuntimeError, match="being generated"):
-            _promptly(pipeline_mod._pool_for_preview, "engine-b")
+            _promptly(tts_preview._pool_for_preview, "engine-b")
 
         load_a.open()
         pool_a = _finish(thread, out)

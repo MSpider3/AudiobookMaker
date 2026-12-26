@@ -24,6 +24,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from audiobook_factory.narration_delivery import delivery_scope
 from audiobook_factory.pipeline import AudiobookConfig
 from audiobook_factory.tts_providers import get_tts_provider
 
@@ -315,3 +316,67 @@ class TestMaya:
         model = _FakeMaya.instances[-1]
         provider.cleanup()
         assert model.closed and not provider.is_ready
+
+
+# ── Per-line dialogue delivery ────────────────────────────────────────────────
+
+_DIRECTED = {"dialogue_delivery": "directed"}
+_STYLES = {"One.": "neutral", "Two.": "soft", "Three.": "tense", "Four.": "angry", "Five.": "projected"}
+
+
+def _breeze_calls(breeze, tmp_path, directions, **settings):
+    """The (template, instructions) of every batch, and the clip lengths in input order."""
+    model, seen = breeze
+    calls = []
+    original = model.generate
+
+    def _generate(**kwargs):
+        calls.append((seen["template"], {r["text"]: r.get("instruction") for r in kwargs["requests"]}))
+        return original(**kwargs)
+
+    model.generate = _generate
+    config = AudiobookConfig(voice_transcript="Hi.", **settings)
+    with delivery_scope(directions):
+        clips = get_tts_provider("breeze", config, device="cpu").synthesize_batch(list(_STYLES), _voice(tmp_path))
+    return calls, [round(duration, 1) for _, duration in clips]
+
+
+class TestBreezeDelivery:
+
+    def test_option_off_and_non_english_keep_one_plain_batch(self, breeze, tmp_path):
+        plain = [("ref_clone_tata", dict.fromkeys(_STYLES))]
+        assert _breeze_calls(breeze, tmp_path, _STYLES)[0] == plain
+        assert _breeze_calls(breeze, tmp_path, _STYLES, language="Chinese", tts_options=_DIRECTED)[0] == plain
+
+    def test_neutral_lines_go_apart_and_order_is_kept(self, breeze, tmp_path):
+        calls, clips = _breeze_calls(breeze, tmp_path, _STYLES, tts_options=_DIRECTED)
+        assert calls[0] == ("ref_clone_tata", {"One.": None})
+        assert calls[1] == ("ref_edit_tata", {
+            "Two.": "Use a softer delivery while keeping the same speaker.",
+            "Three.": "Use a restrained, tense delivery while keeping the same speaker.",
+            "Four.": "Speak with open anger, sharp, clipped and forceful, while keeping the same speaker.",
+            "Five.": "Project the voice more strongly while keeping the same speaker.",
+        })
+        assert clips == [0.1, 0.1, 0.2, 0.3, 0.4]   # the fake counts within each batch
+
+    def test_the_users_style_prompt_is_kept_and_extended(self, breeze, tmp_path):
+        calls, _ = _breeze_calls(breeze, tmp_path, _STYLES, tts_instruct="Calm.", tts_options=_DIRECTED)
+        ((template, instructions),) = calls
+        assert template == "ref_edit_tata" and instructions["One."] == "Calm."
+        assert instructions["Two."] == "Calm. Use a softer delivery while keeping the same speaker."
+
+
+@pytest.mark.parametrize("style,speed", [(None, 1.0), ("neutral", 1.0), ("soft", 0.95), ("angry", 1.04)])
+def test_f5tts_delivery_is_a_small_pace_change(tmp_path, style, speed):
+    clip = tmp_path / "voice.wav"
+    clip.write_bytes(_voice(tmp_path))
+    seen = []
+    for options in ({}, _DIRECTED):
+        provider = get_tts_provider("f5tts", AudiobookConfig(tts_options=options), device="cpu")
+        provider._model = types.SimpleNamespace(
+            infer=lambda **kwargs: seen.append(kwargs) or (np.zeros(2400, dtype=np.float32), 24000, None))
+        with delivery_scope(style):
+            provider.synthesize("Stop there.", str(clip), return_bytes=True)
+    off, on = seen
+    assert off["speed"] == 1.0 and on["speed"] == pytest.approx(speed)
+    assert {**on, "speed": off["speed"]} == off

@@ -274,6 +274,18 @@ class TestRequestValidation:
     def _post(self, client, **config):
         return client.post("/api/v1/generate", json=_payload(**config))
 
+    def test_reviewed_rows_are_checked_before_queueing(self):
+        from audiobook_factory.narration_book import book_rows
+        from audiobook_factory.text_extractor import ExtractedChapter
+
+        rows = book_rows([(1, ExtractedChapter(**_CHAPTER))])
+        with TestClient(app) as client:
+            before = set(tasks)
+            bad = self._post(client, narration_script=[dict(rows[0], text="Mismatch")])
+            assert bad.status_code == 400 and bad.json()["detail"]["field"] == "narration_script"
+            assert set(tasks) == before
+            assert self._post(client, narration_script=rows).status_code == 200
+
     def test_valid_request_is_accepted(self):
         with TestClient(app) as client:
             res = self._post(client, voice_file=_VOICE, tts_options={"speed_hint": 1.0, "flag": True, "note": None})
@@ -380,6 +392,13 @@ class TestRequestValidation:
         assert cfg.verify_chunks == "off"          # the request's own value
         assert cfg.max_chapter_retries == 3        # filled by the preset
         assert worker_mod.prepare_config({"tts_provider_name": "mock", "preset": "fast"}).verify_chunks == "off"
+
+    def test_prepare_config_uses_the_engines_own_sampling_values_unless_sent(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("ABM_OUTPUT_BASE", str(tmp_path))
+        fish = worker_mod.prepare_config({"tts_provider_name": "fish", "top_k": 12})
+        assert (fish.temperature, fish.top_k) == (0.8, 12)
+        plain = worker_mod.prepare_config({})
+        assert plain.temperature == worker_mod.AudiobookConfig().temperature
 
     @pytest.mark.parametrize("bad", ["turbo", 3, ["fast"]])
     def test_prepare_config_rejects_an_unknown_preset(self, bad, tmp_path, monkeypatch):
@@ -716,3 +735,19 @@ def test_prepare_config_refuses_a_cover_that_is_not_an_image(tmp_path, monkeypat
     png = tmp_path / "c.png"
     png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 20)
     assert worker_mod.prepare_config({"tts_provider_name": "mock", "output_dir": "B", "cover_image": str(png)})
+
+
+def test_prepare_config_applies_a_reading_style_but_not_over_sent_values():
+    import api.worker as worker_mod
+
+    cfg = worker_mod.prepare_config({
+        "tts_provider_name": "fish", "narration_mode": "expressive", "emotional_continuity": False,
+        "tts_options": {"speaker_tag": False},
+    })
+    assert (cfg.narration_pacing, cfg.contextual_pronunciation, cfg.emotional_continuity) == (True, True, False)
+    assert cfg.tts_options == {"speaker_tag": False, "dialogue_delivery": "directed"}
+    own = worker_mod.prepare_config({
+        "tts_provider_name": "fish", "narration_mode": "studio", "tts_options": {"dialogue_delivery": "off"}})
+    assert own.tts_options == {"dialogue_delivery": "off"} and own.verify_chunks == "asr"
+    with pytest.raises(worker_mod.ConfigError, match="narration_mode"):
+        worker_mod.prepare_config({"tts_provider_name": "fish", "narration_mode": "loud"})

@@ -13,14 +13,19 @@ import asyncio
 import logging
 import os
 import queue
+import tempfile
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from audiobook_factory.config import QUALITY_PRESETS, apply_preset, validate
+from audiobook_factory.config import (
+    DIRECTED_NARRATION_MODES, NARRATION_MODES, QUALITY_PRESETS, apply_preset, validate,
+)
 from audiobook_factory.pipeline import AudiobookConfig, CancelToken, run_pipeline
 from audiobook_factory.book_metadata import looks_like_image
 from audiobook_factory.utils import is_inside as _is_inside
+from audiobook_factory.narration_delivery import mode_tts_options
+from audiobook_factory.narration_rules import REGIONS
 from audiobook_factory.text_extractor import ExtractedChapter
 
 logger = logging.getLogger(__name__)
@@ -100,6 +105,53 @@ def _require_regular_file(value: Any, field_name: str) -> None:
         )
 
 
+def _require_palette_folder(value: Any) -> None:
+    """Allows only palette folders the server or its web UI made: a client must not pick any folder."""
+    if value is None or value == "":
+        return
+    if isinstance(value, str) and "\x00" not in value and os.path.isdir(value):
+        folder = os.path.realpath(value)
+        temp = os.path.realpath(tempfile.gettempdir())
+        in_ui_temp = _is_inside(folder, temp) and os.path.relpath(folder, temp).startswith("abm_ui_")
+        if in_ui_temp or _is_inside(folder, get_output_base()):
+            return
+    raise ConfigError(
+        "invalid_path", "voice_palette must be a folder uploaded in the web UI or kept in the output folder.",
+        "voice_palette",
+    )
+
+
+def _is_dash_cue(region: Any, dash: Any, length: int) -> bool:
+    """The region ("" for none) and ``(printed paragraph, speech ranges)`` of a paragraph opening with a dash."""
+    return ((region == "" or region in REGIONS) and isinstance(dash, (list, tuple)) and len(dash) == 2
+            and isinstance(dash[0], str) and isinstance(dash[1], list) and all(
+                isinstance(span, (list, tuple)) and len(span) == 2 and all(type(n) is int for n in span)
+                and 0 <= span[0] < span[1] <= length for span in dash[1]))
+
+
+def prepare_chapters(raw: list[dict]) -> list[ExtractedChapter]:
+    """Deserialize extraction metadata without accepting pre-planned synthesis jobs."""
+    chapters = []
+    for index, ch in enumerate(raw, 1):
+        cues = ch.get("narration_cues") or {}
+        if not isinstance(cues, dict):
+            raise ConfigError("invalid_config", "Expected a narration cue map", "narration_cues")
+        for text, cue in cues.items():
+            if (not isinstance(cue, (list, tuple)) or len(cue) not in (2, 3, 4) or not isinstance(cue[0], str)
+                    or (len(cue) == 3 and cue[2] not in REGIONS)
+                    or (len(cue) == 4 and not _is_dash_cue(cue[2], cue[3], len(text)))
+                    or not isinstance(cue[1], list) or any(
+                        not isinstance(span, (list, tuple)) or len(span) != 2
+                        or not all(type(n) is int for n in span) or not 0 <= span[0] < span[1] <= len(text)
+                        for span in cue[1])):
+                raise ConfigError("invalid_config", "Invalid scene, emphasis or region cue", "narration_cues")
+        chapters.append(ExtractedChapter(
+            num=ch.get("num", index), title=ch.get("title", ""), text=ch.get("text", ""),
+            sentences=ch.get("sentences", []), narration_cues=cues,
+        ))
+    return chapters
+
+
 def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> AudiobookConfig:
     """Builds the AudiobookConfig of an API request, rejecting unsafe values.
 
@@ -110,9 +162,12 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
       files elsewhere.
     * ``voice_file``, ``cover_image``, ``voice_preset`` and every provider
       option of kind ``"file"`` must be empty or an existing regular file.
+    * ``voice_palette`` must be empty or a folder of the web UI or the output base.
     * ``tts_options`` must be a flat ``{str: scalar}`` mapping.
+    * Sampling values the request leaves out are the engine's recommended ones.
     * ``preset`` (optional) names a ``QUALITY_PRESETS`` entry; it fills only
-      the keys the request did not send.
+      the keys the request did not send. ``narration_mode`` (optional) does the
+      same for a reading style of ``NARRATION_MODES``.
     * Everything else passes ``audiobook_factory.config.validate`` (choice
       fields and numeric ranges), the same check the UI and the CLI apply.
 
@@ -134,7 +189,7 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
         With a ``code`` describing what was rejected.
     """
     from audiobook_factory.tts_providers.registry import (
-        canonical_name, is_known_provider, provider_info,
+        apply_recommended_settings, canonical_name, is_known_provider, provider_info,
     )
 
     if not isinstance(config_dict, dict):
@@ -162,6 +217,20 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
             )
         config_dict = apply_preset(preset, dict(config_dict), explicit=set(config_dict))
 
+    mode = config_dict.get("narration_mode")
+    if mode is not None:
+        # The reading style, also filling only what the request did not set itself.
+        if not isinstance(mode, str) or mode not in NARRATION_MODES:
+            raise ConfigError(
+                "invalid_narration_mode",
+                f"Unknown narration_mode {mode!r}. Supported options: {sorted(NARRATION_MODES)}", "narration_mode",
+            )
+        config_dict = apply_preset(mode, dict(config_dict), set(config_dict), NARRATION_MODES)
+        raw_options = {**mode_tts_options(config_dict, mode in DIRECTED_NARRATION_MODES)[0], **raw_options}
+
+    # Like the CLI and the web page: the engine's own sampling values, not Qwen's, where the request sent none.
+    config_dict = apply_recommended_settings(
+        config_dict.get("tts_provider_name"), dict(config_dict), explicit=set(config_dict))
     try:
         cfg = AudiobookConfig.from_dict(config_dict)
     except Exception as exc:
@@ -207,6 +276,7 @@ def prepare_config(config_dict: Any, *, contain_output_dir: bool = True) -> Audi
 
     for name in _PATH_FIELDS:
         _require_regular_file(getattr(cfg, name, None), name)
+    _require_palette_folder(cfg.voice_palette)
     if cfg.cover_image and not looks_like_image(cfg.cover_image):
         raise ConfigError("invalid_cover", "cover_image is not a JPEG, PNG, GIF or WebP image.", "cover_image")
 
@@ -303,6 +373,9 @@ class Task:
             # Up to _MAX_COMPLETED_TASKS finished tasks stay in memory; none
             # of them needs the book's full text any more.
             self.chapters = []
+            if isinstance(self.config_dict, dict):
+                self.config_dict.pop("narration_script", None)
+                self.config_dict.pop("narration_dictionary", None)
         await self.broadcast({"type": "status", "status": new_status})
 
     async def end_session(self, files: Optional[List[str]] = None, error: Optional[str] = None):
@@ -382,7 +455,7 @@ async def monitor_task(task: Task, log_q: queue.Queue, prog_q: queue.Queue, futu
         await asyncio.sleep(0.1)
 
 
-from audiobook_factory.gpu_pool import GPUDetector, GPUPoolManager
+from audiobook_factory.gpu_pool import GPUPoolManager
 
 
 def _get_active_gpu_count() -> int:
@@ -469,19 +542,13 @@ _started: dict[str, AudiobookConfig] = {}
 
 def _blocking_started(cfg: AudiobookConfig, task_id: str) -> list[str]:
     """Engines of started tasks whose model this task cannot share (other engine or load key)."""
-    from audiobook_factory.pipeline import _load_key_matches
+    from audiobook_factory.model_load import _load_key_matches, _pool_load_key
 
     return [
         other.tts_provider_name for tid, other in list(_started.items())
         if tid != task_id and not other.preview_mode
-        and (other.tts_provider_name != cfg.tts_provider_name or not _load_key_matches(_pool_load_key_of(other), cfg))
+        and (other.tts_provider_name != cfg.tts_provider_name or not _load_key_matches(_pool_load_key(other, ""), cfg))
     ]
-
-
-def _pool_load_key_of(cfg: AudiobookConfig) -> tuple:
-    from audiobook_factory.pipeline import _pool_load_key
-
-    return _pool_load_key(cfg, "")
 
 
 def _blocking_providers(manager: GPUPoolManager, cfg: AudiobookConfig) -> list[str]:
@@ -491,7 +558,7 @@ def _blocking_providers(manager: GPUPoolManager, cfg: AudiobookConfig) -> list[s
     model or option set: ``get_pool`` would have to reload it and refuses
     while it is in use (the dtype is not compared, see ``_load_key_matches``).
     """
-    from audiobook_factory.pipeline import _load_key_matches
+    from audiobook_factory.model_load import _load_key_matches
 
     busy = manager.busy_providers()
     blocking = [name for name in busy if name != cfg.tts_provider_name]
@@ -548,25 +615,8 @@ async def _wait_for_other_providers_idle(
         await asyncio.sleep(1.0)
 
 
-async def _process_single_task(task_id: str, sem: Any | None = None) -> None:
-    """Runs one task to a terminal state.
-
-    Parameters
-    ----------
-    task_id : str
-        Key of the task in ``tasks``.
-    sem : Any | None
-        Optional async context manager held for the duration of the run.
-        ``worker_loop`` limits concurrency itself and passes nothing.
-    """
-    if sem is None:
-        await _execute_task(task_id)
-        return
-    async with sem:
-        await _execute_task(task_id)
-
-
-async def _execute_task(task_id: str) -> None:
+async def _process_single_task(task_id: str) -> None:
+    """Runs one task to a terminal state."""
     task = tasks.get(task_id)
     if not task:
         _queue_task_done()
@@ -586,14 +636,7 @@ async def _execute_task(task_id: str) -> None:
         # endpoint validates too; this covers tasks created any other way and
         # files that disappeared while the task was queued.
         cfg = prepare_config(task.config_dict)
-        chapters = [
-            ExtractedChapter(
-                num=ch.get("num", idx + 1),
-                title=ch.get("title", ""),
-                text=ch.get("text", ""),
-                sentences=ch.get("sentences", [])
-            ) for idx, ch in enumerate(task.chapters)
-        ]
+        chapters = prepare_chapters(task.chapters)
 
         await _wait_for_other_providers_idle(cfg, task)
         if task.cancel_token.is_cancelled or task.status == "cancelled":

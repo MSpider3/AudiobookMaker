@@ -19,8 +19,8 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-import cli
-from audiobook_factory.config import QUALITY_PRESETS, AudiobookConfig, apply_preset, validate
+from headless import arguments, dry_run, run_settings
+from audiobook_factory.config import OUTPUT_PRESETS, QUALITY_PRESETS, AudiobookConfig, apply_preset, validate
 from audiobook_factory.estimate import (
     NO_ESTIMATE, estimate_wall_seconds, format_estimate, speed_factor,
 )
@@ -29,7 +29,7 @@ from audiobook_factory.tts_providers.registry import ENGINE_SPEED_T4, provider_n
 
 
 def _parse(*argv):
-    return cli._build_parser().parse_args([str(a) for a in argv])
+    return arguments._build_parser().parse_args([str(a) for a in argv])
 
 
 # ── Estimate ──────────────────────────────────────────────────────────────────
@@ -83,7 +83,7 @@ class TestDryRunEstimate:
         text = "x" * 4950  # 330 s of audio at 15 characters per second
         chapter = ExtractedChapter(num=1, title="One", text=text, sentences=[text])
         cfg = AudiobookConfig(tts_provider_name=provider)
-        cli._print_dry_run(cfg, {}, [(1, chapter)], {}, devices)
+        dry_run._print_dry_run(cfg, {}, [(1, chapter)], {}, devices)
         return capsys.readouterr().out
 
     def test_prints_the_estimate_for_a_known_engine(self, capsys):
@@ -154,7 +154,7 @@ class TestPresetFlag:
             _parse("p.json", "--preset", "turbo")
 
     def test_help_lists_every_preset_with_its_description(self):
-        help_text = " ".join(cli._build_parser().format_help().split())
+        help_text = " ".join(arguments._build_parser().format_help().split())
         for name, preset in QUALITY_PRESETS.items():
             assert f"{name}: {preset['description']}" in help_text
 
@@ -167,11 +167,11 @@ class TestPresetFlag:
             "book_title": "Preset Book", "settings": saved,
             "chapters": [{"num": 1, "title": "C", "status": "pending", "text": "Some text.", "sentences": ["Some text."]}],
         }), encoding="utf-8")
-        _meta, settings, _chapters, _path = cli._load_config(_parse(path, *argv))
+        _meta, settings, _chapters, _path = run_settings._load_config(_parse(path, *argv))
         return settings
 
     def test_preset_overrides_the_saved_json_but_not_a_flag(self, tmp_path):
-        settings = self._settings(
+        settings = TestPresetFlag._settings(
             tmp_path, {"verify_chunks": "duration", "max_chapter_retries": 0},
             "--preset", "best", "--verify", "off",
         )
@@ -185,23 +185,76 @@ class TestPresetFlag:
 class TestUiPreset:
 
     def test_maps_a_preset_to_control_values(self):
-        import app
-        assert app.preset_updates("fast") == QUALITY_PRESETS["fast"]["settings"]
+        from ui import handlers
+        assert handlers.preset_updates("fast") == QUALITY_PRESETS["fast"]["settings"]
 
     def test_custom_and_unknown_change_nothing(self):
-        import app
-        assert app.preset_updates("custom") == {}
-        assert app.preset_updates(None) == {}
+        from ui import handlers
+        assert handlers.preset_updates("custom") == {}
+        assert handlers.preset_updates(None) == {}
 
     def test_handler_returns_one_update_per_slot(self):
-        import app
-        updates = app.on_preset_change("fast")
-        assert len(updates) == len(app._PRESET_SLOTS)
-        by_slot = dict(zip(app._PRESET_SLOTS, updates))
+        from ui import handlers
+        updates = handlers.on_preset_change("fast")
+        assert len(updates) == len(handlers._PRESET_SLOTS)
+        by_slot = dict(zip(handlers._PRESET_SLOTS, updates))
         assert by_slot["verify_chunks"]["value"] == "off"
         assert "value" not in by_slot["verify_max_retries"]  # fast does not set it
 
     def test_every_preset_field_has_a_control_slot(self):
-        import app
+        from ui import handlers
         for preset in QUALITY_PRESETS.values():
-            assert set(preset["settings"]) <= set(app._PRESET_SLOTS)
+            assert set(preset["settings"]) <= set(handlers._PRESET_SLOTS)
+
+
+class TestOutputPresets:
+    @pytest.fixture(autouse=True)
+    def _handlers(self):
+        global handlers
+        from ui import handlers
+
+    @pytest.mark.parametrize("name", list(OUTPUT_PRESETS))
+    def test_values_pass_validate_and_fit_the_ui_controls(self, name):
+        from ui import shared
+
+        values = OUTPUT_PRESETS[name]["settings"]
+        validate(AudiobookConfig(**values))
+        assert set(values) <= set(handlers._OUTPUT_PRESET_SLOTS)
+        choices = {"output_format": shared._OUTPUT_FORMATS, "bitrate_kbps": shared._BITRATES,
+                   "sample_rate": shared._SAMPLE_RATES, "channels": shared._CHANNELS}
+        for key, value in values.items():
+            if key in choices:
+                assert value in choices[key]
+            if key in ("lufs", "true_peak"):
+                low, high, _step = shared._RANGES[key]
+                assert low <= value <= high
+
+    def test_retail_stays_inside_the_retail_check_limits(self):
+        from audiobook_factory import retail_check as rc
+
+        values = OUTPUT_PRESETS["retail"]["settings"]
+        assert values["true_peak"] < rc._PEAK_MAX_DB and rc._RMS_MIN_DB < values["lufs"] < rc._RMS_MAX_DB
+        assert values["bitrate_kbps"] >= rc._MP3_MIN_KBPS and values["sample_rate"] == rc._MP3_SAMPLE_RATE
+
+    def test_a_typed_flag_beats_the_preset_and_the_preset_beats_the_saved_json(self, tmp_path):
+        settings = TestPresetFlag._settings(
+            tmp_path, {"bitrate_kbps": 64, "true_peak": -1.0},
+            "--output-preset", "retail", "--bitrate", "256",
+        )
+        assert settings["bitrate_kbps"] == 256 and settings["true_peak"] == -3.5
+        assert settings["retail_check"] is True
+
+    def test_review_report_flag_and_saved_value(self, tmp_path):
+        assert TestPresetFlag._settings(tmp_path, {}, "--review-report")["review_report"] is True
+        assert AudiobookConfig.from_dict({"review_report": True}).review_report is True
+        assert AudiobookConfig.from_dict({}).review_report is False
+
+    def test_handler_clears_what_an_earlier_preset_set(self):
+        """Picking another preset must not keep retail's credits, check or loudness."""
+        updates = dict(zip(handlers._OUTPUT_PRESET_SLOTS, handlers.on_output_preset_change("archive")))
+        assert updates["output_format"]["value"] == "flac"
+        base = AudiobookConfig()
+        for key in handlers._OUTPUT_PRESET_SLOTS:
+            if key != "output_format":
+                assert updates[key]["value"] == getattr(base, key), key
+        assert all("value" not in u for u in handlers.on_output_preset_change("custom"))

@@ -23,7 +23,9 @@ import dataclasses
 from dataclasses import dataclass, field
 import logging
 import os
+from pathlib import Path
 import queue
+import tempfile
 import threading
 import time
 from typing import Callable, TYPE_CHECKING
@@ -32,8 +34,11 @@ import gc
 import torch
 from audiobook_factory.gpu_pool import GPUDetector, ProviderPool
 from audiobook_factory.chunk_planner import _chunk
-from audiobook_factory.config import AudiobookConfig, CancelToken
-from audiobook_factory import chunk_store
+from audiobook_factory.config import AudiobookConfig, CancelToken, retake_config
+from audiobook_factory.narration_delivery import Direction, delivery_scope
+from audiobook_factory.narration_quality import inspect_clip
+from audiobook_factory import chunk_store, voice_palette
+from audiobook_factory.chunk_verifier import VOICE_DIFFERS
 from audiobook_factory.utils import _check_rust, _cleanup_chunk_files
 
 if TYPE_CHECKING:
@@ -64,6 +69,8 @@ def _expand_chunks(
     max_len: int,
     pause: float,
     chunk_pauses: list[float] | None = None,
+    *,
+    owners: list[int] | None = None,
 ) -> tuple[list[str], list[float]]:
     """Splits each entry further where its script needs a lower limit.
 
@@ -84,6 +91,8 @@ def _expand_chunks(
             trailing = float(chunk_pauses[position])
         for piece_index, piece in enumerate(pieces):
             chunks.append(piece)
+            if owners is not None:
+                owners.append(position)
             pauses.append(trailing if piece_index == len(pieces) - 1 else float(pause))
     return chunks, pauses
 
@@ -145,6 +154,11 @@ class _WorkShare:
 
     Attributes:
         workers: Stage B workers still running.
+        styles: Directions keyed by physical chunk index.
+        takes: Alternate take plans keyed by physical chunk index.
+        reuse_takes: Whether to read previously cached candidates.
+        voices: ``(recording, transcript, WAV bytes)`` keyed by physical chunk
+            index, when lines are spoken from a voice palette.
         batches: Batches each device has finished.
         busy_seconds: Time each device spent synthesizing.
         _busy: Workers currently synthesizing a batch.
@@ -152,6 +166,11 @@ class _WorkShare:
     """
 
     workers: int = 1
+    styles: dict[int, Direction] = field(default_factory=dict)
+    takes: dict[int, tuple[int, int | None]] = field(default_factory=dict)
+    reuse_takes: bool = True
+    current: dict[int, tuple[str, int | None]] = field(default_factory=dict)
+    voices: dict[int, tuple[str, str, bytes]] = field(default_factory=dict)
     batches: dict[str, int] = field(default_factory=dict, init=False)
     busy_seconds: dict[str, float] = field(default_factory=dict, init=False)
     _busy: int = field(default=0, init=False)
@@ -171,8 +190,14 @@ class _WorkShare:
             free_workers = max(1, self.workers - self._busy)
             with work_queue.mutex:
                 queued = list(work_queue.queue)
-                wanted = max(1, min(int(batch_size), -(-len(queued) // free_workers)))
-                batch = queued[::free_workers][:wanted]
+                # One engine call has one reference recording.
+                alike = [item for item in queued if self.voices.get(item[0]) == self.voices.get(queued[0][0])]
+                wanted = max(1, min(int(batch_size), -(-len(alike) // free_workers)))
+                batch = alike[::free_workers][:wanted]
+                # A batch is directed by text, so the same words said two ways cannot share one.
+                spoken: dict[str, Direction | None] = {}
+                batch = [item for item in batch if spoken.setdefault(item[1], self.styles.get(item[0]))
+                         == self.styles.get(item[0])]
                 taken = {id(item) for item in batch}
                 work_queue.queue.clear()
                 work_queue.queue.extend(item for item in queued if id(item) not in taken)
@@ -242,7 +267,8 @@ def _concat_partial(
     out_path: str,
     config: AudiobookConfig,
     pauses: list[float] | None = None,
-) -> None:
+    neutral: list[bool] | None = None,
+) -> list[float] | None:
     """Concatenates chunk WAV files with pause padding into an intermediate partial WAV file without loudnorm.
 
     Args:
@@ -251,6 +277,11 @@ def _concat_partial(
         config: AudiobookConfig; ``config.pause`` is the default silence.
         pauses: Seconds of silence after each chunk, aligned with
             ``chunk_paths``. Defaults to ``config.pause`` for every chunk.
+        neutral: Which chunks are spoken plainly; only those are level matched.
+
+    Returns:
+        With a studio step on (``studio_sound``), each chunk's seconds in the
+        written audio; otherwise None.
 
     Raises:
         RuntimeError: If a chunk file is missing or unreadable. Skipping it
@@ -264,13 +295,19 @@ def _concat_partial(
     valid_paths, valid_pauses = list(chunk_paths), list(pauses)
     import numpy as np
     import soundfile as sf
+    from audiobook_factory import studio_sound
+
+    if studio_sound.enabled(config):
+        try:
+            return studio_sound.join(valid_paths, out_path, config, valid_pauses, neutral)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise RuntimeError(f"Failed to join the chunks: {exc}") from exc
 
     # The provider decides the rate of its chunks; config.sample_rate is the
     # *output* rate and is applied when the chapter is encoded. Stamping the
     # partial with config.sample_rate would change pitch and speed whenever
     # the two differ.
     sr = 0
-    fade_len = 0
 
     segments = []
     for i, p in enumerate(valid_paths):
@@ -281,21 +318,21 @@ def _concat_partial(
             if len(data) > 0:
                 if sr == 0:
                     sr = int(chunk_sr)
-                    fade_len = min(int(0.005 * sr), 120)  # 5ms micro-fade to eliminate digital clicks/pops
-                # Apply 5ms micro fade-in and fade-out to prevent boundary clicks/pops
-                if len(data) > 2 * fade_len and fade_len > 0:
-                    fade_in = np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
-                    fade_out = np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
-                    data = data.copy()
-                    data[:fade_len] *= fade_in
-                    data[-fade_len:] *= fade_out
-                segments.append(data)
+                segments.append(studio_sound.micro_fade(data, sr))
                 segments.append(np.zeros(int(max(0.0, valid_pauses[i]) * sr), dtype=np.float32))
         except Exception as exc:
             raise RuntimeError(f"Failed to read chunk {p} during partial concat: {exc}") from exc
     if segments:
         raw = np.concatenate(segments)
         sf.write(out_path, raw, sr)
+    return None
+
+
+def _spoken_plainly(style: Direction | None, voice: tuple[str, str, bytes] | None) -> bool:
+    """False for a line directed or recorded as soft, tense, angry or projected."""
+    from audiobook_factory.review_report import _neutral
+
+    return _neutral(style) and (voice is None or Path(voice[0]).stem == "neutral")
 
 
 def _master_final(partial_paths: list[str], out_path: str, config: AudiobookConfig) -> bool:
@@ -358,6 +395,12 @@ def _master_final(partial_paths: list[str], out_path: str, config: AudiobookConf
     return normalized
 
 
+def _can_batch(provider: BaseTTSProvider) -> bool:
+    """Whether the engine speaks several texts in one pass."""
+    info = provider.info() if hasattr(provider, "info") else None
+    return info is None or info.supports_batch
+
+
 def _batch_size_for(device: str, provider: BaseTTSProvider, config: AudiobookConfig) -> int:
     """Chooses how many chunks a device synthesizes per provider call.
 
@@ -367,8 +410,7 @@ def _batch_size_for(device: str, provider: BaseTTSProvider, config: AudiobookCon
     explicit = int(getattr(config, "batch_size", 0) or 0)
     if explicit > 0:
         return explicit
-    info = provider.info() if hasattr(provider, "info") else None
-    if info is not None and not info.supports_batch:
+    if not _can_batch(provider):
         return _SEQUENTIAL_BATCH_SIZE
     return GPUDetector.suggest_batch_size(
         device, config.max_len, getattr(config, "vram_headroom_gb", 2.0)
@@ -389,6 +431,18 @@ def _as_wav_bytes(audio: bytes | str, chunk_index: int) -> bytes:
             f"Chunk {chunk_index} audio synthesis returned empty data ({len(data)} bytes)"
         )
     return data
+
+
+def _check_hints(config: AudiobookConfig, text: str) -> dict[str, bool]:
+    """``{"expressive": True}`` for a line directed or recorded as soft, tense, angry or projected."""
+    from audiobook_factory.narration_delivery import current_directions, line_style
+
+    scoped = current_directions()
+    style = scoped.get(text) if isinstance(scoped, dict) else scoped
+    if "directed" in (getattr(config, "tts_options", None) or {}).values():
+        style = line_style(style if style is None or isinstance(style, str) else style[0], text)
+    voice = (config.voice_file, "", b"") if getattr(config, "voice_palette", "") else None
+    return {} if _spoken_plainly(style, voice) else {"expressive": True}
 
 
 def _verify_and_repair(
@@ -413,7 +467,8 @@ def _verify_and_repair(
     Raises:
         RuntimeError: If every attempt produced no usable audio at all.
     """
-    verdict = verifier.check(text, audio, duration, device=device)
+    hints = _check_hints(config, text)
+    verdict = verifier.check(text, audio, duration, device=device, **hints)
     if verdict.ok:
         return audio, duration, None
 
@@ -427,11 +482,17 @@ def _verify_and_repair(
             chunk_index, best[3], attempt, retries,
         )
         try:
+            speaking, reference = config, voice_ref
+            if best[3].startswith(VOICE_DIFFERS) and getattr(config, "voice_palette", ""):
+                # This style's recording pulls the voice away: say the line from neutral.wav instead.
+                speaking = voice_palette.reference(config)
+                reference = Path(speaking.voice_file).read_bytes()
+                provider.config = speaking
             seed = int(getattr(config, "seed", -1) if getattr(config, "seed", -1) is not None else -1)
             if seed >= 0:
                 # A fixed seed would reproduce the same bad take.
-                provider.config = dataclasses.replace(config, seed=seed + attempt)
-            new_audio, new_duration = provider.synthesize(text, voice_ref, return_bytes=True)
+                provider.config = retake_config(speaking, attempt=attempt)
+            new_audio, new_duration = provider.synthesize(text, reference, return_bytes=True)
             new_audio = _as_wav_bytes(new_audio, chunk_index)
         except CancelledError:
             raise
@@ -440,7 +501,7 @@ def _verify_and_repair(
             continue
         finally:
             provider.config = config
-        new_verdict = verifier.check(text, new_audio, new_duration, device=device)
+        new_verdict = verifier.check(text, new_audio, new_duration, device=device, **hints)
         if new_verdict.ok:
             return new_audio, new_duration, None
         if new_verdict.score < best[0]:
@@ -451,6 +512,105 @@ def _verify_and_repair(
             f"Chunk {chunk_index} has no usable audio after {retries + 1} attempt(s): {best[3]}"
         )
     return best[1], best[2], best[3]
+
+
+def _synthesize_takes(
+    provider: BaseTTSProvider,
+    chunk_index: int,
+    text: str,
+    voice_ref: bytes,
+    config: AudiobookConfig,
+    out_dir: str,
+    cancel_token: CancelToken,
+    take_plan: tuple[int, int | None],
+    reuse_takes: bool,
+    verifier: ChunkVerifier | None,
+    device: str | None,
+    current: tuple[str, int | None] | None = None,
+) -> tuple[bytes, float, str | None]:
+    """Screen a bounded set of candidates under the worker's delivery scope.
+
+    With *current* (``(chunk file in the book, its take number)``) the other
+    takes are only added beside it: the book's audio is returned unchanged.
+    """
+    count, selected = take_plan
+    folder = Path(out_dir) / chunk_store.TAKES_DIR_NAME / str(chunk_index)
+    folder.mkdir(parents=True, exist_ok=True)
+    candidates: dict[int, tuple[list[str], float, bytes, float]] = {}
+    failures: dict[int, str] = {}
+    seed = int(config.seed) if config.seed is not None else -1
+    order = list(range(1, count + 1))
+    if selected is not None and reuse_takes and (folder / f"{selected}.wav").is_file():
+        order.remove(selected)
+        order.insert(0, selected)
+    if current is not None and current[1] in order:
+        order.remove(current[1])
+    for take in order:
+        if cancel_token.is_cancelled:
+            raise CancelledError("Chapter pipeline cancelled during take generation.")
+        path = folder / f"{take}.wav"
+        report = inspect_clip(path) if reuse_takes else None
+        cached = report is not None and not (set(report["flags"]) - {"clipping"})
+        if not cached:
+            original_config = provider.config
+            try:
+                if seed >= 0 and take > 1:
+                    provider.config = retake_config(config, take=take)
+                audio, _ = provider.synthesize(text, voice_ref, return_bytes=True)
+                data = _as_wav_bytes(audio, chunk_index)
+            except CancelledError:
+                raise
+            except Exception as exc:
+                failures[take] = str(exc)
+                continue
+            finally:
+                provider.config = original_config
+            with tempfile.TemporaryDirectory(dir=folder) as temp:
+                staged = Path(temp) / "take.wav"
+                staged.write_bytes(data)
+                report = inspect_clip(staged)
+                if set(report["flags"]) - {"clipping"}:
+                    failures[take] = ", ".join(report["flags"])
+                    continue
+                staged.replace(path)
+        else:
+            data = path.read_bytes()
+        assert report is not None and report["duration"] is not None
+        duration = report["duration"]
+        flags = report["flags"]
+        score = 0.0
+        if verifier is not None and verifier.enabled:
+            hints = _check_hints(config, text)
+            if getattr(verifier, "mode", "") == "difficult":
+                hints["transcribe"] = True  # several takes: the line was worth a closer look
+            verdict = verifier.check(text, data, duration, device=device, **hints)
+            if verdict.score >= _FATAL_VERDICT_SCORE:
+                failures[take] = verdict.reason
+                path.unlink(missing_ok=True)
+                continue
+            score = verdict.score
+            if not verdict.ok:
+                flags.append(verdict.reason)
+        if cached and take == selected:
+            # Selecting a cached take must not retry previously rejected alternatives.
+            return data, duration, ", ".join(flags) or None
+        candidates[take] = flags, score, data, duration
+
+    for take, reason in failures.items():
+        logger.warning("[takes] Chunk %d rejected take %d: %s", chunk_index, take, reason)
+    if current is not None:
+        import soundfile
+
+        return Path(current[0]).read_bytes(), soundfile.info(current[0]).duration, None
+    if selected is not None and selected not in candidates:
+        raise RuntimeError(f"Chunk {chunk_index} selected take {selected} is unusable: {failures[selected]}")
+    if not candidates:
+        detail = "; ".join(f"take {take}: {reason}" for take, reason in failures.items())
+        raise RuntimeError(f"Chunk {chunk_index} has no usable narration takes: {detail}")
+    if selected is None:
+        selected = min(candidates, key=lambda take: (len(candidates[take][0]), candidates[take][1]))
+    flags, _, data, duration = candidates[selected]
+    return data, duration, ", ".join(flags) or None
 
 
 def _synthesize_batch(
@@ -468,6 +628,10 @@ def _synthesize_batch(
     chunks_completed_cb: Callable[[list[int]], None] | None = None,
     chunk_flagged_cb: Callable[[int, str], None] | None = None,
     device: str | None = None,
+    *,
+    takes: dict[int, tuple[int, int | None]] | None = None,
+    reuse_takes: bool = True,
+    current: dict[int, tuple[str, int | None]] | None = None,
 ) -> None:
     """Synthesizes one batch, verifies it and hands each chunk to Stage C.
 
@@ -490,34 +654,48 @@ def _synthesize_batch(
         chunk_flagged_cb: Optional callback for chunks kept despite failing
             verification.
         device: The GPU running *provider*; its own Whisper checks the chunks.
+        takes: Multiple-take plans keyed by physical chunk index.
+        reuse_takes: Reuse candidate WAVs from a previous attempt.
+        current: Chunks whose book audio stays while takes are added (see ``_synthesize_takes``).
 
     Raises:
         Exception: Anything the provider raises; the caller decides what to
             do with the unfinished chunks.
     """
-    texts = [text for _, text in batch]
-    results = provider.synthesize_batch(texts=texts, voice_ref=voice_ref, return_bytes=True)
-    if len(results) != len(batch):
+    takes = takes or {}
+    texts = [text for index, text in batch if index not in takes]
+    results = provider.synthesize_batch(texts=texts, voice_ref=voice_ref, return_bytes=True) if texts else []
+    if len(results) != len(texts):
         raise RuntimeError(
-            f"{provider.get_name()} returned {len(results)} results for a batch of {len(batch)}."
+            f"{provider.get_name()} returned {len(results)} results for a batch of {len(texts)}."
         )
 
+    ordinary = iter(results)
     finished: list[int] = []
     try:
-        for (chunk_index, text), (audio, duration) in zip(batch, results):
-            data = _as_wav_bytes(audio, chunk_index)
-            if verifier is not None and verifier.enabled:
-                data, duration, flag = _verify_and_repair(
-                    provider, verifier, chunk_index, text, data, duration,
-                    voice_ref, config, cancel_token, device=device,
+        for chunk_index, text in batch:
+            if chunk_index in takes:
+                data, duration, flag = _synthesize_takes(
+                    provider, chunk_index, text, voice_ref, config, out_dir, cancel_token,
+                    takes[chunk_index], reuse_takes, verifier, device,
+                    current=(current or {}).get(chunk_index),
                 )
-                if flag:
-                    logger.warning(
-                        "[verify] Chapter %d chunk %d kept (best take) despite failing verification: %s",
-                        chapter_index, chunk_index, flag,
+            else:
+                audio, duration = next(ordinary)
+                data = _as_wav_bytes(audio, chunk_index)
+                flag = None
+                if verifier is not None and verifier.enabled:
+                    data, duration, flag = _verify_and_repair(
+                        provider, verifier, chunk_index, text, data, duration,
+                        voice_ref, config, cancel_token, device=device,
                     )
-                    if chunk_flagged_cb is not None:
-                        chunk_flagged_cb(chunk_index, flag)
+            if flag:
+                logger.warning(
+                    "[verify] Chapter %d chunk %d kept (best take) despite failing verification: %s",
+                    chapter_index, chunk_index, flag,
+                )
+                if chunk_flagged_cb is not None:
+                    chunk_flagged_cb(chunk_index, flag)
             path = chunk_store.write_chunk(out_dir, chapter_index, chunk_index, data)
             master_queue.put(_SynthResult(chunk_index, audio=path, duration=duration))
             finished.append(chunk_index)
@@ -599,7 +777,7 @@ def _stage_b_device_worker(
                     device, batch_size, limit,
                 )
                 batch_size = max(1, int(limit))
-            batch = share.take(work_queue, batch_size)
+            batch = share.take(work_queue, 1 if share.styles and not _can_batch(provider) else batch_size)
             if not batch:
                 if share.others_busy:
                     # A device that fails hands its batch back; stay for it.
@@ -619,11 +797,23 @@ def _stage_b_device_worker(
 
             batch_started = time.monotonic()
             try:
-                _synthesize_batch(
-                    batch, provider, voice_ref, config, out_dir, master_queue,
-                    cancel_token, progress_state, chapter_index, verifier,
-                    chunk_completed_cb, _note_written, chunk_flagged_cb, device=device,
-                )
+                batch_config, batch_ref = config, voice_ref
+                if share.voices:
+                    recording, words, batch_ref = share.voices[batch[0][0]]
+                    batch_config = dataclasses.replace(config, voice_file=recording, voice_transcript=words)
+                    provider.config = batch_config
+                # One line is directed whatever the engine does to its text; a batch by text.
+                directions = {text: share.styles[index] for index, text in batch if index in share.styles}
+                if len(batch) == 1:
+                    directions = share.styles.get(batch[0][0])
+                with delivery_scope(directions or None):
+                    _synthesize_batch(
+                        batch, provider, batch_ref, batch_config, out_dir, master_queue,
+                        cancel_token, progress_state, chapter_index, verifier,
+                        chunk_completed_cb, _note_written, chunk_flagged_cb, device=device,
+                        **({"takes": share.takes, "reuse_takes": share.reuse_takes} if share.takes else {}),
+                        **({"current": share.current} if share.current else {}),
+                    )
                 share.record(device, time.monotonic() - batch_started)
             except CancelledError:
                 logger.debug("Stage B worker on %s cancelled cleanly.", device)
@@ -674,11 +864,16 @@ def run_chapter_pipeline(
     chunk_completed_cb: Callable[[int], None] | None = None,
     *,
     chunk_pauses: list[float] | None = None,
+    chunk_styles: list[Direction | None] | None = None,
+    keep_edited_styles: bool = False,
+    chunk_takes: list[tuple[int, int | None]] | None = None,
+    chunk_voices: list[tuple[str, str, bytes]] | None = None,
     verifier: "ChunkVerifier | None" = None,
     chunks_completed_cb: Callable[[list[int]], None] | None = None,
     chunk_flagged_cb: Callable[[int, str], None] | None = None,
     master_info: dict | None = None,
     chunk_text_overrides: dict[int, str] | None = None,
+    more_takes: dict[int, int] | None = None,
 ) -> list[float]:
     """Synthesizes, masters, and writes one chapter.
 
@@ -703,6 +898,13 @@ def run_chapter_pipeline(
         chunk_completed_cb: Optional callback invoked after each chunk succeeds.
         chunk_pauses: Seconds of silence after each entry of ``sentences``.
             Defaults to ``config.pause`` for all.
+        chunk_styles: Optional delivery direction for each entry of ``sentences``.
+        keep_edited_styles: The styles were chosen by a reviewer, not derived from
+            the text, so a hand-edited chunk keeps its own.
+        chunk_takes: Candidate count (1–3) and optional 1-based manual selection
+            for each entry of ``sentences``. The plan follows all secondary splits.
+            The caller must invalidate cached chunks when the selection changes,
+            and cached candidates when their audio inputs change.
         verifier: Optional ChunkVerifier applied to every synthesized chunk.
         chunks_completed_cb: Optional callback invoked once per batch with
             the chunk indices it finished.
@@ -710,9 +912,13 @@ def run_chapter_pipeline(
             verification, receiving (chunk_index, reason).
         master_info: Optional dict; ``master_info["normalized"]`` is set to
             whether the written WAV is loudness-normalised.
+        chunk_voices: ``(recording, transcript, WAV bytes)`` per entry of
+            *sentences*; it replaces *voice_ref* for that entry's chunks.
         chunk_text_overrides: ``{chunk index: text}`` spoken instead of the
             planned text (the chunk editor). Applied after the plan, so the
             cache key is unaffected.
+        more_takes: ``{chunk index: total takes}`` to make for chunks that are
+            already in the book. Their audio stays; only the missing takes are spoken.
 
     Chunk files stay in ``out_dir`` (FLAC) after the chapter is mastered, so a
     chunk can later be edited and remade on its own; the caller decides when
@@ -728,10 +934,25 @@ def run_chapter_pipeline(
     if cancel_token.is_cancelled:
         raise CancelledError("Chapter pipeline cancelled before start.")
 
+    if chunk_takes is not None:
+        if len(chunk_takes) != len(sentences) or any(
+            type(count) is not int or not 1 <= count <= 3
+            or (selected is not None and (type(selected) is not int or not 1 <= selected <= count))
+            for count, selected in chunk_takes
+        ):
+            raise ValueError("Expected one plan per sentence with 1–3 takes and an optional 1-based selection.")
+        if "voicedesign" in (config.tts_model_name or "").lower() and any(count > 1 for count, _ in chunk_takes):
+            raise ValueError("Use a fixed voice or clone for multiple takes.")
+    more_takes = more_takes or {}
+    if more_takes and "voicedesign" in (config.tts_model_name or "").lower():
+        raise ValueError("Use a fixed voice or clone for multiple takes.")
+
     os.makedirs(out_dir, exist_ok=True)
 
     # ── Stage A: plan chunks ──────────────────────────────────────────────────
-    all_chunks, pauses = _expand_chunks(sentences, config.max_len, float(config.pause), chunk_pauses)
+    paced = bool(getattr(config, "narration_pacing", False))
+    owners = [] if chunk_styles or chunk_takes or chunk_voices or paced else None
+    all_chunks, pauses = _expand_chunks(sentences, config.max_len, float(config.pause), chunk_pauses, owners=owners)
     overrides = chunk_text_overrides or {}
     all_chunks = [overrides.get(i, text) for i, text in enumerate(all_chunks)]
 
@@ -750,7 +971,7 @@ def run_chapter_pipeline(
     resume = getattr(config, "resume_incomplete_chunks", True) and reusable != set()
 
     for idx, chunk_text in enumerate(all_chunks):
-        if resume and (reusable is None or idx in reusable):
+        if resume and idx not in more_takes and (reusable is None or idx in reusable):
             chunk_path = chunk_store.existing_chunk(out_dir, chapter_index, idx)
             if chunk_path and _validate_chunk_file(chunk_path):
                 try:
@@ -770,7 +991,11 @@ def run_chapter_pipeline(
     # padding, no short chunk waiting on a long one), and the heaviest batch
     # runs first so an out-of-memory condition shows up immediately.
     work_queue: queue.Queue[tuple[int, str]] = queue.Queue()
-    for item in sorted(pending_items, key=lambda entry: len(entry[1]), reverse=True):
+    voices = {i: chunk_voices[owner] for i, owner in enumerate(owners)} if chunk_voices else {}
+    ordered = sorted(pending_items, key=lambda entry: len(entry[1]), reverse=True)
+    if voices:  # lines of one recording stay together, so batches stay full
+        ordered.sort(key=lambda entry: voices[entry[0]][0])
+    for item in ordered:
         work_queue.put(item)
 
     # ── Take the GPUs ─────────────────────────────────────────────────────────
@@ -796,9 +1021,23 @@ def run_chapter_pipeline(
     stage_b_threads: list[threading.Thread] = []
     worker_errors: list[BaseException] = []
     device_stats: dict[str, int] = {device: 0 for device in active_devices}
-    work_share = _WorkShare(workers=max(1, stage_b_thread_count))
+    work_share = _WorkShare(workers=max(1, stage_b_thread_count), reuse_takes=resume, voices=voices)
+    if owners and chunk_styles:
+        work_share.styles = {i: style for i, owner in enumerate(owners)
+                             if (keep_edited_styles or i not in overrides) and (style := chunk_styles[owner])}
+    if owners and chunk_takes:
+        work_share.takes = {i: chunk_takes[owner] for i, owner in enumerate(owners)
+                            if chunk_takes[owner][0] > 1}
+    for i, count in more_takes.items():
+        work_share.takes[i] = (count, None)
+        if chunk := chunk_store.existing_chunk(out_dir, chapter_index, i):
+            work_share.current[i] = (chunk, chunk_store.keep_take(out_dir, chapter_index, i))
+
+    from audiobook_factory import studio_sound
 
     durations_res: list[float] = [0.0] * total_chunks
+    # Studio steps look at the whole chapter, so it is joined in one piece at the end.
+    studio = studio_sound.enabled(config)
     stage_c_exception: BaseException | None = None
 
     try:
@@ -854,23 +1093,38 @@ def run_chapter_pipeline(
 
             def _flush_partial() -> None:
                 p_path = os.path.join(out_dir, f"partial_{chapter_index}_{len(partial_files)}.wav")
+                neutral = [_spoken_plainly(work_share.styles.get(i), voices.get(i))
+                           for i in range(total_chunks)] if studio else None
                 future = _disk_io_executor.submit(
                     _concat_partial, list(accumulated_audio_paths), p_path, config,
-                    list(accumulated_pauses),
+                    list(accumulated_pauses), neutral,
                 )
                 pending_flushes.append(future)
                 partial_files.append(p_path)
                 accumulated_audio_paths.clear()
                 accumulated_pauses.clear()
 
+            previous_tail = 0.0
+
             def _drain_in_order() -> None:
-                nonlocal next_expected_index
+                nonlocal next_expected_index, previous_tail
                 while next_expected_index in received_chunks:
                     res = received_chunks.pop(next_expected_index)
                     durations_res[res.chunk_index] = res.duration
+                    if paced:
+                        from audiobook_factory.narration_edges import file_padding, remaining_gap
+
+                        leading, trailing = file_padding(res.audio)
+                        if accumulated_pauses:
+                            # Finalize the preceding gap only once both edges are known.
+                            gap = remaining_gap(accumulated_pauses[-1], previous_tail, leading)
+                            accumulated_pauses[-1] = pauses[res.chunk_index - 1] = gap
+                        previous_tail = trailing
+                        if not studio and len(accumulated_audio_paths) >= _PARTIAL_FLUSH_CHUNK_COUNT:
+                            _flush_partial()
                     accumulated_audio_paths.append(res.audio)
                     accumulated_pauses.append(pauses[res.chunk_index])
-                    if len(accumulated_audio_paths) >= _PARTIAL_FLUSH_CHUNK_COUNT:
+                    if not paced and not studio and len(accumulated_audio_paths) >= _PARTIAL_FLUSH_CHUNK_COUNT:
                         _flush_partial()
                     next_expected_index += 1
 
@@ -915,7 +1169,9 @@ def run_chapter_pipeline(
                 # Await all async partial WAV writes before final mastering pass
                 for f in pending_flushes:
                     try:
-                        f.result(timeout=60.0)
+                        joined = f.result(timeout=None if studio else 60.0)
+                        if studio:
+                            durations_res[:] = joined  # shortened silences change chunk lengths
                     except Exception as exc:
                         raise RuntimeError(f"Async partial WAV write failed: {exc}") from exc
 
@@ -923,6 +1179,8 @@ def run_chapter_pipeline(
                     normalized = _master_final(partial_files, out_wav_path, config)
                     if master_info is not None:
                         master_info["normalized"] = normalized
+                        if paced:
+                            master_info["timeline"] = list(zip(owners, all_chunks, pauses))
 
                     if not os.path.exists(out_wav_path) or os.path.getsize(out_wav_path) < 100:
                         raise RuntimeError(f"Mastered chapter audio file was not created or empty at {out_wav_path}")

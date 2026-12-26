@@ -17,17 +17,11 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from audiobook_factory import pipeline
-from audiobook_factory.pipeline import (
-    AudiobookConfig,
-    _MAX_TRANSCRIPT_BYTES,
-    _apply_pronunciation,
-    _chapters_missing_output,
-    _chapter_files_on_disk,
-    _combined_book_path,
-    _get_chapter_parallelism,
-    _transcript_from_file,
-)
+from audiobook_factory import chapter_text
+from audiobook_factory.pipeline import AudiobookConfig, _chapters_missing_output, _get_chapter_parallelism
+from audiobook_factory.book_assembly import _combined_book_path, _newest_chapter_file_mtime
+from audiobook_factory.chapter_text import _apply_pronunciation
+from audiobook_factory.voice_inputs import _MAX_TRANSCRIPT_BYTES, _transcript_from_file
 
 
 class TestChaptersMissingOutput:
@@ -110,7 +104,7 @@ class TestTranscriptFromFile:
 class TestApplyPronunciation:
     @pytest.fixture(autouse=True)
     def _short_timeout(self, monkeypatch):
-        monkeypatch.setattr(pipeline, "_PRONUNCIATION_REGEX_TIMEOUT_SEC", 0.2)
+        monkeypatch.setattr(chapter_text, "_PRONUNCIATION_REGEX_TIMEOUT_SEC", 0.2)
 
     def test_normal_regex_still_applies(self):
         assert _apply_pronunciation("Dr. Who", {r"\bDr\.": "Doctor"}) == "Doctor Who"
@@ -169,12 +163,12 @@ class TestAlreadyCompleteDecision:
 
     def test_no_chapter_files_means_book_is_complete(self, tmp_path):
         config, tasks, _names = self._setup(tmp_path)
-        assert _chapter_files_on_disk(config, tasks) is False
+        assert _newest_chapter_file_mtime(config, tasks) is None
 
     def test_leftover_chapter_file_blocks_the_early_return(self, tmp_path):
         config, tasks, names = self._setup(tmp_path)
         (tmp_path / names[1]).write_bytes(b"x")
-        assert _chapter_files_on_disk(config, tasks) is True
+        assert _newest_chapter_file_mtime(config, tasks) is not None
 
 
 class TestSingleFileWithFailedChapter:

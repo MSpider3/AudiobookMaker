@@ -66,7 +66,6 @@ that default to upstream's values.
 from __future__ import annotations
 
 import contextlib
-import gc
 import hashlib
 import json
 import logging
@@ -84,7 +83,6 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     ProviderInfo,
     ProviderOption,
     is_cuda_oom,
-    sha256_of_file,
 )
 
 if TYPE_CHECKING:
@@ -133,7 +131,7 @@ _GENERATION_OPTION_KEYS: tuple[str, ...] = (
 _VOICE_CACHE_DIR_NAME: str = ".omnivoice_voices"
 _VOICE_CACHE_FALLBACK_DIR_NAME: str = "abm_omnivoice_voices"
 _PROMPT_FILE_SUFFIXES: tuple[str, ...] = (".pt", ".pth")
-_PROMPT_CACHE_MAX: int = 4
+_PROMPT_CACHE_MAX: int = 5
 # Layout written by upstream's VoiceClonePrompt.save():
 # {"format_version": 1, "ref_audio_tokens": LongTensor(C, T), "ref_text": str, "ref_rms": float}
 _PROMPT_FORMAT_VERSION: int = 1
@@ -455,20 +453,10 @@ class OmniVoiceProvider(BaseTTSProvider):
         self._loaded_key: tuple[str, str, bool] | None = None
         self._lock = threading.RLock()
         self._prompt_cache: OrderedDict[tuple, Any] = OrderedDict()
-        self._digest_memo: dict[str, tuple[int, int, str]] = {}
         self._batch_limit: int = 0
         self._warned: set[str] = set()
 
-    @property
-    def device(self) -> str:
-        """The torch device string this instance is bound to."""
-        return self._device
-
     # ── Loading ──────────────────────────────────────────────────────────────
-
-    def ensure_ready(self) -> None:
-        """Loads the model if needed. Safe to call from any thread."""
-        self._ensure_initialised()
 
     def _dtype_name(self) -> str:
         """Name of the torch dtype the model is loaded in."""
@@ -552,7 +540,7 @@ class OmniVoiceProvider(BaseTTSProvider):
                     dtype=getattr(torch, dtype_name),
                 )
             except Exception as exc:
-                self._free_cuda_memory()
+                self._release_cuda_memory()
                 raise RuntimeError(
                     f"OmniVoice could not load '{model_id}' on {self._device}: {exc}"
                 ) from exc
@@ -562,7 +550,7 @@ class OmniVoiceProvider(BaseTTSProvider):
                 except Exception:
                     # A half-patched model must not be kept.
                     del model
-                    self._free_cuda_memory()
+                    self._release_cuda_memory()
                     raise
 
             self._model = model
@@ -772,16 +760,6 @@ class OmniVoiceProvider(BaseTTSProvider):
             )
         return audios, sample_rate
 
-    def _free_cuda_memory(self) -> None:
-        """Collects garbage and returns cached CUDA blocks to the driver."""
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("[OmniVoice] Could not empty the CUDA cache: %s", exc)
-
     def _generate_adaptive(self, model: Any, texts: list[str], prompt: Any) -> list[Any]:
         """Runs batched generation, falling back to one text at a time on OOM.
 
@@ -805,7 +783,7 @@ class OmniVoiceProvider(BaseTTSProvider):
             if out_of_memory:
                 # Retried outside the except block so the failed batch's
                 # tensors are no longer referenced by the traceback.
-                self._free_cuda_memory()
+                self._release_cuda_memory()
                 self._batch_limit = max(1, len(group) // 2)
                 logger.warning(
                     "[OmniVoice] Out of memory on %s with a batch of %d; retrying "
@@ -815,24 +793,6 @@ class OmniVoiceProvider(BaseTTSProvider):
                 for text in group:
                     audios.extend(self._generate(model, [text], prompt))
         return audios
-
-    def _seed_torch(self, seed: int) -> None:
-        """Seeds torch's RNGs for this device; a negative seed leaves them random.
-
-        Like ``seed_everything`` it reseeds only this instance's GPU, so the
-        other GPU's worker is not disturbed mid-generation.
-        """
-        if seed < 0:
-            return
-        import torch
-        torch.manual_seed(seed)
-        if self._device.startswith("cuda") and torch.cuda.is_available():
-            try:
-                index = int(self._device.split(":")[1]) if ":" in self._device else torch.cuda.current_device()
-                with torch.cuda.device(index):
-                    torch.cuda.manual_seed(seed)
-            except Exception as exc:
-                logger.debug("[OmniVoice] Could not seed %s: %s", self._device, exc)
 
     @contextlib.contextmanager
     def _decoding_guard(self) -> Iterator[None]:
@@ -856,7 +816,7 @@ class OmniVoiceProvider(BaseTTSProvider):
         except Exception as exc:
             if is_cuda_oom(exc):
                 if expected == 1:
-                    self._free_cuda_memory()
+                    self._release_cuda_memory()
                     raise RuntimeError(
                         f"OmniVoice ran out of GPU memory on {self._device} for a single chunk."
                     ) from exc
@@ -890,18 +850,6 @@ class OmniVoiceProvider(BaseTTSProvider):
         while len(self._prompt_cache) > _PROMPT_CACHE_MAX:
             self._prompt_cache.popitem(last=False)
         return prompt
-
-    def _file_digest(self, path: str) -> str:
-        """SHA-256 of a file's content, memoised on its size and mtime."""
-        stat = os.stat(path)
-        memo = self._digest_memo.get(path)
-        if memo is not None and memo[0] == stat.st_size and memo[1] == stat.st_mtime_ns:
-            return memo[2]
-        digest = sha256_of_file(path)
-        if len(self._digest_memo) > 32:
-            self._digest_memo.clear()
-        self._digest_memo[path] = (stat.st_size, stat.st_mtime_ns, digest)
-        return digest
 
     def _voice_cache_dir(self) -> str:
         """Directory holding designed and auto-transcribed voices."""
@@ -1248,7 +1196,7 @@ class OmniVoiceProvider(BaseTTSProvider):
         """Drops the Whisper pipeline upstream keeps on the model after transcribing."""
         if getattr(model, "_asr_pipe", None) is not None:
             model._asr_pipe = None
-            self._free_cuda_memory()
+            self._release_cuda_memory()
 
     @staticmethod
     def _design_text(language: str | None, texts: list[str], explicit: str) -> str:
@@ -1363,7 +1311,7 @@ class OmniVoiceProvider(BaseTTSProvider):
             "instruct": instruct,
         }
         kwargs.update(self._generation_options(model_id))
-        self._seed_torch(seed)
+        self.seed_everything(seed)
         audio = self.to_mono_float32(self._call_generate(model, kwargs, 1)[0])
         sample_rate = int(getattr(model, "sampling_rate", 0) or _NATIVE_SAMPLE_RATE)
         if audio.size < int(_DESIGN_MIN_SECONDS * sample_rate) or not np.isfinite(audio).all():
@@ -1591,7 +1539,7 @@ class OmniVoiceProvider(BaseTTSProvider):
         if model is not None and getattr(model, "_asr_pipe", None) is not None:
             model._asr_pipe = None
         del model
-        self._free_cuda_memory()
+        self._release_cuda_memory()
 
     def cleanup(self) -> None:
         """Releases the model and frees its GPU memory."""

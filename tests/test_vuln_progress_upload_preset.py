@@ -7,7 +7,7 @@ unauthenticated arbitrary file downloads and information disclosure.
 import json
 import os
 import pytest
-from app import on_progress_upload_handler
+from ui.handlers import on_progress_upload_handler
 
 
 def test_on_progress_upload_does_not_preset_server_paths(tmp_path):

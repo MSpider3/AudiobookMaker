@@ -20,9 +20,10 @@ import inspect
 import logging
 import os
 import threading
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from audiobook_factory.tts_providers.base_tts_provider import BaseTTSProvider, ProviderInfo
+from audiobook_factory.tts_providers.base_tts_provider import DIALOGUE_DELIVERY_OPTION, BaseTTSProvider, ProviderInfo
 
 if TYPE_CHECKING:
     from audiobook_factory.pipeline import AudiobookConfig
@@ -84,6 +85,11 @@ class ChatterboxProvider(BaseTTSProvider):
         transcript="unused",
         supports_batch=False,
         supports_seed=True,
+        options=(
+            replace(DIALOGUE_DELIVERY_OPTION,
+                    help="Experimental, for English, Spanish, French, German, Italian and Portuguese: angry, tense, soft or shouted dialogue is read with a little "
+                         "more or less of the engine's own exaggeration setting."),
+        ),
         pip_requirements=("chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@ab55923c27757c90cfcc407baa57dc25a7d25217",),
         install_notes=(
             "Own environment on Python 3.12 (built with uv): python -m audiobook_factory.engine_envs install "
@@ -101,10 +107,6 @@ class ChatterboxProvider(BaseTTSProvider):
         self._device = device or getattr(config, "device", "cuda")
         self._model: Any = None
         self._lock = threading.RLock()
-
-    @property
-    def device(self) -> str:
-        return self._device
 
     def _ensure_initialised(self) -> None:
         with self._lock:
@@ -125,14 +127,7 @@ class ChatterboxProvider(BaseTTSProvider):
     def cleanup(self) -> None:
         with self._lock:   # not while a chunk is being generated
             self._model = None
-        import gc
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("Could not empty the CUDA cache: %s", exc)
+        self._release_cuda_memory()
 
     def _language(self) -> str:
         """Upstream ``language_id`` for ``config.language``."""
@@ -164,7 +159,8 @@ class ChatterboxProvider(BaseTTSProvider):
             if seed is not None and int(seed) >= 0:
                 import torch
                 torch.manual_seed(int(seed))
-            waveform = self._model.generate(text, language_id=language, audio_prompt_path=voice_path)
+            waveform = self._model.generate(text, language_id=language, audio_prompt_path=voice_path,
+                                            **(self.delivery_control(text) or {}))
             rate = int(getattr(self._model, "sr", 24000))
         result = self.finish(waveform, rate, out_path=out_path, return_bytes=return_bytes or not out_path)
         if result[1] >= _CAPPED_TAKE_SECONDS:

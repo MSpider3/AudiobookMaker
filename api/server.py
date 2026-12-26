@@ -31,23 +31,23 @@ import secrets
 import threading
 import time
 from fastapi import (
-    FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Response,
+    FastAPI, WebSocket, WebSocketDisconnect, HTTPException,
     UploadFile, File, Form, Depends, Header, Query, Request
 )
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from audiobook_factory import SOURCE_URL
-from audiobook_factory.pipeline import AudiobookConfig, preview_tts
+from audiobook_factory.pipeline import AudiobookConfig
+from audiobook_factory.tts_preview import preview_tts
 from audiobook_factory.voice_preprocessor import (
     PreprocessConfig,
-    preprocess as voice_preprocess,
     preprocess_with_report,
 )
 
 _PREPROCESS_DEFAULTS = PreprocessConfig()
 from api.worker import (
-    _MAX_SUBSCRIBER_EVENTS, ConfigError, Task, evict_old_tasks, prepare_config, task_queue, tasks, worker_loop,
+    _MAX_SUBSCRIBER_EVENTS, ConfigError, Task, evict_old_tasks, prepare_chapters, prepare_config, task_queue, tasks, worker_loop,
 )
 
 logger = logging.getLogger(__name__)
@@ -265,7 +265,18 @@ async def enqueue_generation(payload: GenerateRequest):
     # Reject a bad request now, with a reason, rather than as a failed task.
     # The worker validates again when the task starts.
     try:
-        await asyncio.to_thread(prepare_config, payload.config)
+        cfg = await asyncio.to_thread(prepare_config, payload.config)
+        if cfg.narration_script is not None:
+            from audiobook_factory.credits import without_credits
+            from audiobook_factory.narration_book import validate_book
+            from audiobook_factory.pipeline import _number_chapters
+
+            chapters = await asyncio.to_thread(prepare_chapters, payload.chapters)
+            try:
+                await asyncio.to_thread(validate_book, _number_chapters(without_credits(chapters)),
+                                        cfg.narration_script, cfg.language)
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise ConfigError("invalid_config", f"Invalid narration script: {exc}", "narration_script") from exc
     except ConfigError as exc:
         raise _reject(exc)
 

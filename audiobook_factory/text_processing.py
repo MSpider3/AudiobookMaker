@@ -1,7 +1,5 @@
 import re
 import threading
-import nltk
-from nltk.tokenize import sent_tokenize
 
 _PUNKT_CHECKED: bool = False
 _PUNKT_LOCK = threading.Lock()
@@ -13,6 +11,7 @@ def _ensure_punkt() -> None:
     global _PUNKT_CHECKED
     if _PUNKT_CHECKED:
         return
+    import nltk  # here, not at the top: it pulls in scipy (over a second)
     with _PUNKT_LOCK:
         if _PUNKT_CHECKED:
             return
@@ -158,6 +157,8 @@ def smart_sentence_splitter(text, max_len=399):
 
 
 def _python_split_sentences(text, max_len):
+    from nltk.tokenize import sent_tokenize
+
     paragraphs = text.split('\n\n')
     final_chunks = []
 
@@ -196,11 +197,6 @@ def _soft_split_long_sentence(sentence, max_len):
     current_text = sentence
     
     while len(current_text) > max_len:
-        # Find best split point
-        # Grade 1: "Major" stops (semicolon, em-dash, colon)
-        match = re.search(r'[;:—]', current_text[:max_len])  # Search backwards is better usually
-        # Actually standard rfind is safer for specific chars.
-        
         best_split_idx = -1
         
         # Priority 1: Sentence-like pauses (ASCII and full-width forms)

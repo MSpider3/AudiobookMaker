@@ -16,7 +16,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from audiobook_factory import text_extractor  # noqa: E402
+from audiobook_factory import html_extractor, text_extractor  # noqa: E402
 from audiobook_factory.text_extractor import ExtractionError, extract, scan  # noqa: E402
 
 _PROSE = "The harbour was quiet and the tide was low that morning. "
@@ -114,7 +114,7 @@ class TestHtml:
         assert scan(path).title == "Café"
 
     def test_oversized_file_fails_clearly(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(text_extractor, "_HTML_MAX_BYTES", 10)
+        monkeypatch.setattr(html_extractor, "_HTML_MAX_BYTES", 10)
         path = _write(tmp_path, "big.html", _THREE_CHAPTERS)
 
         with pytest.raises(ExtractionError, match="too large"):
@@ -168,7 +168,7 @@ class TestMarkdown:
         # "Departure" is underlined with ---, a level-2 heading inside "Market Day".
         assert [c.title for c in chapters] == ["Landfall", "Market Day"]
         assert "Three" in chapters[1].text
-        assert "<h2>Departure</h2>" in text_extractor._markdown_to_html(_MARKDOWN)
+        assert "<h2>Departure</h2>" in html_extractor._markdown_to_html(_MARKDOWN)
 
     def test_syntax_stripped_and_code_dropped(self, tmp_path):
         text = _chapters(_write(tmp_path, "book.md", _MARKDOWN))[0].text
@@ -198,24 +198,24 @@ class TestHostileInput:
     def test_markdown_conversion_is_linear(self, text):
         import time
         start = time.perf_counter()
-        text_extractor._markdown_to_html(text)
+        html_extractor._markdown_to_html(text)
         assert time.perf_counter() - start < 1.0
 
     def test_link_with_parenthesised_url_and_closed_atx_heading(self):
-        html = text_extractor._markdown_to_html("# Title ##\n\nSee [Foo](https://x.example/wiki/Foo_(bar)) now.")
+        html = html_extractor._markdown_to_html("# Title ##\n\nSee [Foo](https://x.example/wiki/Foo_(bar)) now.")
         assert "<h1>Title</h1>" in html
         assert "See Foo now." in html and "wiki" not in html
 
     def test_unclosed_comment_is_kept_and_closed_one_dropped(self):
-        assert text_extractor._strip_html_comments("a<!--x-->b<!--c") == "ab<!--c"
+        assert html_extractor._strip_html_comments("a<!--x-->b<!--c") == "ab<!--c"
 
 
 class TestDecoding:
     def test_bom_wins_over_meta_charset(self):
         data = b'\xef\xbb\xbf<meta charset="iso-8859-1">caf\xc3\xa9'
-        assert text_extractor._decode_html_bytes(data) == '<meta charset="iso-8859-1">café'
+        assert html_extractor._decode_html_bytes(data) == '<meta charset="iso-8859-1">café'
 
     @pytest.mark.parametrize("charset", ["undefined", "base64", "no-such-codec"])
     def test_bogus_declared_charset_falls_back(self, charset):
         data = f'<meta charset="{charset}">caf'.encode("ascii") + "é".encode("utf-8")
-        assert text_extractor._decode_html_bytes(data).endswith("café")
+        assert html_extractor._decode_html_bytes(data).endswith("café")

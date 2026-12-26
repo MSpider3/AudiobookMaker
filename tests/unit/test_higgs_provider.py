@@ -53,6 +53,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from audiobook_factory.config import retake_config
 from audiobook_factory.pipeline import AudiobookConfig  # noqa: E402
 from audiobook_factory.tts_providers import higgs_provider as hp  # noqa: E402
 from audiobook_factory.tts_providers.base_tts_provider import BaseTTSProvider, get_tts_provider  # noqa: E402
@@ -1312,6 +1313,13 @@ class TestVoices:
         cache_dir = env.tmp_path / hp._VOICE_CACHE_DIR_NAME
         assert not cache_dir.exists() or not [n for n in os.listdir(cache_dir) if n.startswith("higgs_smart_")]
 
+    def test_a_shouted_first_line_does_not_set_the_voice_of_the_book(self, env):
+        provider = env.make_provider(seed=42, tts_options={"dialogue_delivery": "directed"})
+        calls = spy_groups(provider)
+        line = "“Get out!” he shouted."
+        provider.synthesize(line, b"", return_bytes=True)
+        assert [job.text for call in calls for job in call.jobs] == [line, "<|style:shouting|>" + line]
+
     def test_smart_voice_is_invented_once_and_shared(self, env):
         first = env.make_provider(seed=42)
         calls = spy_groups(first)
@@ -1336,6 +1344,15 @@ class TestVoices:
         assert all(call.reference is not None for call in second_calls)
         assert torch.equal(second_calls[0].reference.delayed_codes, voice.delayed_codes)
         assert second_calls[0].reference.transcript == voice.transcript
+
+        # A retried line and a second take keep the narrator, though their seed differs.
+        for config in (retake_config(first.config, attempt=1), retake_config(first.config, take=2)):
+            assert config.seed != 42
+            retry = env.make_provider(seed=42)
+            retry.config = config
+            retry_calls = spy_groups(retry)
+            retry.synthesize("The line again.", b"", return_bytes=True)
+            assert all(call.reference is not None for call in retry_calls)
 
         # Another seed is another narrator.
         third = env.make_provider(seed=43)

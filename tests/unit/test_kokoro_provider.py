@@ -22,6 +22,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from audiobook_factory import engine_envs
+from audiobook_factory.narration_delivery import delivery_scope
 from audiobook_factory.pipeline import AudiobookConfig
 from audiobook_factory.tts_providers import get_tts_provider
 from audiobook_factory.tts_providers.kokoro_provider import _REVISION
@@ -184,3 +185,23 @@ class TestKokoroSynthesis:
         assert provider.is_ready
         provider.cleanup()
         assert provider.is_ready is False
+
+
+class TestDialogueDelivery:
+
+    def _speed(self, directions, **settings):
+        with delivery_scope(directions):
+            _kokoro(**settings).synthesize("Stop there.", None, return_bytes=True)
+        return _FakePipeline.instances[-1].calls[-1]["speed"]
+
+    @pytest.mark.parametrize("style,pace", [
+        ("neutral", 1.0), ("soft", 0.95), ("tense", 1.04), ("angry", 1.04), ("projected", 1.0), (None, 1.0),
+    ])
+    def test_each_style_scales_the_chosen_speed(self, kokoro, style, pace):
+        assert self._speed(style, speed=1.2, tts_options={"dialogue_delivery": "directed"}) == pytest.approx(1.2 * pace)
+
+    def test_off_and_non_english_keep_the_chosen_speed(self, kokoro):
+        assert self._speed("angry", speed=1.2) == 1.2
+        directed = {"dialogue_delivery": "directed"}
+        assert self._speed("angry", language="Hindi", tts_options=directed) == 1.0  # no cue rules
+        assert self._speed("angry", language="French", tts_options=directed) == pytest.approx(1.04)

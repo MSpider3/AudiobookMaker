@@ -15,7 +15,8 @@ import zipfile
 import pytest
 
 from audiobook_factory import book_metadata as bm
-from audiobook_factory.pipeline import AudiobookConfig, _combine_chapters
+from audiobook_factory.pipeline import AudiobookConfig
+from audiobook_factory.book_assembly import _combine_chapters
 
 _CONTAINER = (
     '<?xml version="1.0"?><container version="1.0" '
@@ -268,6 +269,31 @@ class TestTagsReadBack:
     def test_mp3_keeps_narrator_series_year_description(self, tmp_path):
         self._check(_ffprobe_tags(_combined(tmp_path, "mp3", ["-c:a", "libmp3lame"])))
 
+    @pytest.mark.parametrize("fmt, codec", [("ogg", "libvorbis"), ("webm", "libopus -ar 48000"), ("m4b", "aac")])
+    def test_combined_book_lists_its_chapters(self, tmp_path, fmt, codec):
+        path = _combined(tmp_path, fmt, ["-c:a", *codec.split()])
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_chapters", "-of", "json", path],
+                             check=True, capture_output=True, text=True).stdout
+        chapters = json.loads(out)["chapters"]
+        assert [c["tags"]["title"] for c in chapters] == ["One", "Two"]
+        assert float(chapters[0]["start_time"]) == 0 and float(chapters[1]["start_time"]) > 0
+
+    def test_combined_ogg_has_the_books_title_and_every_chapter(self, tmp_path):
+        """Its tags sit on the audio stream, where the first chapter's used to win."""
+        cfg = _cfg(tmp_path, output_format="ogg")
+        os.makedirs(cfg.output_dir)
+        files = [os.path.join(cfg.output_dir, f"c{i}.ogg") for i in (1, 2, 3)]
+        for i, path in enumerate(files, 1):
+            _tone(path, ["-c:a", "libvorbis", "-metadata", f"title=Chapter {i}", "-metadata", f"track={i}"])
+        path = _combine_chapters(cfg, files, ["Ends in a backslash\\", "Two; #2 =\r\nmore", "三"])
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_chapters", "-of", "json", path],
+                             check=True, capture_output=True, text=True).stdout
+        data = json.loads(out)
+        tags = {k.lower(): v for k, v in data["streams"][0]["tags"].items()}
+        assert tags["title"] == "My Book" and "track" not in tags
+        assert [c["tags"]["title"].strip() for c in data["chapters"]] == [
+            "Ends in a backslash\\", "Two; #2 = more", "三"]
+
     def test_combined_mp3_has_one_chap_frame_per_chapter(self, tmp_path):
         mutagen_id3 = pytest.importorskip("mutagen.id3")
         path = _combined(tmp_path, "mp3", ["-c:a", "libmp3lame"])
@@ -279,7 +305,7 @@ class TestTagsReadBack:
 
 def test_rust_path_mp3_tags_include_the_book_tags(tmp_path):
     id3 = pytest.importorskip("mutagen.id3")
-    from audiobook_factory.pipeline import _tag_mp3
+    from audiobook_factory.chapter_files import _tag_mp3
     from audiobook_factory.text_extractor import ExtractedChapter
 
     path = str(tmp_path / "c.mp3")

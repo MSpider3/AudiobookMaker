@@ -671,6 +671,14 @@ class TestSynthesis:
         assert 0 < call["top_p"] <= 1
         assert call["top_k"] >= 155776  # top-k disabled
 
+    @pytest.mark.parametrize("temperature, warnings", [(0.3, 1), (0.8, 0)])
+    def test_low_temperature_warns_once_and_is_kept(self, upstream, caplog, temperature, warnings):
+        provider = _provider(_config(temperature=temperature))
+        for text in ("Hello.", "Again."):
+            provider.synthesize(text, _wav_bytes(), return_bytes=True)
+        assert sum("temperature=" in r.getMessage() for r in caplog.records) == warnings
+        assert upstream.generate_calls[-1]["temperature"] == pytest.approx(temperature)
+
     def test_options_change_prompt_shape(self, upstream):
         config = _config(
             tts_instruct="[whisper] [low voice]",

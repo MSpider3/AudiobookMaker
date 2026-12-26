@@ -5,7 +5,7 @@ import dataclasses
 
 from audiobook_factory.chunk_verifier import ChunkVerdict, ChunkVerifier
 from audiobook_factory.config import AudiobookConfig
-from audiobook_factory.pipeline import _apply_pronunciation
+from audiobook_factory.chapter_text import _apply_pronunciation
 from audiobook_factory.pronunciation_book import MismatchTally, validate_rules
 
 
@@ -43,7 +43,7 @@ def test_below_threshold_gives_no_suggestion() -> None:
 
 def test_verifier_collects_mismatches_but_never_applies(monkeypatch) -> None:
     verifier = ChunkVerifier(mode="asr")
-    monkeypatch.setattr(verifier, "_check_signal", lambda t, w, d: (ChunkVerdict(True), object(), 16000))
+    monkeypatch.setattr(verifier, "_check_signal", lambda t, w, d, stretch=1.0: (ChunkVerdict(True), object(), 16000))
     heard = iter(["the soron arrived", "then soron left", "soron spoke"])
     monkeypatch.setattr(verifier, "_transcribe", lambda s, r, d=None: next(heard))
     for text in ("The Sauron arrived", "Then Sauron left", "Sauron spoke"):

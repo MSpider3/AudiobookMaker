@@ -346,12 +346,38 @@ def probe_full(path: str) -> tuple[float, str, int, int, int]:
             int(stream.get("channels") or 0), bitrate)
 
 
+def packet_seconds(path: str) -> float:
+    """Time all encoded frames of *path* take when copied into a book (0.0 when it cannot be read).
+
+    An MP3's own duration leaves out about 60 ms of encoder padding. A copied
+    chapter keeps it, and an MP3 book has no timestamps that would skip it.
+    """
+    result = subprocess.run(
+        [_require("ffprobe"), "-v", "error", "-select_streams", "a:0",
+         "-show_entries", "packet=duration:stream=time_base", "-of", "csv", path],
+        capture_output=True, text=True,
+    )
+    ticks, unit = 0, 0.0
+    for line in result.stdout.splitlines():
+        kind, _, value = line.strip().partition(",")
+        value = value.split(",")[0]
+        if kind == "packet" and value.isdigit():
+            ticks += int(value)
+        elif kind == "stream" and "/" in value:
+            top, bottom = value.split("/")
+            unit = int(top) / int(bottom)
+    return ticks * unit
+
+
 def _metadata_escape(value: str) -> str:
     """Escapes a value for an FFmpeg metadata file."""
-    return re.sub(r"([=;#\\\n])", r"\\\1", value or "")
+    escaped = re.sub(r"([=;#\\\n])", r"\\\1", value or "")
+    # A backslash ending the line, even an escaped one, joins it with the next.
+    return escaped + " " if escaped.endswith("\\") else escaped
 
 
-def _write_metadata(path: str, book: Book, chapters: list[Chapter], with_chapters: bool) -> None:
+def _write_metadata(path: str, book: Book, chapters: list[Chapter], with_chapters: bool, vorbis: bool = False) -> None:
+    """Book tags and chapter marks for FFmpeg, which writes a chapter list for Opus but not for Vorbis."""
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(";FFMETADATA1\n")
         fh.write(f"title={_metadata_escape(book.title)}\nalbum={_metadata_escape(book.title)}\n")
@@ -361,8 +387,14 @@ def _write_metadata(path: str, book: Book, chapters: list[Chapter], with_chapter
         if not with_chapters:
             return
         start = 0
-        for chapter in chapters:
+        for number, chapter in enumerate(chapters):
             end = start + max(1, int(round(chapter.seconds * 1000)))
+            if vorbis:
+                seconds, ms = divmod(start, 1000)
+                stamp = f"{seconds // 3600:02d}:{seconds // 60 % 60:02d}:{seconds % 60:02d}.{ms:03d}"
+                fh.write(f"CHAPTER{number:03d}={stamp}\nCHAPTER{number:03d}NAME={_metadata_escape(chapter.title)}\n")
+                start = end
+                continue
             fh.write(f"\n[CHAPTER]\nTIMEBASE=1/1000\nSTART={start}\nEND={end}\ntitle={_metadata_escape(chapter.title)}\n")
             start = end
 
@@ -431,10 +463,13 @@ def combine_audio(chapters: list[Chapter], book: Book, output: str, cover: str, 
                 raise CombineError(f"Could not convert {chapter.audio}: {result.stderr.strip()[-300:]}")
             parts[chapter.audio] = converted
             chapter.seconds = probe(converted)[0]
+    if copy and output_format == "mp3":
+        for chapter in chapters:
+            chapter.seconds = packet_seconds(parts[chapter.audio]) or chapter.seconds
 
     with_chapters = output_format in _CHAPTER_FORMATS
     metadata = os.path.join(scratch, "metadata.txt")
-    _write_metadata(metadata, book, chapters, with_chapters)
+    _write_metadata(metadata, book, chapters, with_chapters, vorbis=copy and majority[1] == "vorbis")
     use_cover = cover if output_format in _COVER_FORMATS else ""
 
     def command(include_cover: bool) -> list[str]:
@@ -460,6 +495,8 @@ def combine_audio(chapters: list[Chapter], book: Book, output: str, cover: str, 
             joined = "".join(f"[{i}:a:0]" for i in range(audio_inputs))
             cmd += ["-filter_complex", f"{joined}concat=n={audio_inputs}:v=0:a=1[book]", "-map", "[book]"]
         cmd += ["-map_metadata", str(metadata_index), "-map_chapters", str(metadata_index) if with_chapters else "-1"]
+        if output_format in ("ogg", "opus"):  # tags belong to the stream, which would keep the first chapter's title
+            cmd += ["-map_metadata:s:a", f"{metadata_index}:g"]
         if include_cover:
             cmd += ["-map", f"{metadata_index + 1}:v", "-c:v", "copy", "-disposition:v", "attached_pic"]
             if output_format == "mp3":

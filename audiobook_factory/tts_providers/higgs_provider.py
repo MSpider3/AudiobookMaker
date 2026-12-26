@@ -74,7 +74,6 @@ bitsandbytes build of this model could not be validated.
 from __future__ import annotations
 
 import copy
-import gc
 import hashlib
 import json
 import logging
@@ -88,10 +87,10 @@ from typing import TYPE_CHECKING, Any
 
 from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
+    DIALOGUE_DELIVERY_OPTION,
     ProviderInfo,
     ProviderOption,
     is_cuda_oom,
-    sha256_of_file,
 )
 
 if TYPE_CHECKING:
@@ -268,7 +267,7 @@ _MAX_REFERENCE_SECONDS: float = 100.0    # upstream hard limit
 _LONG_REFERENCE_SECONDS: float = 30.0
 _MIN_REFERENCE_SECONDS: float = 1.0      # shorter clips are zero-padded upstream
 _MIN_VOICE_BYTES: int = 100
-_REFERENCE_CACHE_SIZE: int = 4
+_REFERENCE_CACHE_SIZE: int = 5
 _PRESET_SUFFIX: str = ".pt"
 _PRESET_FORMAT: str = "higgs-v3-reference-codes"
 _VOICE_CACHE_DIR_NAME: str = "abm_voice_refs"
@@ -652,6 +651,7 @@ class HiggsAudioProvider(BaseTTSProvider):
         # temperature 0.8, top_k 50 and no nucleus filter (top_p null = 1.0).
         recommended_settings={"temperature": _RECOMMENDED_TEMPERATURE, "top_p": 1.0, "top_k": 50},
         options=(
+            DIALOGUE_DELIVERY_OPTION,
             ProviderOption(
                 key="emotion", label="Emotion", kind="choice", default=_NONE_CHOICE,
                 choices=(_NONE_CHOICE,) + _EMOTIONS,
@@ -759,32 +759,14 @@ class HiggsAudioProvider(BaseTTSProvider):
         self._frame_rate: float = 25.0
 
         self._references: dict[str, _Reference] = {}
-        self._file_digests: dict[tuple[str, int, int], str] = {}
         self._warned: set[str] = set()
 
     # ── Identity ──────────────────────────────────────────────────────────────
 
     @property
-    def device(self) -> str:
-        """The torch device string this provider is bound to."""
-        return self._device
-
-    @property
     def is_ready(self) -> bool:
         """True once the backbone, the codec and the tokenizer are loaded."""
         return self._model is not None and self._codec is not None and self._tokenizer is not None
-
-    def ensure_ready(self) -> None:
-        """Loads the model on this instance's device if it is not loaded yet.
-
-        Raises
-        ------
-        RuntimeError
-            If a dependency is missing or too old (the message names the
-            install command), if the device plainly lacks free VRAM, or if the
-            checkpoint cannot be loaded.
-        """
-        self._ensure_initialised()
 
     # ── Loading ───────────────────────────────────────────────────────────────
 
@@ -1146,22 +1128,12 @@ class HiggsAudioProvider(BaseTTSProvider):
         if had_model:
             self._release_cuda_memory()
 
-    def _release_cuda_memory(self) -> None:
-        """Collects garbage and empties torch's CUDA cache."""
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("[Higgs] Could not empty the CUDA cache: %s", exc)
-
     def cleanup(self) -> None:
         """Releases the backbone, the codec, cached references and their VRAM."""
         with self._lock:
             self._unload()
             self._references.clear()
-            self._file_digests.clear()
+            self.__dict__.get("_digest_memo", {}).clear()
             self._release_cuda_memory()
 
     # ── Settings ──────────────────────────────────────────────────────────────
@@ -1237,7 +1209,7 @@ class HiggsAudioProvider(BaseTTSProvider):
             If the chunk contains nothing speakable.
         """
         allowed = self._known_tags or _CONTROL_TAGS
-        cleaned = _sanitize_text(text, allowed)
+        cleaned = _sanitize_text(self.with_delivery_tags(text, text), allowed)
         if not any(char.isalnum() for char in _plain_text(cleaned)):
             raise RuntimeError(f"Higgs Audio v3 cannot synthesize a chunk with no speakable text: {text!r}")
         present = {_tag_slot(tag) for tag in _TAG_PATTERN.findall(cleaned)}
@@ -1281,16 +1253,6 @@ class HiggsAudioProvider(BaseTTSProvider):
         while len(self._references) > _REFERENCE_CACHE_SIZE:
             self._references.pop(next(iter(self._references)))
         return reference
-
-    def _file_digest(self, path: str) -> str:
-        """SHA-256 of a file's content, memoized on (path, mtime, size)."""
-        stat = os.stat(path)
-        memo_key = (os.path.abspath(path), int(stat.st_mtime_ns), int(stat.st_size))
-        digest = self._file_digests.get(memo_key)
-        if digest is None:
-            digest = sha256_of_file(path)
-            self._file_digests[memo_key] = digest
-        return digest
 
     def _transcript_for(self, path: str | None) -> str:
         """Transcript of the reference clip, stripped of any ``<|...|>`` token."""
@@ -1584,8 +1546,10 @@ class HiggsAudioProvider(BaseTTSProvider):
         they are saved in the voice cache so other GPU instances and a resumed
         run load the same voice instead of inventing another.
         """
+        # A retried line has another seed but must keep the narrator.
+        narrator_seed = self.option("narrator_seed", settings.seed)
         identity = "|".join((
-            self.resolve_model_id(), str(settings.seed), str(getattr(self.config, "language", "") or ""),
+            self.resolve_model_id(), str(narrator_seed), str(getattr(self.config, "language", "") or ""),
             "".join(settings.prefix_tags), "smart-voice-v1",
         ))
         digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
@@ -1604,7 +1568,10 @@ class HiggsAudioProvider(BaseTTSProvider):
             cut = seed_text[:_SMART_VOICE_CHARS]
             if len(seed_text) > _SMART_VOICE_CHARS and " " in cut:
                 cut = cut.rsplit(" ", 1)[0]
-            job = self._prepare_jobs([cut], None, settings)[0]
+            from audiobook_factory.narration_delivery import delivery_scope
+
+            with delivery_scope("neutral"):   # one shouted line must not set the voice of the book
+                job = self._prepare_jobs([cut], None, settings)[0]
             logger.info(
                 "[Higgs] No reference clip: inventing a narrator voice on %s and caching it at %s "
                 "(delete the file or change the seed for a different voice).", self._device, path,

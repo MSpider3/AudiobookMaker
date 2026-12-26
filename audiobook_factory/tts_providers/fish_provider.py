@@ -69,10 +69,10 @@ from typing import TYPE_CHECKING, Any, ClassVar, Iterator
 
 from audiobook_factory.tts_providers.base_tts_provider import (
     BaseTTSProvider,
+    DIALOGUE_DELIVERY_OPTION,
     ProviderInfo,
     ProviderOption,
     is_cuda_oom,
-    sha256_of_file,
 )
 
 if TYPE_CHECKING:
@@ -135,10 +135,11 @@ _PROMPT_OVERHEAD_TOKENS: int = 64
 _MIN_TEMPERATURE: float = 0.01
 _MAX_TEMPERATURE: float = 1.99
 _MIN_TOP_P: float = 0.01
+_UPSTREAM_UI_MIN_TEMPERATURE: float = 0.7  # lower end of fish-speech's own WebUI slider
 _TOP_K_DISABLED: int = 1_000_000
 _RECOMMENDED_MAX_REFERENCE_SECONDS: float = 30.0
 _RECOMMENDED_MIN_REFERENCE_SECONDS: float = 5.0
-_MAX_REFERENCE_CACHE: int = 4
+_MAX_REFERENCE_CACHE: int = 5
 _PRESET_FORMAT: str = "abm-fish-voice-preset"
 _PRESET_FORMAT_VERSION: int = 1
 
@@ -389,6 +390,7 @@ class FishSpeechProvider(BaseTTSProvider):
                 default=1, minimum=0, maximum=3, step=1,
                 help="Extra attempts when a chunk hits its frame budget or yields no audio.",
             ),
+            DIALOGUE_DELIVERY_OPTION,
             ProviderOption(
                 key="speaker_tag", label="Bind text to the reference speaker", kind="bool",
                 default=True,
@@ -477,27 +479,10 @@ class FishSpeechProvider(BaseTTSProvider):
 
         self._references: OrderedDict[tuple[str, str], _ReferencePrompt] = OrderedDict()
         self._preset_meta: dict[str, dict[str, Any]] = {}
-        self._path_digests: dict[str, tuple[int, int, str]] = {}
         self._oom_memo: tuple[_LoadKey, int, str] | None = None
         self._warned: set[str] = set()
 
     # ── Contract ─────────────────────────────────────────────────────────────
-
-    @property
-    def device(self) -> str:
-        """The torch device string this provider is bound to."""
-        return self._device
-
-    def ensure_ready(self) -> None:
-        """Loads the model, or reloads it when the configuration changed.
-
-        Raises
-        ------
-        RuntimeError
-            If fish-speech is not installed, the weights cannot be fetched,
-            or the device plainly lacks the VRAM to hold the model.
-        """
-        self._ensure_initialised()
 
     def synthesize(
         self,
@@ -562,7 +547,7 @@ class FishSpeechProvider(BaseTTSProvider):
                     "[Fish] Out of memory on %s; emptying the cache and retrying the chunk.",
                     self._device,
                 )
-                self._empty_cuda_cache()
+                self._release_cuda_memory()
                 results.append(self.synthesize(text, voice_ref, return_bytes=True))
         return results
 
@@ -1010,30 +995,9 @@ class FishSpeechProvider(BaseTTSProvider):
         self._compile_warmed = False
         self._references.clear()
         self._preset_meta.clear()
-        gc.collect()
-        self._empty_cuda_cache()
-
-    @staticmethod
-    def _empty_cuda_cache() -> None:
-        try:
-            import torch
-
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("[Fish] empty_cache failed: %s", exc)
+        self._release_cuda_memory()
 
     # ── Reference clip ───────────────────────────────────────────────────────
-
-    def _file_digest(self, path: str) -> str:
-        """Content hash of a file, re-read only when its size or mtime changes."""
-        stat = os.stat(path)
-        cached = self._path_digests.get(path)
-        if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
-            return cached[2]
-        value = sha256_of_file(path)
-        self._path_digests[path] = (stat.st_mtime_ns, stat.st_size, value)
-        return value
 
     def _transcript_for(self, *paths: str | None) -> str:
         """Transcript from the config or a sidecar file of any of *paths*."""
@@ -1410,6 +1374,7 @@ class FishSpeechProvider(BaseTTSProvider):
         cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
         if not cleaned:
             raise RuntimeError("Fish Audio S2 Pro was given an empty text chunk.")
+        cleaned = self.with_delivery_tags(text, cleaned)
 
         instruct = (getattr(self.config, "tts_instruct", "") or "").strip()
         instruct = _WHITESPACE_RE.sub(" ", _CONTROL_TOKEN_RE.sub(" ", instruct)).strip()
@@ -1463,6 +1428,14 @@ class FishSpeechProvider(BaseTTSProvider):
         temperature = float(getattr(cfg, "temperature", 0.8))
         top_p = float(getattr(cfg, "top_p", 0.8))
         top_k = int(getattr(cfg, "top_k", 30))
+        if temperature < _UPSTREAM_UI_MIN_TEMPERATURE:
+            # Run settings built from AudiobookConfig alone carry the app's 0.3, made for Qwen.
+            self._warn_once(
+                "low_temperature",
+                "[Fish] temperature=%.2f is below the %.1f-1.0 range of fish-speech's own "
+                "web page. If the words come out wrong, set temperature 0.8, top_p 0.8, "
+                "top_k 30.", temperature, _UPSTREAM_UI_MIN_TEMPERATURE,
+            )
         return {
             "temperature": min(max(temperature, _MIN_TEMPERATURE), _MAX_TEMPERATURE),
             "top_p": min(max(top_p, _MIN_TOP_P), 1.0),

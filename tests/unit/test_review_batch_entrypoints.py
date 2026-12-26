@@ -17,7 +17,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-import cli
+from headless import arguments, run_settings
 from audiobook_factory.pipeline import _CONFIG_SCHEMA_VERSION
 
 _RECOMMENDED = {"temperature": 0.31, "top_p": 0.42}
@@ -46,14 +46,14 @@ def _write(tmp_path, settings):
 
 
 def _parse(*argv):
-    return cli._build_parser().parse_args([str(a) for a in argv])
+    return arguments._build_parser().parse_args([str(a) for a in argv])
 
 
 def test_cli_applies_recommended_settings_when_not_set(monkeypatch, tmp_path):
     _fake_info(monkeypatch)
     path = _write(tmp_path, {"tts_provider_name": "qwen"})
 
-    _, settings, _, _ = cli._load_config(_parse(path))
+    _, settings, _, _ = run_settings._load_config(_parse(path))
 
     assert settings["temperature"] == 0.31
     assert settings["top_p"] == 0.42
@@ -63,7 +63,7 @@ def test_cli_keeps_keys_the_json_sets(monkeypatch, tmp_path):
     _fake_info(monkeypatch)
     path = _write(tmp_path, {"tts_provider_name": "qwen", "temperature": 0.9})
 
-    _, settings, _, _ = cli._load_config(_parse(path))
+    _, settings, _, _ = run_settings._load_config(_parse(path))
 
     assert settings["temperature"] == 0.9
     assert settings["top_p"] == 0.42
@@ -73,14 +73,14 @@ def test_cli_keeps_keys_the_command_line_sets(monkeypatch, tmp_path):
     _fake_info(monkeypatch)
     path = _write(tmp_path, {"tts_provider_name": "qwen"})
 
-    _, settings, _, _ = cli._load_config(_parse(path, "--top-p", "0.77"))
+    _, settings, _, _ = run_settings._load_config(_parse(path, "--top-p", "0.77"))
 
     assert settings["top_p"] == 0.77
     assert settings["temperature"] == 0.31
 
 
 def test_parallel_mode_help_does_not_claim_chunks_default():
-    help_text = cli._build_parser().format_help()
+    help_text = arguments._build_parser().format_help()
 
     assert "all GPUs share one chapter (default)" not in " ".join(help_text.split())
 
@@ -131,10 +131,10 @@ def test_cli_engine_switch_drops_saved_sampling_values(monkeypatch, tmp_path):
     monkeypatch.setattr(registry, "provider_info", fake)
     path = _write(tmp_path, {"tts_provider_name": "qwen", "temperature": 0.9})
 
-    _, settings, _, _ = cli._load_config(_parse(path, "--provider", "higgs"))
+    _, settings, _, _ = run_settings._load_config(_parse(path, "--provider", "higgs"))
     assert settings["temperature"] == 0.31
 
-    _, settings, _, _ = cli._load_config(_parse(path, "--provider", "higgs", "--temperature", "0.5"))
+    _, settings, _, _ = run_settings._load_config(_parse(path, "--provider", "higgs", "--temperature", "0.5"))
     assert settings["temperature"] == 0.5
 
 

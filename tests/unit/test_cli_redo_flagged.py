@@ -18,6 +18,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 import cli  # noqa: E402
+from headless import arguments, run_settings
 from audiobook_factory.pipeline import _CONFIG_SCHEMA_VERSION  # noqa: E402
 
 _VOICE = os.path.join(_ROOT, "tests", "fixtures", "audio", "synthetic_voice_reference.wav")
@@ -68,19 +69,19 @@ class TestRedoFlaggedFlag:
 
     def test_flag_is_parsed(self, tmp_path):
         path = _job(tmp_path, [_chapter(1)])
-        assert cli._build_parser().parse_args([path, "--redo-flagged"]).redo_flagged is True
-        assert cli._build_parser().parse_args([path]).redo_flagged is False
+        assert arguments._build_parser().parse_args([path, "--redo-flagged"]).redo_flagged is True
+        assert arguments._build_parser().parse_args([path]).redo_flagged is False
 
     def test_flag_reaches_the_config(self, tmp_path):
-        args = cli._build_parser().parse_args([_job(tmp_path, [_chapter(1)]), "--redo-flagged"])
-        meta, settings, _, _ = cli._load_config(args)
-        assert cli._build_audiobook_config(meta, settings, write_cover=False).redo_flagged is True
+        args = arguments._build_parser().parse_args([_job(tmp_path, [_chapter(1)]), "--redo-flagged"])
+        meta, settings, _, _ = run_settings._load_config(args)
+        assert run_settings._build_audiobook_config(meta, settings, write_cover=False).redo_flagged is True
 
     def test_saved_value_is_not_applied(self, tmp_path):
         """A one-shot instruction left in the JSON must not redo chunks on every resume."""
-        args = cli._build_parser().parse_args([_job(tmp_path, [_chapter(1)], redo_flagged=True)])
-        meta, settings, _, _ = cli._load_config(args)
-        assert cli._build_audiobook_config(meta, settings, write_cover=False).redo_flagged is False
+        args = arguments._build_parser().parse_args([_job(tmp_path, [_chapter(1)], redo_flagged=True)])
+        meta, settings, _, _ = run_settings._load_config(args)
+        assert run_settings._build_audiobook_config(meta, settings, write_cover=False).redo_flagged is False
 
 
 class TestDryRunListing:

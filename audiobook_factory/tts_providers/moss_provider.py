@@ -103,7 +103,6 @@ prompt's instruction field only for MOSS-VoiceGenerator; the experimental
 from __future__ import annotations
 
 import contextlib
-import gc
 import importlib.util
 import logging
 import math
@@ -119,7 +118,6 @@ from audiobook_factory.tts_providers.base_tts_provider import (
     ProviderInfo,
     ProviderOption,
     is_cuda_oom,
-    sha256_of_file,
 )
 
 if TYPE_CHECKING:
@@ -152,7 +150,7 @@ _BUDGET_SLACK_FRAMES: int = 2            # lets a take that ends exactly on its 
 _RUNAWAY_TOLERANCE_FRAMES: float = 1.5
 _COMMIT_SHA_RE: re.Pattern[str] = re.compile(r"[0-9a-f]{40}")
 _WORKING_VRAM_GIB: float = 1.0           # KV cache + codec activations for a small batch
-_REFERENCE_CACHE_SIZE: int = 4
+_REFERENCE_CACHE_SIZE: int = 5
 _MIN_SPEED: float = 0.5
 _MAX_SPEED: float = 2.0
 _BYTES_PER_GIB: float = float(1 << 30)
@@ -626,16 +624,10 @@ class MossTTSProvider(BaseTTSProvider):
         self._loaded_key: tuple[Any, ...] = ()
         self._sample_rate: int = self.INFO.native_sample_rate
         self._reference_cache: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
-        self._digest_memo: dict[str, tuple[int, int, str]] = {}
         self._rejected_presets: dict[tuple[Any, ...], str] = {}
         self._warned: set[str] = set()
 
     # ── Identity ─────────────────────────────────────────────────────────────
-
-    @property
-    def device(self) -> str:
-        """The torch device string this provider is bound to."""
-        return self._device
 
     @property
     def sample_rate(self) -> int:
@@ -647,16 +639,6 @@ class MossTTSProvider(BaseTTSProvider):
         if self._model is not None:
             return self._sample_rate
         return _MODEL_SPECS[self.resolve_model_id()].sample_rate
-
-    @classmethod
-    def create_for_device(
-        cls,
-        device: str,
-        config: "AudiobookConfig",
-        dtype_override: str | None = None,
-    ) -> "MossTTSProvider":
-        """Constructs an instance pinned to *device*."""
-        return cls(config, device=device, dtype_override=dtype_override)
 
     # ── Loading ──────────────────────────────────────────────────────────────
 
@@ -1034,33 +1016,14 @@ class MossTTSProvider(BaseTTSProvider):
         self._reference_cache.clear()
         self._rejected_presets.clear()
 
-    def _empty_cache(self) -> None:
-        gc.collect()
-        try:
-            import torch
-            if self._cuda_index() is not None and torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("Could not empty the CUDA cache on %s: %s", self._device, exc)
-
     def cleanup(self) -> None:
         """Releases the model, processor and codec and frees their VRAM."""
         with self._lock:
             self._unload()
-            self._digest_memo.clear()
-            self._empty_cache()
+            self.__dict__.get("_digest_memo", {}).clear()
+            self._release_cuda_memory()
 
     # ── Reference voice ──────────────────────────────────────────────────────
-
-    def _file_digest(self, path: str) -> str:
-        """SHA-256 of a file's content, re-read only when the file changed."""
-        stat = os.stat(path)
-        memo = self._digest_memo.get(path)
-        if memo is not None and memo[0] == stat.st_size and memo[1] == stat.st_mtime_ns:
-            return memo[2]
-        digest = sha256_of_file(path)
-        self._digest_memo[path] = (stat.st_size, stat.st_mtime_ns, digest)
-        return digest
 
     def _read_clip(self, torch: Any, path: str, max_seconds: float) -> tuple[Any, int]:
         """Reads a reference clip as a ``(channels, samples)`` float32 tensor.
@@ -1123,7 +1086,7 @@ class MossTTSProvider(BaseTTSProvider):
                 "clip on the CPU (slow, but done once per clip).", self._device,
             )
         finally:
-            self._empty_cache()
+            self._release_cuda_memory()
         codec = processor.audio_tokenizer
         codec.to("cpu")
         try:
@@ -1650,7 +1613,7 @@ class MossTTSProvider(BaseTTSProvider):
                     "[MOSS-TTS] Out of memory on %s with a batch of %d; retrying one chunk at a time.",
                     self._device, len(group),
                 )
-                self._empty_cache()
+                self._release_cuda_memory()
                 self.seed_everything()
 
         for index, piece in enumerate(group):
@@ -1679,7 +1642,7 @@ class MossTTSProvider(BaseTTSProvider):
                 except Exception as exc:
                     if not is_cuda_oom(exc):
                         raise
-                    self._empty_cache()
+                    self._release_cuda_memory()
                     raise RuntimeError(
                         f"MOSS-TTS ran out of memory on {self._device} synthesizing a single "
                         f"chunk of {len(piece.text)} characters. Lower max_reference_seconds "

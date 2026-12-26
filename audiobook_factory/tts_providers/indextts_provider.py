@@ -38,7 +38,6 @@ that has neither torch nor ``indextts`` installed.
 """
 from __future__ import annotations
 
-import gc
 import hashlib
 import importlib
 import inspect
@@ -118,6 +117,9 @@ _WIDE_CHAR_RE: re.Pattern[str] = re.compile(
 _MIN_DURATION_FACTOR: float = 0.5
 _MAX_DURATION_FACTOR: float = 2.0
 _EMO_VECTOR_SIZE: int = 8
+_ANGRY_GAP_MS: int = 150                # longest pause without punctuation in an angry line
+_ANGRY_PAUSE_MS: int = 400              # and with punctuation
+_PUNCTUATION_RE: re.Pattern[str] = re.compile(r"[,.;:!?…][\"'”’)]*\s|[—–]")
 _EMO_VECTOR_MAX: float = 1.2           # upper clamp upstream applies to scores
 _LOW_VRAM_GB: float = 10.0             # upstream's low-VRAM threshold
 _MAX_STABLE_PATHS: int = 16
@@ -182,6 +184,18 @@ def _estimate_mel_token_bound(text: str) -> int:
         + digits * _MEL_TOKENS_PER_DIGIT
         + other * _MEL_TOKENS_PER_CHAR
     )
+
+
+def _close_angry_gaps(audio: Any, sample_rate: int, text: str, language: str = "English") -> Any:
+    """Shorten the pauses the angry vector puts between words that belong together."""
+    from audiobook_factory.narration_delivery import direction
+    from audiobook_factory.voice_filters import _remove_silence
+
+    if direction(text, language)[0] != "angry":
+        return audio
+    longest = _ANGRY_PAUSE_MS if _PUNCTUATION_RE.search(text) else _ANGRY_GAP_MS
+    # Bursts from 20 ms count as sound, so a final "t" or "k" is never cut.
+    return _remove_silence(audio, sample_rate, -40.0, 20, longest, trim_edges=False)
 
 
 def _parse_emo_vector(value: Any) -> list[float] | None:
@@ -342,11 +356,12 @@ class IndexTTSProvider(BaseTTSProvider):
             # ── Emotion ──────────────────────────────────────────────────────
             ProviderOption(
                 key="emotion_mode", label="Emotion source", kind="choice", default="auto",
-                choices=("auto", "speaker", "audio", "vector", "text", "script"),
+                choices=("auto", "speaker", "audio", "vector", "text", "script", "directed"),
                 help=(
                     "speaker = emotion of the narrator clip; audio = emotion reference clip; vector = "
                     "emotion vector; text = the style prompt describes the emotion; script = emotion "
-                    "detected from each chunk's own text. auto picks text, vector or audio when the "
+                    "detected from each chunk's own text. directed = vectors from explicit English "
+                    "dialogue tags, otherwise speaker. auto picks text, vector or audio when the "
                     "matching setting is filled in, else speaker. text and script are experimental "
                     "upstream and load the extra QwenEmotion model (about 1.2 GB)."
                 ),
@@ -554,11 +569,6 @@ class IndexTTSProvider(BaseTTSProvider):
 
     # ── Identity ─────────────────────────────────────────────────────────────
 
-    @property
-    def device(self) -> str:
-        """The torch device string this provider is bound to."""
-        return self._device
-
     def get_name(self) -> str:
         """Display name of the model this instance will run."""
         return _DISPLAY_NAMES.get(self.resolve_model_id(), self.info().display_name)
@@ -609,7 +619,7 @@ class IndexTTSProvider(BaseTTSProvider):
     # ── Emotion ──────────────────────────────────────────────────────────────
 
     def _emotion_mode(self) -> str:
-        """Resolves ``emotion_mode`` to speaker / audio / vector / text / script.
+        """Resolves ``emotion_mode`` to speaker / audio / vector / text / script / directed.
 
         ``auto`` follows upstream's own precedence when several inputs are
         given: text description, then vector, then reference audio.
@@ -807,18 +817,6 @@ class IndexTTSProvider(BaseTTSProvider):
             self._load_spec = spec
             logger.info("[IndexTTS] %s ready on %s.", spec.model_id, self._device)
 
-    @staticmethod
-    def _release_cuda_memory() -> None:
-        gc.collect()
-        torch = sys.modules.get("torch")
-        if torch is None:
-            return
-        try:
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("[IndexTTS] torch.cuda.empty_cache() failed: %s", exc)
-
     def _unload(self) -> None:
         self._model = None
         self._load_spec = None
@@ -960,6 +958,12 @@ class IndexTTSProvider(BaseTTSProvider):
 
         # ── Emotion ──────────────────────────────────────────────────────────
         mode = self._emotion_mode()
+        if mode == "directed":
+            from audiobook_factory.narration_delivery import index_emotion
+
+            directed = index_emotion(text, code) if code in ("EN", "ES") else None
+            if directed is None:
+                mode = "speaker"
         if mode != "speaker":
             kwargs["emo_alpha"] = self._number("emo_alpha")
             kwargs["use_random"] = bool(self.option("use_random"))
@@ -970,8 +974,8 @@ class IndexTTSProvider(BaseTTSProvider):
                     f"IndexTTS emotion_mode is 'audio' but the emotion reference clip is missing: {emo_path!r}."
                 )
             kwargs["emo_audio_prompt"] = self._stable_audio_path(os.path.expanduser(emo_path))
-        elif mode == "vector":
-            vector = _parse_emo_vector(self.option("emo_vector"))
+        elif mode in ("vector", "directed"):
+            vector = directed if mode == "directed" else _parse_emo_vector(self.option("emo_vector"))
             if vector is None:
                 raise RuntimeError("IndexTTS emotion_mode is 'vector' but no emo_vector is set.")
             normalise = getattr(model, "normalize_emo_vec", None)
@@ -1148,4 +1152,7 @@ class IndexTTSProvider(BaseTTSProvider):
                     f"{self.get_name()} synthesis failed on {self._device}: {type(exc).__name__}: {exc}"
                 ) from exc
         audio, sample_rate = self._to_waveform(result)
+        if "emo_vector" in kwargs and self._emotion_mode() == "directed":
+            audio = _close_angry_gaps(self.to_mono_float32(audio), sample_rate, kwargs["text"],
+                                      self._language_code())
         return self.finish(audio, sample_rate, out_path, return_bytes)

@@ -32,9 +32,11 @@ import os
 import shutil
 import tempfile
 import threading
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from audiobook_factory.tts_providers.base_tts_provider import (
+    DIALOGUE_DELIVERY_OPTION,
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
@@ -85,6 +87,10 @@ class VoxCPMProvider(BaseTTSProvider):
                            help="Upstream default 2.0; higher follows the voice and text more strictly."),
             ProviderOption("inference_timesteps", "Diffusion steps", "int", 10, 4, 30, 1,
                            help="Upstream default 10; more steps are slower."),
+            replace(DIALOGUE_DELIVERY_OPTION,
+                help="Experimental, English only, and only while no voice transcript is set (a .txt beside the clip "
+                     "does not count in a book run): angry, tense, soft or shouted dialogue gets a short style "
+                     "note that is not spoken."),
         ),
         pip_requirements=("voxcpm==2.0.3",),
         install_notes=(
@@ -106,10 +112,6 @@ class VoxCPMProvider(BaseTTSProvider):
         self._loaded_dtype: str = ""
         self._model_dir: str | None = None   # patched snapshot, removed in cleanup()
         self._lock = threading.RLock()
-
-    @property
-    def device(self) -> str:
-        return self._device
 
     def _dtype_name(self) -> str:
         # Not dtype_override: that is the pipeline's device-wide hint (float16 on a T4), and
@@ -170,14 +172,7 @@ class VoxCPMProvider(BaseTTSProvider):
             folder, self._model_dir = self._model_dir, None
             if folder:
                 shutil.rmtree(folder, ignore_errors=True)
-        import gc
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("Could not empty the CUDA cache: %s", exc)
+        self._release_cuda_memory()
 
     def synthesize(
         self,
@@ -198,6 +193,8 @@ class VoxCPMProvider(BaseTTSProvider):
         transcript = self.reference_transcript(voice_path)
         if transcript:   # continuation mode: the clip and its words, on top of the timbre reference
             kwargs.update(prompt_wav_path=voice_path, prompt_text=transcript)
+        else:   # upstream has no style control beside a transcript: the parenthesis would be read
+            text = (self.delivery_control(text) or "") + text
         seed = getattr(self.config, "seed", -1)
         if seed is not None and int(seed) >= 0:
             kwargs["seed"] = int(seed)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import hashlib
 import logging
 import os
 import shutil
@@ -28,6 +29,18 @@ logger = logging.getLogger(__name__)
 
 _PROGRESS_FILE: str = "generation_progress.json"
 _PREVIEW_CHARS: int = 70
+_FLAG_WORDS: dict[str, str] = {
+    "silent": "no sound", "empty_audio": "empty", "clipping": "distorted in places",
+    "nonfinite_audio": "broken sound", "unreadable_audio": "cannot be read",
+    "missing_audio": "missing", "analysis_unavailable": "not checked",
+}
+_TAKES_HELP: str = (
+    "**Takes** are other readings of the same chunk, to choose by ear. **Make takes** keeps the audio now "
+    "in the book as one take and speaks only the missing ones, for this chunk alone (a long paragraph split "
+    "into several chunks has separate takes for each). **Use this take** puts it in the book without "
+    "speaking anything. **Remake this chunk** starts over and replaces its takes. If you changed the text, "
+    "remake first. Press **Refresh** when a run is done."
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -39,11 +52,13 @@ class Hooks:
         running: ``running(book_dir)`` is True while that book is being generated.
         remake: ``remake(book_dir, {chapter: [chunk indices]}, request) -> message``;
             starts a run that remakes those chunks (an empty list rebuilds the chapter).
+            A fourth argument, 2 or 3, makes that many takes of them instead (0 does not).
+            A fifth is called just before the run starts, and not at all when it is refused.
     """
 
     output_root: str
     running: Callable[[str], bool]
-    remake: Callable[[str, dict[int, list[int]], Any], str]
+    remake: Callable[..., str]
 
 
 def book_names(root: str) -> list[str]:
@@ -124,7 +139,9 @@ def _playable_copy(path: str) -> str:
     if not path or not os.path.isfile(path):
         return ""
     folder = _preview_dir()
-    target = os.path.join(folder, f"{os.path.basename(os.path.dirname(path))}_{os.path.basename(path)}")
+    # Takes of different chapters share names ("1/2.wav"), so the whole folder is part of the copy's name.
+    where = hashlib.sha256(os.path.dirname(path).encode()).hexdigest()[:8]
+    target = os.path.join(folder, f"{where}_{os.path.basename(path)}")
     shutil.copyfile(path, target)
     return target
 
@@ -159,6 +176,63 @@ def rebuild_chapter(hooks: Hooks, book: str, chapter: int, request: Any = None) 
     """Re-masters a chapter from its kept chunks (and re-combines a single-file book)."""
     book_dir = _guard(hooks, book)
     return hooks.remake(book_dir, {int(chapter): []}, request)
+
+
+def _takes(hooks: Hooks, book: str, chapter: int, index: int) -> list[chunk_store.TakeInfo]:
+    folder = chunk_store.chapter_dir(_book_dir(hooks, book), int(chapter))
+    return chunk_store.list_takes(folder, int(chapter), int(index))
+
+
+def take_choices(hooks: Hooks, book: str, chapter: int, index: int) -> list[tuple[str, int]]:
+    """Choices ``(label, take number)``: length, problems heard by the computer, and which one is in the book."""
+    out = []
+    for info in _takes(hooks, book, chapter, index):
+        notes = [f"{info.duration:.1f} s" if info.duration is not None else "length unknown"]
+        notes += [_FLAG_WORDS.get(flag, flag) for flag in info.flags]
+        notes += ["in the book now"] if info.in_book else []
+        out.append((f"Take {info.take}: {', '.join(notes)}", info.take))
+    return out
+
+
+def take_audio(hooks: Hooks, book: str, chapter: int, index: int, take: int) -> str:
+    """A playable copy of one take, or ""."""
+    path = chunk_store.take_path(chunk_store.chapter_dir(_book_dir(hooks, book), int(chapter)), int(index), int(take))
+    return _playable_copy(path)
+
+
+def make_takes(hooks: Hooks, book: str, chapter: int, index: int, count: int, request: Any = None) -> str:
+    """Starts a run that speaks takes of one chunk until it has *count*; the book's audio stays."""
+    book_dir = _guard(hooks, book)
+    cfg, _entries = load_book(hooks, book)
+    if "voicedesign" in cfg.tts_model_name.lower():
+        raise ValueError("Use a fixed voice or clone for multiple takes.")
+    if int(count) not in (2, 3):
+        raise ValueError("Choose 2 or 3 takes.")
+    folder = chunk_store.chapter_dir(book_dir, int(chapter))
+    if not chunk_store.existing_chunk(folder, int(chapter), int(index)):
+        raise ValueError("This chunk has no audio yet; press 'Remake this chunk' first.")
+    have = len(_takes(hooks, book, chapter, index))
+    if have >= int(count):
+        return f"Chunk {index} already has {have} takes. 'Remake this chunk' starts over."
+    return hooks.remake(book_dir, {int(chapter): [int(index)]}, request, int(count))
+
+
+def use_take(hooks: Hooks, book: str, chapter: int, index: int, take: int, request: Any = None) -> str:
+    """Puts a take in the book and rebuilds the chapter; nothing is spoken."""
+    book_dir = _guard(hooks, book)
+    used: list[bool] = []
+
+    def put_in_book() -> None:
+        chunk_store.use_take(
+            os.path.join(book_dir, _PROGRESS_FILE), chunk_store.chapter_dir(book_dir, int(chapter)),
+            int(chapter), int(index), int(take),
+        )
+        used.append(True)
+
+    message = hooks.remake(book_dir, {int(chapter): []}, request, 0, put_in_book)
+    if not used:
+        return f"{message} The book was not changed."
+    return f"Take {take} is now this chunk's audio. {message}"
 
 
 def finish_book(hooks: Hooks, book: str) -> str:
@@ -197,7 +271,10 @@ def build(hooks: Hooks) -> None:
     chunk = gr.Dropdown(label="Chunk", choices=[], type="value")
     flag = gr.Textbox(label="Flag reason", interactive=False)
     text = gr.Textbox(label="Text spoken for this chunk", lines=4)
-    audio = gr.Audio(label="Chunk audio", type="filepath", interactive=False)
+    with gr.Row():
+        audio = gr.Audio(label="In the book now", type="filepath", interactive=False)
+        take_player = gr.Audio(label="Selected take", type="filepath", interactive=False)
+    take, use_btn, count, takes_btn = _take_widgets()
     with gr.Row():
         remake_btn = gr.Button("🔧 Remake this chunk", variant="primary")
         save_btn = gr.Button("💾 Save text only")
@@ -243,12 +320,66 @@ def build(hooks: Hooks) -> None:
     def on_finish(b: str) -> str:
         return finish_book(hooks, b)
 
+    def on_audio(b: str, c: Any, i: Any) -> tuple[str | None, str]:
+        return on_chunk(b, c, i)[1:]
+
     quiet = {"show_progress": "hidden"}
-    refresh.click(on_refresh, outputs=[book], **quiet)
+    picked = [book, chapter, chunk]
+    # Not the text box: the user may have typed there without saving yet.
+    reload_chunk = {"fn": on_audio, "inputs": picked, "outputs": [audio, flag], **quiet}
+    list_takes = _wire_takes(hooks, picked, (take, take_player, use_btn, count, takes_btn), status, reload_chunk)
+    refresh.click(on_refresh, outputs=[book], **quiet).then(**reload_chunk).then(**list_takes)
     book.change(on_book, inputs=[book], outputs=[chapter], **quiet)
     chapter.change(on_chapter, inputs=[book, chapter], outputs=[chunk], **quiet)
-    chunk.change(on_chunk, inputs=[book, chapter, chunk], outputs=[text, audio, flag], **quiet)
+    chunk.change(on_chunk, inputs=picked, outputs=[text, audio, flag], **quiet)
     save_btn.click(on_save, inputs=[book, chapter, chunk, text], outputs=[status], **quiet)
     remake_btn.click(on_remake, inputs=[book, chapter, chunk, text], outputs=[status], **quiet)
     rebuild_btn.click(on_rebuild, inputs=[book, chapter], outputs=[status], **quiet)
     finish_btn.click(on_finish, inputs=[book], outputs=[status], **quiet)
+
+
+def _take_widgets() -> tuple[Any, Any, Any, Any]:
+    """The list of takes and its buttons."""
+    gr.Markdown(_TAKES_HELP)
+    take = gr.Radio(label="Takes of this chunk", choices=[])
+    with gr.Row():
+        use_btn = gr.Button("✅ Use this take")
+        count = gr.Radio(label="Takes in total", choices=[2, 3], value=2)
+        takes_btn = gr.Button("🎙️ Make takes")
+    return take, use_btn, count, takes_btn
+
+
+def _wire_takes(
+    hooks: Hooks, picked: list[Any], widgets: tuple[Any, ...], status: Any, reload_chunk: dict[str, Any],
+) -> dict[str, Any]:
+    """Events of the takes; returns the one that lists the chosen chunk's takes again."""
+    take, take_player, use_btn, count, takes_btn = widgets
+
+    def on_takes(b: str, c: Any, i: Any) -> tuple[Any, None]:
+        choices = [] if c is None or i is None else take_choices(hooks, b, int(c), int(i))
+        return gr.update(choices=choices, value=None), None
+
+    def on_take(b: str, c: Any, i: Any, t: Any) -> str | None:
+        if c is None or i is None or t is None:
+            return None
+        return take_audio(hooks, b, int(c), int(i), int(t)) or None
+
+    @_safe
+    def on_make(request: gr.Request, b: str, c: Any, i: Any, n: Any) -> str:
+        if c is None or i is None:
+            raise ValueError("Choose a chunk first.")
+        return make_takes(hooks, b, int(c), int(i), int(n), request)
+
+    @_safe
+    def on_use(request: gr.Request, b: str, c: Any, i: Any, t: Any) -> str:
+        if c is None or i is None or t is None:
+            raise ValueError("Choose a take first.")
+        return use_take(hooks, b, int(c), int(i), int(t), request)
+
+    quiet = {"show_progress": "hidden"}
+    list_takes = {"fn": on_takes, "inputs": picked, "outputs": [take, take_player], **quiet}
+    picked[-1].change(**list_takes)
+    take.change(on_take, inputs=[*picked, take], outputs=[take_player], **quiet)
+    takes_btn.click(on_make, inputs=[*picked, count], outputs=[status], **quiet)
+    use_btn.click(on_use, inputs=[*picked, take], outputs=[status], **quiet).then(**reload_chunk).then(**list_takes)
+    return list_takes

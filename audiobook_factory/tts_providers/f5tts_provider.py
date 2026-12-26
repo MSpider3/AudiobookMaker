@@ -9,9 +9,11 @@ import io
 import logging
 import os
 import threading
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from audiobook_factory.tts_providers.base_tts_provider import (
+    DIALOGUE_DELIVERY_OPTION,
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
@@ -52,6 +54,9 @@ class F5TTSProvider(BaseTTSProvider):
                 minimum=8, maximum=64, step=1,
                 help="Flow-matching steps per chunk; more is slower and slightly cleaner.",
             ),
+            replace(DIALOGUE_DELIVERY_OPTION,
+                    help="Experimental, English only: soft dialogue is read very slightly slower, tense "
+                         "and angry dialogue very slightly faster. Nothing else changes."),
         ),
         pip_requirements=("f5-tts",),
     )
@@ -67,19 +72,6 @@ class F5TTSProvider(BaseTTSProvider):
         self._dtype_override = dtype_override
         self._model: Any = None
         self._lock = threading.Lock()
-
-    @property
-    def device(self) -> str:
-        return self._device
-
-    @classmethod
-    def create_for_device(
-        cls,
-        device: str,
-        config: "AudiobookConfig",
-        dtype_override: str | None = None,
-    ) -> "F5TTSProvider":
-        return cls(config=config, device=device, dtype_override=dtype_override)
 
     def _ensure_initialised(self) -> None:
         with self._lock:
@@ -112,7 +104,6 @@ class F5TTSProvider(BaseTTSProvider):
         self.ensure_ready()
         self._validate_voice_ref(voice_ref)
 
-        import numpy as np
         import soundfile as sf
 
         sample_rate = getattr(self.config, "sample_rate", 24000)
@@ -128,6 +119,9 @@ class F5TTSProvider(BaseTTSProvider):
         try:
             nfe_step = int(self.option("nfe_step", getattr(self.config, "nfe_step", 32)))
             speed = getattr(self.config, "speed", 1.0)
+            pace = self.delivery_control(text)
+            if pace:
+                speed = float(speed or 1.0) * pace
             seed = getattr(self.config, "seed", -1)
 
             # F5-TTS keeps at most ~12 s of the reference clip. Its transcript
@@ -168,26 +162,6 @@ class F5TTSProvider(BaseTTSProvider):
             sf.write(buf, audio_data, sample_rate, format="WAV")
             buf.seek(0)
             return buf.read(), duration
-
-    def synthesize_batch(
-        self,
-        texts: list[str],
-        voice_ref: bytes,
-        *,
-        return_bytes: bool = True,
-    ) -> list[tuple[bytes | str, float]]:
-        self.ensure_ready()
-        results = []
-        for t in texts:
-            res = self.synthesize(t, voice_ref, return_bytes=True)
-            results.append(res)
-        return results
-
-    def estimate_cost(self, total_chars: int) -> float:
-        return 0.0
-
-    def get_name(self) -> str:
-        return "F5-TTS"
 
     def cleanup(self) -> None:
         with self._lock:

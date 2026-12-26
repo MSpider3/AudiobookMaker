@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import logging
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from audiobook_factory.tts_providers.base_tts_provider import (
+    DIALOGUE_DELIVERY_OPTION,
     BaseTTSProvider,
     ProviderInfo,
     ProviderOption,
@@ -66,6 +68,9 @@ class BreezeTTSProvider(BaseTTSProvider):
         supports_batch=True,
         supports_seed=True,
         options=(
+            replace(DIALOGUE_DELIVERY_OPTION,
+                    help="Experimental, English only: angry, tense, soft or shouted dialogue gets a short "
+                         "style instruction, added to your own style prompt."),
             ProviderOption(
                 key="temperature", label="Temperature", kind="float", default=0.9,
                 minimum=0.1, maximum=1.5, step=0.05,
@@ -93,10 +98,6 @@ class BreezeTTSProvider(BaseTTSProvider):
         self._audio_tokenizer: Any = None
         self._upstream: dict[str, Any] = {}
         self._lock = threading.RLock()
-
-    @property
-    def device(self) -> str:
-        return self._device
 
     # ── Loading ──────────────────────────────────────────────────────────────
 
@@ -134,14 +135,7 @@ class BreezeTTSProvider(BaseTTSProvider):
         with self._lock:
             self._model = self._tokenizer = self._audio_tokenizer = None
             self._upstream = {}
-        import gc
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("Could not empty the CUDA cache: %s", exc)
+        self._release_cuda_memory()
 
     # ── Synthesis ────────────────────────────────────────────────────────────
 
@@ -151,15 +145,20 @@ class BreezeTTSProvider(BaseTTSProvider):
             raise RuntimeError(
                 "Breeze TTS needs the transcript of the reference clip (voice transcript setting)."
             )
-        instruction = (getattr(self.config, "tts_instruct", "") or "").strip()
         requests = []
         for index, text in enumerate(texts):
             request = {"id": f"batch-{index}", "text": text, "speaker": "S0",
                        "ref_audio_path": voice_path, "ref_text": transcript}
+            instruction = self._instruction(text)
             if instruction:
                 request["instruction"] = instruction
             requests.append(request)
         return requests
+
+    def _instruction(self, text: str) -> str:
+        """The user's style prompt, plus the line's own when dialogue delivery is on."""
+        base = (getattr(self.config, "tts_instruct", "") or "").strip()
+        return " ".join(part for part in (base, self.delivery_control(text)) if part)
 
     def _generate(self, texts: list[str], voice_path: str) -> list[Any]:
         """One eager batch, as upstream's ``_generate_batch_pcm`` with CFG 1.0."""
@@ -205,6 +204,16 @@ class BreezeTTSProvider(BaseTTSProvider):
                        self._device, len(texts), failure, middle, len(texts) - middle)
         return self._generate_resilient(texts[:middle], voice_path) + self._generate_resilient(texts[middle:], voice_path)
 
+    def _generate_grouped(self, texts: list[str], voice_path: str) -> list[Any]:
+        """Upstream picks one template per batch: lines with and without an instruction go apart."""
+        flags = [bool(self._instruction(text)) for text in texts]
+        clips: list[Any] = [None] * len(texts)
+        for flag in sorted(set(flags)):
+            members = [i for i, has in enumerate(flags) if has is flag]
+            for i, clip in zip(members, self._generate_resilient([texts[i] for i in members], voice_path)):
+                clips[i] = clip
+        return clips
+
     def synthesize_batch(
         self,
         texts: list[str],
@@ -220,7 +229,7 @@ class BreezeTTSProvider(BaseTTSProvider):
             raise RuntimeError("Breeze TTS clones a voice: a reference clip is required.")
         with self._lock:
             self.bind_device()
-            clips = self._generate_resilient(list(texts), voice_path)
+            clips = self._generate_grouped(list(texts), voice_path)
         return [self.finish(clip, _SAMPLE_RATE, return_bytes=True) for clip in clips]
 
     def synthesize(

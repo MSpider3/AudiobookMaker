@@ -38,11 +38,12 @@ cb = _load()
 _TITLES = {1: "Prologue", 2: "Chapter 1: The Salt Road", 3: "Chapter 2: Plan B"}
 
 
-def _tone(path, seconds: float, extension: str = "mp3") -> None:
+def _tone(path, seconds: float, extension: str = "mp3", title: str = "") -> None:
     codec = {"mp3": ["-c:a", "libmp3lame", "-b:a", "64k"], "m4b": ["-c:a", "aac", "-b:a", "64k", "-f", "mp4"],
-             "wav": ["-c:a", "pcm_s16le"]}[extension]
+             "wav": ["-c:a", "pcm_s16le"], "ogg": ["-c:a", "libvorbis"]}[extension]
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
-                    f"sine=frequency=440:duration={seconds}", "-ac", "1", "-ar", "24000", *codec, str(path)],
+                    f"sine=frequency=440:duration={seconds}", "-ac", "1", "-ar", "24000", "-metadata", f"title={title}",
+                    *codec, str(path)],
                    check=True)
 
 
@@ -66,6 +67,12 @@ def _chapters_of(path) -> list[tuple[str, float, float]]:
                          capture_output=True, text=True, check=True).stdout
     data = json.loads(out)
     return [(c["tags"]["title"], float(c["start_time"]), float(c["end_time"])) for c in data["chapters"]], data["format"]
+
+
+def _stream_tags(path) -> dict[str, str]:
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(path)],
+                         capture_output=True, text=True, check=True).stdout
+    return {k.lower(): v for k, v in json.loads(out)["streams"][0].get("tags", {}).items()}
 
 
 @pytest.fixture
@@ -133,6 +140,24 @@ class TestCombine:
         chapters = cb.match_chapters(files, book, allow_missing=False)
         assert cb.combine_audio(chapters, book, str(root / "again.mp3"), "", 64, str(root)) is True
 
+    def test_mp3_chapter_times_do_not_drift(self, tmp_path):
+        """A copied MP3 chapter keeps its encoder padding, and MP3 has no timestamps to hide it."""
+        from audiobook_factory.book_assembly import _combine_chapters
+        from audiobook_factory.config import AudiobookConfig
+
+        files = [str(tmp_path / f"{n:02d}.mp3") for n in range(12)]
+        for number, path in enumerate(files):
+            _tone(path, 1 + number * 0.05)
+        chapters = [cb.Chapter(number=n, title="x", audio=path) for n, path in enumerate(files, 1)]
+        assert cb.combine_audio(chapters, cb.Book(title="B", author=""), str(tmp_path / "a.mp3"), "", 64, str(tmp_path))
+        seconds: list[float] = []
+        config = AudiobookConfig(output_dir=str(tmp_path / "app"), book_title="B", output_format="mp3")
+        joined = _combine_chapters(config, files, ["x"] * 12, seconds)
+        for total, book in ((sum(c.seconds for c in chapters), tmp_path / "a.mp3"), (sum(seconds), joined)):
+            pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", str(book), "-f", "s16le", "-"],
+                                 capture_output=True, check=True).stdout
+            assert total == pytest.approx(len(pcm) / 2 / 24000, abs=0.1)
+
     def test_progress_file_is_found_among_the_inputs(self, downloads):
         root, part1, archive = downloads
         shutil.copy(root / "generation_progress.json", part1 / "generation_progress.json")
@@ -190,6 +215,18 @@ class TestWithoutProgressFile:
         chapters, fmt = _chapters_of(out)
         assert [t for t, _s, _e in chapters] == ["Part 1", "Part 2", "Part 10"]
         assert fmt["tags"]["title"] == "No JSON"
+
+    def test_copied_vorbis_chapters_keep_their_marks(self, tmp_path):
+        """FFmpeg writes no chapter list for Vorbis, only for Opus."""
+        for number, name in enumerate(("One", "Two"), 1):
+            _tone(tmp_path / f"Chapter {number} - {name}.ogg", number, "ogg", title=name)
+        out = tmp_path / "out" / "book.ogg"
+        out.parent.mkdir()
+        assert cb.combine([str(tmp_path), "--title", "My Book", "-o", str(out)]) == 0
+        marks, _ = _chapters_of(out)
+        assert [m[0] for m in marks] == ["One", "Two"]
+        assert marks[1][1] == pytest.approx(1.0, abs=0.05)
+        assert _stream_tags(out)["title"] == "My Book"
 
     def test_mixed_formats_are_re_encoded(self, tmp_path):
         _tone(tmp_path / "Chapter 1 - One.mp3", 1)

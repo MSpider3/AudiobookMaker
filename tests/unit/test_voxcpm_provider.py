@@ -21,6 +21,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from audiobook_factory.narration_delivery import delivery_scope
 from audiobook_factory.pipeline import AudiobookConfig
 from audiobook_factory.tts_providers import get_tts_provider
 from audiobook_factory.tts_providers.registry import canonical_name
@@ -145,3 +146,30 @@ class TestVoxCPM:
         monkeypatch.setitem(sys.modules, "voxcpm", None)
         with pytest.raises(RuntimeError, match="engine_envs install voxcpm"):
             _provider().synthesize("Text.", _voice(), return_bytes=True)
+
+
+_DIRECTED = {"dialogue_delivery": "directed"}
+
+
+class TestDialogueDelivery:
+
+    def _spoken(self, directions, text="Stop there.", **settings):
+        with delivery_scope(directions):
+            _provider(**settings).synthesize(text, _voice(), return_bytes=True)
+        return _FakeVoxCPM.instances[-1].requests[-1]
+
+    @pytest.mark.parametrize("style,prefix", [
+        ("neutral", ""), ("soft", "(softer, quieter voice)"), ("tense", "(tense, restrained tone)"),
+        ("angry", "(angry, firm tone)"), ("projected", "(louder, projected voice)"),
+    ])
+    def test_each_style_without_a_transcript(self, voxcpm, style, prefix):
+        assert self._spoken(style, tts_options=_DIRECTED)["text"] == prefix + "Stop there."
+
+    def test_off_non_english_and_uncued_lines_are_unchanged(self, voxcpm):
+        assert self._spoken("angry")["text"] == "Stop there."
+        assert self._spoken("angry", language="German", tts_options=_DIRECTED)["text"] == "Stop there."
+        assert self._spoken(None, tts_options=_DIRECTED)["text"] == "Stop there."
+
+    def test_nothing_is_added_beside_a_transcript(self, voxcpm):
+        request = self._spoken("angry", voice_transcript="Hello.", tts_options=_DIRECTED)
+        assert request["text"] == "Stop there." and request["prompt_text"] == "Hello."

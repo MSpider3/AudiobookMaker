@@ -202,7 +202,8 @@ class TestTaskMemory:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
     async def test_chapter_text_is_dropped_at_a_terminal_state(self, status):
-        task = Task(task_id="mem", config_dict={}, chapters=[{"num": 1, "title": "One", "text": _TEXT * 50}])
+        task = Task(task_id="mem", config_dict={"narration_script": [{"text": _TEXT}]},
+                    chapters=[{"num": 1, "title": "One", "text": _TEXT * 50}])
         assert task.chapter_count == 1
         await task.update_status("running")
         assert task.chapters, "the text is needed until the task ends"
@@ -210,6 +211,7 @@ class TestTaskMemory:
 
         await task.update_status(status)
         assert task.chapters == []
+        assert "narration_script" not in task.config_dict
         assert task.chapter_count == 1
         assert task.finished_at is not None and task.is_finished
 

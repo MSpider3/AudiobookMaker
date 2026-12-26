@@ -43,13 +43,10 @@ class TestWebSocketStream:
 
             events = []
             with client.websocket_connect(f"/api/v1/ws/{task_id}") as ws:
-                # The server automatically sends progress and status baseline upon connection
-                msg1 = ws.receive_json()
-                events.append(msg1)
-                msg2 = ws.receive_json()
-                events.append(msg2)
+                # Log lines written before the client connected come first, then the baseline.
+                while len(events) < 2:
+                    event = ws.receive_json()
+                    if events or event.get("type") != "log":
+                        events.append(event)
 
-            assert len(events) == 2
-            event_types = [e.get("type") for e in events]
-            assert "progress" in event_types
-            assert "status" in event_types
+            assert [e.get("type") for e in events] == ["progress", "status"]

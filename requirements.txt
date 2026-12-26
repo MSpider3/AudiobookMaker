@@ -14,7 +14,7 @@ docx2txt            # Lightweight DOCX text extraction fallback
 mobi                # MOBI/AZW3 unpacking, pure Python (KindleUnpack fork, GPL-3.0; optional)
 
 # ── OCR ───────────────────────────────────────────────────────────────────────
-easyocr             # Image text extraction inside EPUBs
+easyocr             # Text inside pictures and scanned pages (EPUB, PDF)
 pillow              # Image decoding for EasyOCR
 numpy               # Array ops for EasyOCR / audio processing
 

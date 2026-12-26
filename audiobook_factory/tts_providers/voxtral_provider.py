@@ -182,10 +182,6 @@ class VoxtralProvider(BaseTTSProvider):
         self._lock = threading.RLock()
 
     @property
-    def device(self) -> str:
-        return self._device
-
-    @property
     def is_ready(self) -> bool:
         return self._binary is not None and self._weights is not None
 

@@ -18,12 +18,12 @@ import logging
 import math
 import os
 import threading
-from dataclasses import MISSING, dataclass, field, fields
+from dataclasses import MISSING, dataclass, field, fields, replace
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
-_CONFIG_SCHEMA_VERSION: int = 7
+_CONFIG_SCHEMA_VERSION: int = 8
 # Increment this integer whenever AudiobookConfig fields are added,
 # removed, or renamed. Used to detect stale generation_progress.json
 # files from older versions.
@@ -35,8 +35,10 @@ _VALID_QUANTIZATION_MODES: frozenset[str] = frozenset({"none", "int8"})
 _VALID_OUTPUT_FORMATS: tuple[str, ...] = (
     "mp3", "wav", "flac", "m4b", "m4a", "aac", "ogg", "webm", "mp4", "mov"
 )
-_VALID_VERIFY_MODES: tuple[str, ...] = ("off", "duration", "asr")
+_VALID_VERIFY_MODES: tuple[str, ...] = ("off", "duration", "asr", "difficult")
 _VALID_FOOTNOTE_MODES: tuple[str, ...] = ("skip", "inline", "end")
+_VALID_ROOM_TONE_MODES: tuple[str, ...] = ("off", "auto")
+_VALID_VOICE_POLISH_MODES: tuple[str, ...] = ("off", "light")
 # chunks: one chapter at a time, every GPU shares its chunks.
 # chapters: one chapter per GPU.
 # auto: each chapter gets as many GPUs as it has batches to fill (default).
@@ -95,7 +97,74 @@ QUALITY_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
-def apply_preset(name: str, settings: dict, explicit: set[str] | None = None) -> dict:
+# Ready-made output settings, same shape as QUALITY_PRESETS.
+OUTPUT_PRESETS: dict[str, dict[str, Any]] = {
+    "phone": {
+        "description": "Small M4B with chapters, mono, 64 kbps.",
+        "settings": {"output_format": "m4b", "single_file_mode": True, "channels": 1, "bitrate_kbps": 64},
+    },
+    "natural": {
+        "description": "MP3 128 kbps, gentle -18 LUFS, -2 dBTP.",
+        "settings": {"output_format": "mp3", "bitrate_kbps": 128, "lufs": -18, "true_peak": -2.0},
+    },
+    "archive": {
+        "description": "Lossless FLAC.",
+        "settings": {"output_format": "flac"},
+    },
+    "retail": {
+        "description": "MP3 192 kbps, 44.1 kHz mono, retail check and credits on.",
+        # -20 LUFS puts speech near -20 dBFS RMS, inside retail_check's -23 to -18 window;
+        # -3.5 dBTP leaves room for MP3 overshoot under its -3 dB peak limit.
+        "settings": {
+            "output_format": "mp3", "bitrate_kbps": 192, "sample_rate": 44100, "channels": 1,
+            "lufs": -20, "true_peak": -3.5, "single_file_mode": False, "retail_check": True, "book_credits": True,
+        },
+    },
+}
+
+
+# How the book is read, same shape again. The engine's own per-line delivery
+# (a tts_options entry, not a field) goes with the DIRECTED_NARRATION_MODES:
+# see narration_delivery.mode_tts_options.
+NARRATION_MODES: dict[str, dict[str, Any]] = {
+    "classic": {
+        "description": "Plain reading, as before.",
+        "settings": {"narration_pacing": False, "contextual_pronunciation": False, "emotional_continuity": False},
+    },
+    "natural": {
+        "description": "Pauses that follow the text, and clear English words said the right way.",
+        "settings": {"narration_pacing": True, "contextual_pronunciation": True, "emotional_continuity": False},
+    },
+    "expressive": {
+        "description": "Natural, plus mood carried over lines and the engine's own delivery of dialogue.",
+        "settings": {"narration_pacing": True, "contextual_pronunciation": True, "emotional_continuity": True},
+    },
+    "studio": {
+        "description": "Expressive, plus a Whisper check, a review report, click and silence repair "
+                       "and a light voice polish. Slowest.",
+        "settings": {"narration_pacing": True, "contextual_pronunciation": True, "emotional_continuity": True,
+                     "verify_chunks": "asr", "review_report": True, "audio_repair": True, "voice_polish": "light"},
+    },
+}
+DIRECTED_NARRATION_MODES: frozenset[str] = frozenset({"expressive", "studio"})
+
+
+# Engines retry a cut-off line with seed + 1, + 2, ... on their own, so the next take starts well past those.
+_TAKE_SEED_STEP: int = 1000
+
+
+def retake_config(config: AudiobookConfig, *, attempt: int = 0, take: int = 1) -> AudiobookConfig:
+    """*config* with the fixed seed of another attempt or take; ``narrator_seed`` keeps an invented voice the same."""
+    return replace(
+        config, seed=int(config.seed) + attempt + (take - 1) * _TAKE_SEED_STEP,
+        tts_options={**(config.tts_options or {}), "narrator_seed": int(config.seed)},
+    )
+
+
+def apply_preset(
+    name: str, settings: dict, explicit: set[str] | None = None,
+    presets: dict[str, dict[str, Any]] = QUALITY_PRESETS,
+) -> dict:
     """Fills *settings* with the preset's values (mutated and returned).
 
     Keys in *explicit* (what the user set on purpose) are never overwritten.
@@ -105,11 +174,11 @@ def apply_preset(name: str, settings: dict, explicit: set[str] | None = None) ->
     Raises
     ------
     ValueError
-        If *name* is not in ``QUALITY_PRESETS``.
+        If *name* is not in *presets*.
     """
-    if name not in QUALITY_PRESETS:
-        raise ValueError(f"Unknown preset '{name}'. Supported options: {sorted(QUALITY_PRESETS)}")
-    for key, value in QUALITY_PRESETS[name]["settings"].items():
+    if name not in presets:
+        raise ValueError(f"Unknown preset '{name}'. Supported options: {sorted(presets)}")
+    for key, value in presets[name]["settings"].items():
         if key not in (explicit or ()):
             settings[key] = value
     return settings
@@ -162,9 +231,15 @@ class AudiobookConfig:
     bitrate_kbps:        int   = 64       # Audio encoding bitrate (kbps)
     channels:            int   = 1        # Audio channels (1 = mono, 2 = stereo)
 
+    # ── Studio sound (applied while the chunks are joined; see studio_sound.py) ─
+    audio_repair:        bool  = False    # fix clicks, shorten overlong silences, even out chunk loudness
+    room_tone:           str   = "off"    # "off" | "auto": fill pauses with the recording's own quiet floor
+    voice_polish:        str   = "off"    # "off" | "light": gentle high-pass, de-esser and compression
+
     # ── Optional extras (both off by default) ─────────────────────────────────
     book_credits:        bool  = False    # speak opening and closing credits as extra chapters
     retail_check:        bool  = False    # write an ACX-style "<Book> - retail check.txt" report (never blocks)
+    review_report:       bool  = False    # write "<Book> - review.html" (see review_report.py)
     # Numbers of the book's first and last chapter (0 = unknown: a run counts as the
     # whole book). Credits only go round the whole book, never round a selection.
     book_first_chapter:  int   = 0
@@ -181,6 +256,7 @@ class AudiobookConfig:
     tts_instruct:        str   = ""       # Natural-language style / voice-design prompt
     tts_timbre:          str   = ""       # Built-in preset speaker (providers with preset voices)
     voice_preset:        str   = ""       # Saved provider voice preset file; replaces voice_file when set
+    voice_palette:       str   = ""       # Folder of the narrator's recorded styles (neutral.wav, soft.wav, ...)
     # Provider-specific settings, keyed by ProviderOption.key (see tts_providers/).
     tts_options:         dict  = field(default_factory=dict)
 
@@ -212,12 +288,16 @@ class AudiobookConfig:
     redo_chapters:            list  = field(default_factory=list) # Chapter numbers to regenerate even if completed
     redo_flagged:             bool  = False    # Re-synthesize only the chunks flagged by verification, from the kept chunk cache
     redo_chunks:              dict  = field(default_factory=dict)  # One-shot, from the chunk editor: {chapter: [chunk indices]} to remake; [] rebuilds the chapter from its chunks
+    redo_takes:               int   = 0        # One-shot, with redo_chunks: 2 or 3 keeps those chunks' audio and speaks takes up to this many
     batch_size:               int   = 0        # TTS chunks per forward pass; 0 = size from free VRAM
 
     # ── Narration quality ─────────────────────────────────────────────────────
     pack_sentences:           bool  = True     # Speak a paragraph's sentences together (up to max_len) for natural prosody
+    narration_pacing:         bool  = False    # Apply context-aware narration pauses
+    emotional_continuity:     bool  = False    # Carry a speaker's mood over the next lines
+    speak_together:           bool  = False    # Speak the lines of all chapters in shared batches (short previews)
     normalize_speech_text:    bool  = True     # Rewrite numerals, currency, dates, abbreviations into speakable form
-    verify_chunks:            str   = "duration"  # "off" | "duration" | "asr" — check each chunk and re-synthesize failures
+    verify_chunks:            str   = "duration"  # "off" | "duration" | "asr" | "difficult" — check each chunk and re-synthesize failures
     verify_max_retries:       int   = 2        # Re-synthesis attempts for a chunk that fails verification
     verify_asr_model:         str   = "openai/whisper-large-v3-turbo"  # Whisper model for verify_chunks="asr"
     verify_max_wer:           float = 0.3      # Transcript error rate above which a chunk is rejected
@@ -231,6 +311,11 @@ class AudiobookConfig:
     # ── Pronunciation fixes ───────────────────────────────────────────────────
     # { regex_pattern: replacement }  applied before TTS
     pronunciation_map:   dict  = field(default_factory=dict)
+    narration_script: list[dict] | None = field(default=None, repr=False)
+    contextual_pronunciation: bool = False
+    narration_dictionary: list[dict] = field(default_factory=list, repr=False)
+    extended_pronunciation: bool = False  # More two-way words (tear, bow, live ...); needs contextual_pronunciation
+    series_dictionary: bool = True        # Use "<series>.dictionary.json" when contextual pronunciation is on
 
     @classmethod
     def from_dict(cls, data: dict) -> "AudiobookConfig":
@@ -245,7 +330,9 @@ class AudiobookConfig:
         ``voice_preset``, ``tts_options``, ``redo_chapters``, ``batch_size``,
         ``pack_sentences``, ``normalize_speech_text`` and the ``verify_*``
         fields, and retired the ``vibevoice`` provider, which is mapped back
-        to the default engine here.
+        to the default engine here. Version 8 added ``narration_pacing``.
+        If omitted it defaults to false, even for older files. An explicit
+        value is kept regardless of the saved schema version.
 
         Args:
             data: Dict from generation_progress.json settings section.
@@ -273,6 +360,7 @@ class AudiobookConfig:
         # Version check
         incoming_version = data.get("config_version", 0)
         if incoming_version < _CONFIG_SCHEMA_VERSION:
+            filtered["config_version"] = _CONFIG_SCHEMA_VERSION
             logger.warning(
                 "generation_progress.json was created with config schema "
                 "version %d, current version is %d. Some settings may use "
@@ -333,6 +421,15 @@ def validate(config: AudiobookConfig) -> None:
     ValueError
         Naming the first invalid field, its value and what is accepted.
     """
+    if getattr(config, "narration_script", None) is not None and not isinstance(config.narration_script, list):
+        raise ValueError("narration_script must be a list of reviewed rows")
+    for name in ("contextual_pronunciation", "narration_pacing", "emotional_continuity", "audio_repair",
+                 "extended_pronunciation", "series_dictionary", "speak_together"):
+        if type(getattr(config, name, False)) is not bool:
+            raise ValueError(f"{name} must be a boolean")
+    if getattr(config, "narration_dictionary", []) != []:
+        from .narration_pronunciation import validate_entries
+        validate_entries(config.narration_dictionary)
     if not isinstance(config.quantization, str) or config.quantization not in _VALID_QUANTIZATION_MODES:
         raise ValueError(
             f"Invalid quantization mode '{config.quantization}'. "
@@ -352,6 +449,9 @@ def validate(config: AudiobookConfig) -> None:
         raise ValueError(
             f"Invalid footnotes '{config.footnotes}'. Supported options: {list(_VALID_FOOTNOTE_MODES)}"
         )
+    for name, modes in (("room_tone", _VALID_ROOM_TONE_MODES), ("voice_polish", _VALID_VOICE_POLISH_MODES)):
+        if getattr(config, name, "off") not in modes:
+            raise ValueError(f"Invalid {name} '{getattr(config, name)}'. Supported options: {list(modes)}")
     if config.parallel_mode not in _VALID_PARALLEL_MODES:
         raise ValueError(
             f"Invalid parallel_mode '{config.parallel_mode}'. "

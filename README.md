@@ -42,14 +42,14 @@ An end-to-end AI audiobook generator with a **Gradio web UI** and a **Headless C
 - **Chapter selection memory** — Selected chapters are saved into `generation_progress.json` and automatically restored when you resume a session — no need to re-select every time. Uploading a book after restoring JSON settings preserves your selected chapter subset automatically.
 - **JSON-First UI Workflow** — Progress file upload placed at the very top of the app interface for immediate session restore before touching book uploads.
 - **AI text extraction** — 5-phase pipeline (Docling + OCR + ML classification + heuristic normalization) produces clean, TTS-ready text.
-- **EPUB image OCR** — EasyOCR reads text embedded in images inside EPUBs.
+- **Text in pictures (OCR)** — optional: EasyOCR reads words written on pictures in EPUB and PDF books, and scanned PDF pages, so they are narrated too. Off by default because it is slow.
 - **Voice Design & Cloning** — Clone from a reference WAV or prompt an entire new voice using Qwen3-TTS. Qwen3-TTS speaks **10 languages** (English, Chinese, Japanese, Korean, German, French, Russian, Portuguese, Spanish, Italian); other engines add more, including Hindi.
 - **Voice preprocessing** — 7-step audio cleaning pipeline: noise reduction, noise gate, high-pass filter, silence removal, normalization, formant shifting, resampling.
 - **Voice test tab** — Type any sentence and preview the cloned voice before generating. Includes language-labeled premium timbres for optimized results.
 - **Preview mode** — See chapter list with character + word counts before committing to a full audiobook run.
 - **Pronunciation fixes** — Upload a `.txt` file with `search==replace` pairs to fix how the TTS pronounces specific words.
 - **True Multi-GPU Parallel Utilization (`GPUPoolManager`)** — Automatically detects all available GPUs (e.g. Kaggle T4 × 2) and assigns dedicated model instances per GPU. Enables true simultaneous work-stealing parallel execution across GPUs (with VRAM safety guards) for up to 2× speedups without OOMs.
-- **Fast Diagnostic Pre-Run Verification** — Included `scripts/colab_prerun_check.py` and `scripts/kaggle_prerun_check.py` run in <5 seconds to verify GPU allocation, VRAM limits, Rust compilation status, and GPU pool dispatch before loading heavy TTS model weights.
+- **Fast Diagnostic Pre-Run Verification** — `scripts/prerun_check.py` runs in <5 seconds to verify GPU allocation, VRAM limits, Rust compilation status, and GPU pool dispatch before loading heavy TTS model weights.
 - **INT8 Quantization Support (`--quantization int8`)** — 8-bit model quantization via `bitsandbytes` reduces VRAM consumption by ~50% for memory-constrained environments.
 - **Cover Image Embedding CLI Tool (`--embed-cover-only`)** — Instantly inject cover image artwork and ID3 tags into existing output audio files without running TTS generation.
 - **Multi-Format Subtitle & Timed Lyrics Export** — Generates `.lrc` timed lyrics, `.srt` subtitles, and `.vtt` WebVTT files for sync with Audiobookshelf and media players.
@@ -92,7 +92,9 @@ AudiobookMaker/
 ├── install.sh / install.bat              ← One-click installer (detects OS + GPU)
 ├── run.sh / run.bat                      ← Start app + open browser automatically
 ├── app.py                                ← Gradio UI entry point
+├── ui/                                   ← The Gradio page, one module per part (tabs, handlers, runs, results)
 ├── cli.py                                ← Headless CLI entry point
+├── headless/                             ← Its pieces: flags, settings, engines, chapters, API client, dry run
 ├── start_api.py                          ← FastAPI orchestration server launcher
 ├── requirements.txt                      ← Core dependencies + Qwen3-TTS
 ├── requirements/                         ← One file per optional engine (tts-<engine>.txt)
@@ -100,8 +102,7 @@ AudiobookMaker/
 │   ├── AudiobookMaker_Colab.ipynb        ← Google Colab notebook (full pipeline, shareable link)
 │   └── AudiobookMaker_Kaggle.ipynb       ← Kaggle notebook (dual-GPU T4x2 support, shareable link)
 ├── scripts/
-│   ├── colab_prerun_check.py             ← Colab diagnostic check (<5s)
-│   ├── kaggle_prerun_check.py            ← Kaggle diagnostic check (<5s)
+│   ├── prerun_check.py                   ← Colab and Kaggle diagnostic check (<5s)
 │   ├── combine_book.py                   ← Join chapters downloaded in parts into one audiobook (needs only Python + FFmpeg)
 │   └── lrc_to_srt_converter.py           ← Convert .lrc files to .srt
 ├── audiobook_rust/                       ← Rust PyO3 extension: sentence splitting, text cleaning, mastering
@@ -114,16 +115,24 @@ AudiobookMaker/
 └── audiobook_factory/
     ├── preflight.py                      ← Automated pre-flight environment validator (<30s check)
     ├── pipeline.py                       ← Audiobook generation orchestrator
-    │                                        (AudiobookConfig, CancelToken, run_pipeline)
+    │                                        (run_pipeline; settings live in config.py)
+    ├── chapter_text.py                   ← What a chapter says, its delivery, and when kept speech is still valid
+    ├── voice_inputs.py                   ← Narrator clip, transcript and cover, checked and kept with the book
+    ├── model_load.py                     ← What decides whether a loaded engine can be reused
+    ├── tts_preview.py                    ← Speaks one short text for the preview button
+    ├── chapter_files.py                  ← Encodes a finished chapter, with tags and cover
+    ├── book_assembly.py                  ← Subtitles, and joining chapters into one file
     ├── chapter_pipeline.py               ← 3-stage per-chapter pipeline & chunk-level resume
     ├── chunk_planner.py                  ← Cuts a chapter into TTS chunks (sentence packing, pauses, script-aware length)
     ├── chunk_verifier.py                 ← Checks each chunk (duration, optional Whisper transcript) and triggers re-synthesis
     ├── speech_text.py                    ← Rewrites numerals, dates, currency for narration (English)
+    │                                        (rules in speech_numbers.py, speech_abbreviations.py, speech_words.py)
     ├── loudness.py                       ← Loudness normalisation with a look-ahead limiter (Python twin of the Rust code)
-    ├── extractor_engine.py               ← Core text extraction engine
-    │                                        (DocumentIngestor, MLClassifier, TextNormalizer)
-    ├── text_extractor.py                 ← Public API: scan() + extract()
-    ├── voice_preprocessor.py             ← Reference-voice cleaning pipeline
+    ├── text_extractor.py                 ← Public API: scan() + extract(), one call for every book format
+    ├── extractor_engine.py               ← EPUB conversion (with epub_sections, book_matter, text_normalizer)
+    ├── pdf_extractor.py, office_extractor.py, html_extractor.py, mobi_extractor.py  ← One file per other format
+    ├── chapter_plan.py                   ← Finds the chapters of books without a contents list
+    ├── voice_preprocessor.py             ← Reference-voice cleaning pipeline (steps: voice_filters.py, measurements: voice_levels.py)
     ├── gpu_pool.py                       ← GPU detection, provider pool, device dispatch
     ├── filename_sanitizer.py             ← Cross-platform, Audiobookshelf-compatible filenames
     ├── text_processing.py                ← Sentence splitting + normalisation (Rust or NLTK)
@@ -133,7 +142,7 @@ AudiobookMaker/
     └── tts_providers/                    ← One module per TTS engine
         ├── base_tts_provider.py          ← Provider contract + get_tts_provider() factory
         ├── registry.py                   ← Which engines exist (lazy imports)
-        ├── qwen_provider.py              ← Qwen3-TTS (default)
+        ├── qwen_provider.py              ← Qwen3-TTS (default; helpers in qwen_language, qwen_files, qwen_import)
         ├── indextts_provider.py          ← IndexTTS-2.5 / IndexTTS-2
         ├── moss_provider.py              ← MOSS-TTS
         ├── omnivoice_provider.py         ← OmniVoice
@@ -283,7 +292,7 @@ Any engine marked "saved presets" can store a cloned or designed voice and reuse
 | Chinese | Breeze TTS 2 with a Chinese narrator clip (word-perfect in tests), or Qwen3-TTS |
 | Many languages | Higgs Audio v3 (102), Fish Audio S2 Pro (83), OmniVoice (600+, weaker); VoxCPM2 (30) and Chatterbox (23) with a clip |
 | No narrator clip | Qwen3-TTS: a built-in reader (CustomVoice) or a described voice (VoiceDesign); OmniVoice: attribute tags |
-| Emotion and delivery control | IndexTTS-2.5 (emotion set apart from the voice), Fish S2 Pro and Higgs v3 (inline tags such as `[whisper]`), Breeze (a style instruction) |
+| Emotion and delivery control | IndexTTS-2.5 (emotion set apart from the voice), Fish S2 Pro and Higgs v3 (inline tags such as `[whisper]`; [Dialogue delivery](docs/narration-preview.md#experimental-delivery-tags-for-fish-higgs-and-kitten) can add them per line), Breeze (a style instruction); [what each engine can do for single dialogue lines](docs/narration-preview.md#delivery-for-each-engine) |
 | A small GPU (8 GB or less) | F5-TTS (1.5 GB), Ming-3.0-TTS (3.3 GB), OmniVoice (4.5 GB), Qwen3-TTS 0.6B; Chatterbox (4.6 GB measured) |
 | CPU only, or a very small GPU, with a built-in voice | Kokoro-82M (1.2 GB on a T4), Phonon 31m (CPU, English), Silero (non-commercial), Pocket TTS (0.96 GB on a T4); MagpieTTS (1.6 GB) reads digits as written |
 | Clone a voice with a small model | Pocket TTS (needs the gated model and `HF_TOKEN`), Chatterbox (no transcript), VoxCPM2 (best similarity measured here, 0.993) |
@@ -454,13 +463,23 @@ python cli.py generation_progress.json --force-reprocess
 | `--voice-file` | Narrator reference clip to clone. |
 | `--voice-transcript` / `--voice-transcript-file` | What is said in the reference clip, as text or as a file. |
 | `--voice-preset` | Saved voice preset of the engine, used instead of a clip. |
+| `--voice-palette DIR` | [Voice styles](docs/narration-preview.md#voice-styles-of-one-narrator): recordings of one narrator in several styles. `--voice-palette ""` clears a saved one. |
 | `--single-file` | Combine all chapters into one file with chapter markers. |
 | `--speed`, `--pause`, `--para-pause`, `--max-len` | Narration pacing and chunk length. |
-| `--verify` | Check each chunk: `off`, `duration` (default) or `asr` (Whisper transcript). |
+| `--verify` | Check each chunk: `off`, `duration` (default), `asr` (Whisper transcript) or `difficult` (Whisper for risky chunks only). |
+| `--extended-pronunciation` | With contextual pronunciation: [more two-way words](docs/narration-preview.md#extra-two-way-words-off-by-default) such as tear, bow, live. |
+| `--no-series-dictionary` | Do not use a [`<series>.dictionary.json` file](docs/narration-preview.md#series-dictionary) found by itself. |
 | `--verify-voice` / `--min-voice-similarity` | Also re-make chunks that stop sounding like the narrator clip (off by default); similarity floor (default 0.5, ECAPA). |
 | `--footnotes` | EPUB footnotes: `skip` (default), `inline` (after their sentence) or `end` (under "Notes." at chapter end). |
 | `--no-pdf-cleanup` | Keep PDF page numbers, running headers and line-end hyphenation as extracted. |
+| `--ocr` | Also read text inside pictures and scanned pages (EPUB, PDF). Needs EasyOCR; off by default and slower. It only works when the book is read from the file: a JSON that already holds chapter text is used as it is. Pass it again when you resume a `--book` run that has no saved chapter text. |
 | `--book-credits` / `--retail-check` | Spoken opening and closing credits / write the ACX-style retail report. |
+| `--review-report` | Write `<Book> - review.html`: failures, places to listen to and final file levels. |
+| `--narration-mode` | [Reading style](docs/narration-preview.md#reading-styles): `classic`, `natural`, `expressive` or `studio`. Your own flags win. |
+| `--director-model PATH.gguf`, `--genre TEXT` | [Local AI director](docs/narration-preview.md#the-director-from-the-normal-command): a small model notes how each line should sound before the book is spoken. Needs `llama-cpp-python`. |
+| `--audio-repair`, `--room-tone auto`, `--voice-polish light` | [Studio sound](docs/narration-preview.md#studio-sound) while chunks are joined: fix clicks and overlong silences, fill pauses with quiet room tone, gently polish the voice. Off by default. |
+| `--narration-pacing`, `--emotional-continuity` | Pauses that follow the text / carry a speaker's mood over their next lines (`--no-…` turns a saved one off). |
+| `--output-preset` | Ready-made output settings: `phone`, `natural`, `archive` or `retail`. Your own flags win. |
 | `--abs-library-dir` | Also place the finished book in this Audiobookshelf library as `Author/Series/Title`. |
 | `--gpu-count`, `--batch-size` | GPUs to use and chunks per batch (0 = automatic). |
 | `--parallel-mode` | `chunks` (all GPUs share one chapter, default), `chapters` (one chapter per GPU) or `auto` (short chapters one per GPU, long ones shared). |
@@ -472,8 +491,42 @@ python cli.py generation_progress.json --force-reprocess
 | `--quantization` | Model quantization mode (`none` or `int8`). |
 | `--cover-image` | Supply or override cover image file (`.jpg`, `.png`, `.webp`). |
 | `--embed-cover-only` | Instantly embed cover art into existing output audio without TTS. |
+| `--preview-passages [MINUTES]` | Speak a short, varied sample of the book first (1 to 15 minutes, default 4) into `<output>/preview/`. On the web page: Sampler tab, *Fill with varied passages*. |
+| `--update-tags-only` | Rewrite the tags and cover of finished audio files without speaking or re-encoding. |
 | `--no-resume-chunks` | Disable chunk-level disk cache resume and re-synthesize all chunks. |
 | `--force-reprocess` | Force re-extraction and re-synthesis of all chapters. |
+
+### Hear a sample first
+
+```bash
+python cli.py generation_progress.json --preview-passages        # about 4 minutes
+python cli.py generation_progress.json --preview-passages 8 --dry-run   # only list the passages
+```
+
+The program picks short passages from the whole book: plain narration, dialogue, different delivery styles, inner thoughts, emphasis, scene changes, hard words and a long description, as far as the time allows. It speaks them with your settings, one file for each passage, in the `preview` folder inside the output folder. The list shows the chapter, the length, the first words and why each passage was chosen.
+
+- The same book and settings give the same passages. A shorter book is used whole.
+- A passage never cuts a paragraph. If every paragraph is longer than the time, the program stops and says so.
+- Run it again after you change a setting. The old preview is replaced. Speech that did not change is reused.
+- The book's own files and progress are not touched. Credits and the Audiobookshelf export are off.
+- `--chapters` limits the choice to those chapters. A reviewed narration script is used too.
+- Put the flag after the JSON file name. It cannot be used with `--redo`, `--redo-flagged`, `--export-narration-script`, `--embed-cover-only`, `--update-tags-only` or `--abs-library-dir`.
+- Cues such as speakers, styles and inner thoughts are found in English text only.
+
+### Change tags without speaking again
+
+```bash
+python cli.py generation_progress.json --update-tags-only
+python cli.py generation_progress.json --update-tags-only --cover-image new_cover.jpg
+```
+
+This writes the title, author, narrator, series, series part, year, description, genre and cover into the finished files. The audio is not changed. The values come from the JSON file, as in a normal run: change `book_title` at the top of the file, and `author`, `narrator`, `series`, `series_index`, `year` or `description` under `settings`. An empty value removes the tag.
+
+- Chapter files keep their chapter title and track number. Chapter marks and lyrics stay.
+- The cover stays as it is unless you give a new one with `--cover-image` or `cover_image` in the JSON. A file without a cover gets the one a normal run would use.
+- It always updates the whole book, so it cannot be used with `--chapters`.
+- Only this book's files are changed. Files are not renamed. If a combined book keeps an old title in its name, the program tells you.
+- Formats: MP3, M4B, M4A, MP4 and FLAC take all tags and a cover. OGG and WebM take tags but no cover. WAV and MOV take only a few tags (title, artist, album, genre, date). AAC files cannot carry tags.
 
 ### CLI Workflow
 
@@ -499,7 +552,7 @@ You can run AudiobookMaker entirely in cloud notebooks — no local GPU or insta
 2. **Enable a GPU runtime:** Go to **Runtime → Change runtime type → T4 GPU** → Save.
 3. **Run pre-run diagnostics (optional but recommended):**
    ```python
-   !python scripts/colab_prerun_check.py
+   !python scripts/prerun_check.py
    ```
 4. **Run all notebook cells in order.** "Make the audiobook" installs dependencies, compiles the Rust PyO3 extension, launches the background FastAPI server and gives a public `gradio.live` link.
 
@@ -511,7 +564,7 @@ You can run AudiobookMaker entirely in cloud notebooks — no local GPU or insta
    - **Internet:** Toggle **ON** (required to clone repo and download models).
 3. **Run pre-run diagnostics:**
    ```python
-   !python scripts/kaggle_prerun_check.py
+   !python scripts/prerun_check.py
    ```
    *Verifies both T4 GPUs, VRAM metrics, PyO3 bindings, and multi-GPU pool dispatch in <5 seconds.*
 4. **Run all notebook cells** to start the FastAPI server and launch the Gradio Web UI link.
@@ -576,7 +629,7 @@ Upload your raw voice WAV and run any combination of these steps:
 Click **▶ Preview Processed Audio** to hear the result, then **💾 Use as narrator voice** to pass it to the next tab.
 
 ### 3. 🎙️ Voice Studio Tab
-1. Upload or carry over the processed voice WAV.
+1. Upload or carry over the processed voice WAV. Optionally, under **Voice styles (optional)**, upload recordings of the same narrator in other styles ([how to record them](docs/narration-preview.md#voice-styles-of-one-narrator)).
 2. Select a **TTS Model Variant** (Base for cloning, CustomVoice/VoiceDesign for prompting).
 3. Choose a **Premium Timbre** (if using CustomVoice). Choices are prefixed with their native language (e.g., `[English] ryan`, `[Japanese] ono_anna`) for the best quality match.
 4. Adjust TTS tuning parameters (speed, temperature, top-p, sentence/paragraph pauses).
@@ -586,7 +639,7 @@ Click **▶ Preview Processed Audio** to hear the result, then **💾 Use as nar
 - **Max chunk length** — TTS input character limit per sentence chunk (default 399).
 - **TTS Provider** — Qwen3-TTS by default; IndexTTS-2.5, MOSS-TTS, OmniVoice, Fish Audio S2 Pro, Higgs Audio v3, Breeze TTS 2, Ming-3.0-TTS, F5-TTS and the newer engines in the table above once installed (see [TTS engines](#-tts-engines)).
 - **Parallelism** — How several GPUs are used. `chunks`: every GPU shares one chapter (default). `chapters`: one chapter per GPU. `auto`: short chapters one per GPU, long ones shared.
-- **EasyOCR** — Enable to extract text from images embedded inside EPUB files.
+- **EasyOCR** — Also read text inside pictures in EPUB and PDF books, and scanned PDF pages. Off by default and slower. Needs `pip install easyocr`; if it is missing the log says so and the rest of the book is still read.
 - **Force reprocess** — Re-extract text even if cached output exists.
 - **Export chapter text / Subtitles** — Option to write `.txt` chapter text, `.lrc` timed lyrics, `.srt` subtitles, and `.vtt` WebVTT subtitles alongside audio.
 - **Pronunciation fix file** — Upload a `.txt` with one fix per line in `search==replace` format (regex supported). Comments start with `#`.
@@ -598,7 +651,7 @@ Click **▶ Preview Processed Audio** to hear the result, then **💾 Use as nar
   ```
 - **Check each chunk / Voice consistency check** — see [Voice consistency check](#-voice-consistency-check).
 - **Footnotes (EPUB)** — `skip` (default) leaves them out, `inline` reads each right after its sentence, `end` reads them under "Notes." at the end of the chapter.
-- **Clean PDF text** (on by default) — drops page numbers and running headers, joins words hyphenated across lines and rejoins paragraphs broken across pages. Turn it off to keep the text as extracted. Scanned PDFs still need OCR first.
+- **Clean PDF text** (on by default) — drops page numbers and running headers, joins words hyphenated across lines and rejoins paragraphs broken across pages. Turn it off to keep the text as extracted. Scanned PDFs need EasyOCR switched on, or OCR run first.
 - **Per-book pronunciation table** — the *Pronunciation fixes* accordion holds a table of `find -> say` rules saved with the book (the `.txt` file above is merged in; the table wins). Before a run, rules that are not valid regular expressions or never match the book's text are warned about in the log. With the transcript check (`asr`), repeated word mix-ups are listed at the end of the run as suggestions; they are never applied for you. *Audition* speaks a sentence with the rules applied.
 - **Resume / Sync Progress** — Upload an existing `generation_progress.json` to resume a previous session. All settings (voice, model, format, chapter selection) are automatically restored to the UI.
 
@@ -616,6 +669,40 @@ Options on this tab:
 - **Combine into a single file** with **SRT / LRC / WebVTT** ticked also writes one subtitle file for the whole book next to it (`<Book>.srt` etc.), every line at its place in the book.
 - **Spoken opening and closing credits** reads title, author and narrator as two extra short chapters ("Opening Credits", "Closing Credits"). They only go round a whole book, not a chapter selection.
 - **Retail (ACX-style) check report** writes `<Book> - retail check.txt` next to the book: loudness, peaks, noise floor, room tone at the start and end, file length and MP3 bitrate against the published ACX limits. It lists failures, never changes audio and never blocks a run. Treat it as a pre-check, not as acceptance by ACX or Findaway.
+- **Review report (HTML)** writes one page about the book. See [Review report](#-review-report).
+
+### 📋 Review report
+
+`<Book> - review.html` is one page you can open on a computer or a phone. It shows:
+
+- how many chapters are done, failed or missing, and the worst things first;
+- for each chapter, its length, speed and last error, and the lines worth a listen (failed checks, and kept audio that is much louder, quieter, higher or lower than the rest);
+- for each final file, its length, loudness, true peak, whether it decodes, chapter marks, cover and title/author tags.
+
+Turn it on with the checkbox or `--review-report`. To make it later for a book you already have:
+
+```bash
+python -m audiobook_factory.review_report audiobook_output/MyBook
+```
+
+The page is also written when you stop a run, so it covers what is finished. Times come from the subtitle files, so keep LRC, SRT or WebVTT on. A line with no clear match has no time. Unusual-sound lines are found only while the kept chunks still exist (before "Finish book"). The page never changes audio or progress files.
+
+### 📖 Reading styles
+
+Pick **Reading style** on the Advanced tab, or use `--narration-mode`: `classic` (plain, the default behaviour), `natural` (pacing and pronunciation), `expressive` (adds mood and dialogue delivery) or `studio` (adds the Whisper check, review report, audio repair and voice polish). See the [table of what each one turns on](docs/narration-preview.md#reading-styles).
+
+### 🎛️ Output presets
+
+Pick **Output preset** on the Advanced tab, or use `--output-preset`. You can still change any setting afterwards. In the UI, picking a preset sets every control that any preset uses (the ones it does not list go back to their defaults), so two presets never mix. On the command line, a preset only changes the settings it lists.
+
+| Preset | What you get |
+|---|---|
+| `phone` | Small M4B with chapters, mono, 64 kbps |
+| `natural` | MP3 128 kbps, -18 LUFS, -2 dBTP |
+| `archive` | Lossless FLAC |
+| `retail` | MP3 192 kbps, 44.1 kHz mono, -20 LUFS, -3.5 dBTP, retail check and credits on |
+
+`retail` does not add room tone and does not mean a shop will accept the book. Read the retail check report.
 
 ### 🔔 Done notifications
 
@@ -636,7 +723,7 @@ Tokens and passwords are never written to the log. Use `https://` URLs: a token 
 ### 🎚️ Queue, chunk editor and sampler
 
 - **Book queue tab** *(local desktop only; hidden on Kaggle/Colab and in multi-user mode)*: add the current book with its settings (**Add current book**), reorder, then **Run queue**. Books run one after another; a failed book is marked failed and the queue goes on, **Cancel current book** leaves the rest pending. Books can use different engines: the previous engine's GPU memory is freed before the next one loads. The queue lives in memory only, so closing the app empties it.
-- **Chunks tab** *(hidden in multi-user mode)*: finished chapters keep their chunk audio (24-bit FLAC in `.temp_chunks/`) so you can fix a single sentence. Pick book, chapter and chunk, edit the text, then **Remake this chunk** (re-speaks only that chunk and rebuilds the chapter and single-file book), **Save text only**, or **Rebuild chapter** (re-joins the chapter from its chunks, no TTS model is loaded). **Finish book, delete chunks** frees the disk: it deletes the kept chunks of finished chapters only; unfinished chapters keep theirs so they can resume. Refused while the book is generating. The narrator clip and cover are kept in the book folder (`voice/`) so a later remake sounds the same.
+- **Chunks tab** *(hidden in multi-user mode)*: finished chapters keep their chunk audio (24-bit FLAC in `.temp_chunks/`) so you can fix a single sentence. Pick book, chapter and chunk, edit the text, then **Remake this chunk** (re-speaks only that chunk and rebuilds the chapter and single-file book), **Save text only**, or **Rebuild chapter** (re-joins the chapter from its chunks, no TTS model is loaded). **Finish book, delete chunks** frees the disk: it deletes the kept chunks of finished chapters only; unfinished chapters keep theirs so they can resume. **Takes:** choose a chunk and press **Make takes** (2 or 3 in total) to hear other readings of it, on any book, with or without a reviewed script. The audio now in the book stays as one take and only the missing ones are spoken. Listen to **In the book now** and **Selected take** side by side, then **Use this take**: it is put in the book and the chapter rebuilt without speaking anything, and it stays through later resumes (redoing the chapter, remaking the chunk or changing the text or voice replaces it). Takes are per chunk, so a long paragraph split into several chunks has its own takes for each. **Finish book** deletes takes with the chunks. Qwen VoiceDesign has no fixed voice and cannot make takes. Kokoro and Silero read a line the same way every time, so their takes sound alike. Refused while the book is generating; **Make takes** and **Use this take** also need every chapter of the book to be finished. The narrator clip and cover are kept in the book folder (`voice/`) so a later remake sounds the same.
 - **Sampler tab**: **Make sample** speaks the start of the book (or one paragraph in several engines) before a full run. **Auto-tune on chapter 1** tries about four settings on a 2-3 minute slice of chapter 1, scores them (Whisper word errors and voice similarity to the narrator clip) and offers the best with **Use this**; nothing changes until you click it. Not available while a book is generating.
 
 ### 🎯 Voice consistency check
@@ -670,7 +757,7 @@ Edit `audiobook_factory/extractor_engine.py`:
 - **`MLClassifier.predict_is_chapter()`** — swap in a trained XGBoost model here when ready
 
 ### Tune audio mastering
-Edit `audiobook_factory/pipeline.py`:
+Edit `audiobook_factory/config.py`:
 ```python
 lufs:      int   = -18    # loudness target
 true_peak: float = -1.5   # max true peak dBTP
@@ -775,7 +862,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
 ### 🚀 Kaggle Dual-GPU Support & Pre-Run Diagnostics
 - **Kaggle Notebook (`notebooks/AudiobookMaker_Kaggle.ipynb`)**: Native Kaggle setup supporting GPU T4x2 dual-GPU parallel execution.
-- **Fast Diagnostic Checkers**: Added `scripts/colab_prerun_check.py` and `scripts/kaggle_prerun_check.py` to test hardware, PyO3 bindings, and GPU pool dispatch in under 5 seconds before loading model weights.
+- **Fast Diagnostic Checkers**: Added `scripts/prerun_check.py` to test hardware, PyO3 bindings, and GPU pool dispatch in under 5 seconds before loading model weights.
 
 ### 🎨 CLI Cover Art Injector & INT8 Quantization
 - **Cover Embedding Tool**: `--embed-cover-only` flag allows instant injection of cover art and ID3 metadata into existing audio files without triggering model load.

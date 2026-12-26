@@ -29,14 +29,8 @@ from audiobook_factory import pipeline as pipeline_module
 from audiobook_factory.chunk_planner import plan_chunks
 from audiobook_factory.chunk_verifier import ChunkVerifier, error_rate, expected_seconds
 from audiobook_factory.gpu_pool import GPUPoolManager, ProviderPool
-from audiobook_factory.pipeline import (
-    AudiobookConfig,
-    _EtaTracker,
-    _number_chapters,
-    _reconcile_chapter_entries,
-    _subtitle_cues,
-    run_pipeline,
-)
+from audiobook_factory.pipeline import AudiobookConfig, _EtaTracker, _number_chapters, _reconcile_chapter_entries, run_pipeline
+from audiobook_factory.book_assembly import _subtitle_cues
 from audiobook_factory.text_extractor import ExtractedChapter
 from tests.fixtures.mock_provider import MockTTSProvider
 

@@ -17,9 +17,10 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from audiobook_factory import pipeline as pipeline_mod  # noqa: E402
+from audiobook_factory import model_load, tts_preview
 from audiobook_factory.gpu_pool import GPUPoolManager  # noqa: E402
-from audiobook_factory.pipeline import AudiobookConfig, CancelToken, _pool_load_key  # noqa: E402
+from audiobook_factory.pipeline import AudiobookConfig, CancelToken  # noqa: E402
+from audiobook_factory.model_load import _pool_load_key  # noqa: E402
 from tests.fixtures.mock_provider import MockTTSProvider  # noqa: E402
 
 
@@ -54,11 +55,11 @@ def _loaded_pool(cfg: AudiobookConfig, busy: bool):
 def test_load_key_matches_ignores_dtype_but_not_model_or_options():
     base = AudiobookConfig(tts_provider_name="mock", tts_model_name="small")
     held = _pool_load_key(base, "bfloat16")
-    assert pipeline_mod._load_key_matches(held, base)
-    assert not pipeline_mod._load_key_matches(held, AudiobookConfig(tts_provider_name="mock", tts_model_name="big"))
-    assert not pipeline_mod._load_key_matches(
+    assert model_load._load_key_matches(held, base)
+    assert not model_load._load_key_matches(held, AudiobookConfig(tts_provider_name="mock", tts_model_name="big"))
+    assert not model_load._load_key_matches(
         held, AudiobookConfig(tts_provider_name="mock", tts_model_name="small", tts_options={"dtype": "x"}))
-    assert pipeline_mod._load_key_matches(None, base), "a pool without a key fits anything"
+    assert model_load._load_key_matches(None, base), "a pool without a key fits anything"
 
 
 @pytest.mark.asyncio
@@ -91,15 +92,15 @@ def test_preview_does_not_borrow_a_pool_loaded_with_another_model():
     old = AudiobookConfig(tts_provider_name="mock", tts_model_name="small")
     new = AudiobookConfig(tts_provider_name="mock", tts_model_name="big")
     _loaded_pool(old, busy=False)
-    assert pipeline_mod._pool_for_preview("mock", new) is None
+    assert tts_preview._pool_for_preview("mock", new) is None
     assert GPUPoolManager.instance().all_pools() == {}, "the idle pool of the other model is freed"
 
 
 def test_preview_borrows_an_idle_pool_with_the_matching_key():
     cfg = AudiobookConfig(tts_provider_name="mock", tts_model_name="small")
     pool = _loaded_pool(cfg, busy=False)
-    assert pipeline_mod._pool_for_preview("mock", cfg) is pool
-    assert pipeline_mod._pool_for_preview("mock") is pool, "no config: old behaviour"
+    assert tts_preview._pool_for_preview("mock", cfg) is pool
+    assert tts_preview._pool_for_preview("mock") is pool, "no config: old behaviour"
 
 
 @pytest.mark.asyncio

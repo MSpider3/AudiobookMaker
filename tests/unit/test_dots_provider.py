@@ -266,12 +266,12 @@ def test_cache_key_marks_clip_only_runs(monkeypatch):
 
 
 def test_clip_only_chunks_are_not_reused_on_a_bigger_gpu(monkeypatch):
-    from audiobook_factory import pipeline
+    from audiobook_factory import chapter_text
 
     def key(gb: float, engine: str = "dots") -> str:
         monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index: _Props(gb))
         config = AudiobookConfig(tts_provider_name=engine, voice_transcript="Reference words.")
-        return pipeline._chunk_cache_fingerprint(config, ["Hello."])
+        return chapter_text._chunk_cache_fingerprint(config, ["Hello."])
 
     assert key(14.6) != key(24.0)
     assert key(14.6, "mock") == key(24.0, "mock")  # engines without an extra keep their old keys

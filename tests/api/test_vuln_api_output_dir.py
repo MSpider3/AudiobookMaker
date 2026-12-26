@@ -4,7 +4,6 @@ The unauthenticated /api/v1/generate endpoint accepts an arbitrary output_dir
 in config_dict. The worker must sanitize and contain output_dir inside the
 server output base directory, rejecting any path traversal or out-of-tree targets.
 """
-import asyncio
 import pytest
 from unittest.mock import patch, MagicMock
 from api.worker import _process_single_task, Task, tasks, task_queue
@@ -23,10 +22,9 @@ async def test_worker_rejects_out_of_tree_output_dir():
     )
     tasks["test-traversal-task"] = task
     task_queue.put_nowait("test-traversal-task")
-    sem = asyncio.Semaphore(1)
     
     with patch("api.worker.run_pipeline") as mock_pipeline:
-        await _process_single_task("test-traversal-task", sem)
+        await _process_single_task("test-traversal-task")
         
         # Pipeline must NOT have been called
         assert not mock_pipeline.called
@@ -52,9 +50,8 @@ async def test_worker_allows_valid_in_tree_output_dir(tmp_path, monkeypatch):
     )
     tasks["test-safe-task"] = task
     task_queue.put_nowait("test-safe-task")
-    sem = asyncio.Semaphore(1)
     
     with patch("api.worker.run_pipeline", return_value=[]):
-        await _process_single_task("test-safe-task", sem)
+        await _process_single_task("test-safe-task")
         
         assert task.status == "completed"

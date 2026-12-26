@@ -17,7 +17,9 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from cli import _build_parser, _load_config, _display_progress
+from headless.arguments import _build_parser
+from headless.console import _display_progress
+from headless.run_settings import _load_config
 
 
 class TestCliHeadless:
@@ -50,7 +52,7 @@ class TestCliHeadless:
 
     def test_display_progress_truncates_long_titles(self, monkeypatch):
         # Emulate TTY
-        monkeypatch.setattr("cli._IS_TTY", True)
+        monkeypatch.setattr("headless.console._IS_TTY", True)
         buf = io.StringIO()
         monkeypatch.setattr("sys.stdout", buf)
 

@@ -14,7 +14,9 @@ The model loads on first use and is released by :meth:`VoiceSimilarity.close`.
 """
 from __future__ import annotations
 
+import importlib.util
 import logging
+import os
 import threading
 from typing import Any
 
@@ -54,6 +56,15 @@ def floor_for(backend: str, configured: float) -> float:
         return value
     slope = (1.0 - _WAVLM_DEFAULT_FLOOR) / (1.0 - _ECAPA_DEFAULT_FLOOR)
     return min(1.0, max(0.0, _WAVLM_DEFAULT_FLOOR + (value - _ECAPA_DEFAULT_FLOOR) * slope))
+
+
+def available() -> bool:
+    """True when the speaker model that would load is already downloaded."""
+    from .model_load import hub_folder
+
+    source, revision = ((_ECAPA_SOURCE, _ECAPA_REVISION) if importlib.util.find_spec("speechbrain")
+                        else (_WAVLM_SOURCE, _WAVLM_REVISION))
+    return os.path.isdir(os.path.join(hub_folder(source), "snapshots", revision))
 
 
 def cosine(a: np.ndarray, b: np.ndarray) -> float:

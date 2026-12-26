@@ -83,10 +83,6 @@ class MayaTTSProvider(BaseTTSProvider):
         self._voices: dict[tuple[str, str, str], str] = {}
         self._lock = threading.RLock()
 
-    @property
-    def device(self) -> str:
-        return self._device
-
     def _ensure_initialised(self) -> None:
         with self._lock:
             if self._model is not None:
@@ -113,14 +109,7 @@ class MayaTTSProvider(BaseTTSProvider):
                     model.close()
                 except Exception as exc:
                     logger.debug("Maya engine did not close cleanly: %s", exc)
-        import gc
-        gc.collect()
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception as exc:
-            logger.debug("Could not empty the CUDA cache: %s", exc)
+        self._release_cuda_memory()
 
     def _language(self) -> str:
         """Upstream code for ``config.language``."""

@@ -2,7 +2,7 @@
 
 Docling allocates table grids proportional to declared colspan/rowspan.
 Unbounded span attributes (e.g. colspan="9999999") cause multi-GB allocations
-leading to process OOM kill. DocumentIngestor._preprocess_html must clamp
+leading to process OOM kill. DocumentIngestor._preprocess_soup must clamp
 colspan and rowspan to a safe maximum (e.g. 1000).
 """
 import pytest
@@ -25,7 +25,7 @@ def test_table_span_clamped_in_preprocess_html():
       </body>
     </html>
     """
-    cleaned_html, _ = DocumentIngestor._preprocess_html(raw_html)
+    cleaned_html = str(DocumentIngestor._preprocess_soup(raw_html)[0])
     soup = BeautifulSoup(cleaned_html, "html.parser")
     
     tds = soup.find_all(["td", "th"])
