@@ -73,7 +73,8 @@ _QWEN_DIRECTIONS = {
 _TAGS = {
     "fish": {"soft": "[low voice] ", "tense": "[tense] ", "angry": "[angry] ", "projected": "[loud] "},
     "higgs": {"soft": "<|prosody:expressive_low|>", "angry": "<|emotion:anger|>", "projected": "<|style:shouting|>"},
-    "kitten": {"soft": "[tender] ", "tense": "[stern] ", "angry": "[angry] "},
+    # Kitten also documents [angry]; a listener heard no emotion from it, only a forced reading.
+    "kitten": {"soft": "[tender] ", "tense": "[stern] "},
 }
 _STRESS = {"fish": "[emphasis] {}", "kitten": "((({})))"}
 

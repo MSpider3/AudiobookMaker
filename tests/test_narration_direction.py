@@ -143,7 +143,7 @@ class TagTests(TestCase):
         expected = {
             "fish": ("[low voice] ", "[tense] ", "[angry] ", "[loud] "),
             "higgs": ("<|prosody:expressive_low|>", "", "<|emotion:anger|>", "<|style:shouting|>"),
-            "kitten": ("[tender] ", "[stern] ", "[angry] ", ""),
+            "kitten": ("[tender] ", "[stern] ", "", ""),
         }
         for engine, tags in expected.items():
             for style, tag in zip(("soft", "tense", "angry", "projected"), tags):
@@ -157,11 +157,12 @@ class TagTests(TestCase):
 
     def test_kitten_tags_go_to_the_large_model_only(self):
         from audiobook_factory.tts_providers import kitten_provider as kitten
-        for model, expected in ((kitten._LARGE_MODEL, "[angry] " + self.LINE), (kitten._SMALL_MODELS[0], self.LINE)):
+        line = "“Come here,” she whispered."
+        for model, expected in ((kitten._LARGE_MODEL, "[tender] " + line), (kitten._SMALL_MODELS[0], line)):
             provider = kitten.KittenTTSProvider(self._config(tts_model_name=model), device="cpu")
             provider._model, provider._model_id = Mock(languages=None, available_voices=None), model
             with patch.object(provider, "bind_device"), patch.object(provider, "finish"):
-                provider.synthesize(self.LINE, "", return_bytes=True)
+                provider.synthesize(line, "", return_bytes=True)
             self.assertEqual(provider._model.generate.call_args.args[0], expected)
 
     def test_option_off_or_another_language_leaves_the_text_alone(self):

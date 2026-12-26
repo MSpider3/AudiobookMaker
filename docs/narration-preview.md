@@ -350,11 +350,11 @@ Soft, tense, angry and projected lines receive short delivery instructions appen
 
 ## Experimental delivery tags for Fish, Higgs and Kitten
 
-Fish Audio S2 Pro, Higgs Audio v3 and Kitten TTS 2 (the 1.7B model) read delivery tags placed inside their text. Set **Dialogue delivery** to **directed** or add `"dialogue_delivery": "directed"` to `tts_options`. It defaults to off and works for English books only. No GPU listening test has been done yet.
+Fish Audio S2 Pro, Higgs Audio v3 and Kitten TTS 2 (the 1.7B model) read delivery tags placed inside their text. Set **Dialogue delivery** to **directed** or add `"dialogue_delivery": "directed"` to `tts_options`. It defaults to off and works for English books only. One listener heard Higgs’s anger and Kitten’s stressed word as intended. Kitten’s own `[angry]` tag sounded forced and without emotion, so it is not used. The other tags have not been heard, and Fish gave garbled speech in its last test.
 
 | Style | Fish | Higgs | Kitten 1.7B |
 |---|---|---|---|
-| angry | `[angry]` | `<\|emotion:anger\|>` | `[angry]` |
+| angry | `[angry]` | `<\|emotion:anger\|>` | read plainly |
 | projected | `[loud]` | `<\|style:shouting\|>` | read plainly |
 | soft | `[low voice]` | `<\|prosody:expressive_low\|>` | `[tender]` |
 | tense | `[tense]` | read plainly | `[stern]` |

@@ -9,7 +9,7 @@ Combined architecture, implementation roadmap and developer handover for Audiobo
 
 **What remains**
 
-- Listening. Pauses, moods, studio sound and five engines' delivery have never been heard on a real engine.
+- Listening. The reading styles, moods, studio sound and five engines' delivery have never been heard on a real engine.
 - Fish Audio produced unusable speech on Kaggle at `13091b9`. A six-way test to find the cause is ready to run.
 - The AI director has never run with a real model file.
 - Speaking short preview chapters together needs a change in the guarded scheduler, so it waits for the owner.
@@ -80,13 +80,13 @@ Status legend: **Built** means the scope below exists with automated checks, and
 
 | Phase | Scope | Checkpoint |
 |---|---|---|
-| 0 | Audit, test foundation, proof by ear | Built (listening pending) |
+| 0 | Audit, test foundation, proof by ear | Built (long listening pending) |
 | 1 | Structure-preserving extraction | Built |
 | 2 | Universal editable script | Built |
 | 3 | CPU rule director | Built (English; explicit cues in Spanish, French, German, Italian and Portuguese) |
 | 4 | Adaptive chunking and pacing | Built (values need a listener) |
 | 5 | Capability-based provider delivery | Built (Fish unusable until its cause is found) |
-| 6 | Same-narrator voice palette | Built (needs real recordings and a listener) |
+| 6 | Same-narrator voice palette | Built (one chapter preferred by a listener; a person's own recordings not tried) |
 | 7 | Character/story/series memory | Built |
 | 8 | Local LLM director | Built (no real model run yet) |
 | 9 | Contextual pronunciation | Built (respellings not heard yet) |
@@ -105,7 +105,7 @@ Status legend: **Built** means the scope below exists with automated checks, and
 - Prove delivery by ear with a representative 5–10 minute passage before extensive model-specific optimization. Compare standard Qwen, contextual pauses only, Qwen Base with three same-narrator references, IndexTTS existing script emotion, IndexTTS manually directed emotion, and best engine with timing/light mastering. Keep text, identity, settings and listening loudness consistent. Use blindness and repeat with a calm passage and long conversation.
 - Prefer neutral when directed output is less natural, inconsistent or tiring. Do not ship broad expressive defaults before spoken quality is demonstrated.
 
-**Checkpoint** — One listener scored the first pair and the `81c6ebe` recordings. A 90-clip set from `13091b9` waits for the same listener, and a two-chapter story in all four reading styles is ready to be spoken on a GPU. Long-form acceptance remains outstanding.
+**Checkpoint** — One listener scored the first pair, the `81c6ebe` recordings and 17 clips from `13091b9`. A two-chapter story in all four reading styles is ready to be spoken on a GPU. Long-form acceptance remains outstanding.
 
 ### Phase 1 — Preserve manuscript structure
 
@@ -403,7 +403,8 @@ The PR remains a draft. The GPU scheduler and progress locking were not redesign
 - Start-up on the Fedora laptop, median of three runs: `cli.py --help` went from 2.36 s and 174 MB to 0.47 s and 56 MB by loading NLTK only when text is split. Planning a 372,000-character book took 0.7 s, and joining, mastering and encoding 14.7 minutes of synthetic audio took about 10 s, so neither was tuned further.
 - `pipeline.py` went from 2,890 to 1,609 lines, `cli.py` from 2,503 to 762 and `qwen_provider.py` from 2,498 to 1,968 by moving code unchanged. Syntax-tree comparison found no changed function apart from the two that pass the help text. The help, engine list and two error cases print the same bytes as before. The full CPU suite afterwards gave 3,517 passed, 0 failed, 13 skipped. Tests now use a temp folder of their own (`ABM_TEMP_DIR`); before, any test that ran the pipeline in a checkout overwrote its `temp/generation_progress.json`, a copy the app writes but never reads. The other engine files and `run_chapter_pipeline` stay whole: each is one tightly linked unit.
 - Kaggle checks at `13091b9`, 90 clips and four larger runs. Qwen: 15 clips with no wrong word; the Chinese wording gave the highest pitch. IndexTTS: the angry line's median pitch rose from 144 to 226–248 Hz on one sentence, long pauses inside it were shortened, and three takes had single samples at full scale. Higgs: a pitch rise on one of two angry lines, and takes 1 and 2 were byte-identical, which is now fixed. Kitten 1.7B: a modest change, and the stressed word lasted about half a second longer. Fish: garbled speech in every setting. The test used Qwen's sampling values for Fish, Higgs and IndexTTS instead of their own, because it called the pipeline directly; the direct API had the same gap, which is fixed. Whether that explains Fish is unproven.
-- At the same commit a two-GPU smoke run, a palette chapter, preview passages (178 s estimated, 197.8 s spoken) and real EasyOCR on mixed PDF and EPUB files passed. One palette chunk scored 0.42 on speaker similarity and needs a listener.
+- At the same commit a two-GPU smoke run, a palette chapter, preview passages (178 s estimated, 197.8 s spoken) and real EasyOCR on mixed PDF and EPUB files passed. One palette chunk scored 0.42 on speaker similarity.
+- The same listener then heard 17 clips from `13091b9`, labelled, not blind. Qwen: the present angry wording and a shorter one sound naturally angry; the Chinese wording sounds strained and desperate, so the present wording stays. IndexTTS: plain, normal and full strength each sound as described on both lines, so normal strength stays. Higgs: plain and angry sound as described. Kitten 1.7B: the `[angry]` tag gave no emotion and a forced reading, so it is no longer sent; the stressed word was heard. Voice folder: without it the chapter sounds strict and without emotion, with it there is emotion where the text needs it. The listener did not say whether it still sounds like one narrator.
 - The web page was clicked through in Chrome with the test engine at `bbeab4a`: reading styles set their boxes, a two-chapter book was made with the expressive style and room tone, two takes of a chunk were made and one was put in the book. The browser console showed no errors.
 - English rules gave identical results before and after the other languages were added, over 248,742 lines.
 - Real recordings are missing for: the reading styles, studio sound, mood carried over lines, letters and thoughts, delivery on Breeze, Chatterbox, VoxCPM2, F5-TTS and Kokoro, the extra pronunciations, and the AI director. Short acoustic checks cannot establish narrator identity, word accuracy or long-listening comfort. Keep the PR in draft.
